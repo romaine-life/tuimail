@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "apps": {
+    "tuimail": {
+      "assets": {
+        "tuimail-windows-amd64.exe": "tuimail.exe"
+      },
+      "entry": "tuimail.exe"
+    }
+  }
+}
