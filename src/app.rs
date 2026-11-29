@@ -705,6 +705,12 @@ pub struct App {
     title_unread: Option<u32>,
     pending_g: bool,
     pub quit: bool,
+    /// A new release waits for a safe moment, and whether the terminal
+    /// shows tuimail (`release.rs`).
+    pub release: crate::release::Release,
+    /// Quitting for the new release: `main` ends with
+    /// `release::RESTART_EXIT_CODE`.
+    pub restart: bool,
     pub demo: bool,
     /// The editor to open, run by the event loop (it has the terminal).
     edit_request: bool,
@@ -935,6 +941,8 @@ impl App {
             local_flags: HashMap::new(),
             local_removed: HashMap::new(),
             appends: HashMap::new(),
+            release: Default::default(),
+            restart: false,
             next_append: 0,
             notifier: Notifier::default(),
             notifications,
@@ -1067,6 +1075,9 @@ impl App {
         loop {
             terminal.draw(|frame| crate::ui::draw(frame, self))?;
             self.after_draw();
+            // Every event comes back through here, so the first safe moment
+            // after `release-ready` is seen as it comes.
+            self.restart_if_due();
             if self.quit {
                 break;
             }
@@ -1076,8 +1087,11 @@ impl App {
                 drop(keys);
                 self.run_editor();
                 *terminal = ratatui::init();
-                let _ =
-                    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
+                let _ = crossterm::execute!(
+                    std::io::stdout(),
+                    crossterm::event::EnableBracketedPaste,
+                    crossterm::event::EnableFocusChange
+                );
                 terminal.clear()?;
                 keys = EventStream::new();
                 continue;
@@ -1316,6 +1330,19 @@ impl App {
 
     fn on_event(&mut self, event: AppEvent) {
         match event {
+            // at-update's word, not an agent's: it reads and changes no
+            // mail, so the agents' rules aren't asked.
+            AppEvent::Agent {
+                request:
+                    agent::Request {
+                        call: Call::ReleaseReady(_),
+                        ..
+                    },
+                reply,
+            } => {
+                self.on_release_ready();
+                let _ = reply.send(Ok(serde_json::json!({ "release": "ready" })));
+            }
             AppEvent::Agent { request, reply } => {
                 // Answered only while agents are let in: turned off in
                 // another tuimail, or in settings.toml, counts too.
@@ -3188,6 +3215,44 @@ impl App {
                 self.info(format!("{}: signed in", self.account_name(i)));
             }
             Err(e) => self.error(format!("{}: {e}", self.account_name(i))),
+        }
+    }
+
+    // A new release (`release.rs`).
+
+    /// `tuimail release-ready` reached this tuimail: remembered until the
+    /// first safe moment. The demo isn't the installed mail window.
+    fn on_release_ready(&mut self) {
+        if !self.demo {
+            self.release.ready = true;
+        }
+    }
+
+    /// What a restart now would take away.
+    pub(crate) fn moment(&self) -> crate::release::Moment {
+        let waiting: usize = self.accounts.iter().map(|a| a.waiting.get()).sum();
+        crate::release::Moment {
+            shown: self.release.shown,
+            writing: self.composer.is_some() || self.setup.is_some() || self.prompt.is_some(),
+            asked: self.confirm.is_some()
+                || !self.agent_asks.is_empty()
+                || !self.deletes_waiting.is_empty(),
+            unfinished: waiting > 0
+                || !self.appends.is_empty()
+                || self.signing_in
+                || self.edit_request
+                || !self.agent_reads.is_empty()
+                || !self.agent_unsubscribes.is_empty(),
+        }
+    }
+
+    /// Ends for the waiting release once nothing would be lost and the
+    /// window is out of sight. Said in the log only.
+    fn restart_if_due(&mut self) {
+        if self.release.ready && !self.quit && crate::release::safe(self.moment()) {
+            logfile::note("restarting onto the new release", None);
+            self.restart = true;
+            self.quit = true;
         }
     }
 
@@ -5734,6 +5799,9 @@ impl App {
                     }
                 }
             }
+            // The terminal says whether it shows tuimail (`release.rs`).
+            Event::FocusGained => self.release.shown = true,
+            Event::FocusLost => self.release.shown = false,
             _ => {}
         }
     }
@@ -9543,5 +9611,118 @@ pub mod tests {
         assert_eq!(app.status.as_ref().unwrap().text, "work: signed in");
         app.on_signed_in(&id, Err("the sign-in was refused: no".into()));
         assert!(app.status.as_ref().unwrap().error);
+    }
+
+    /// `tuimail release-ready`, as it reaches the app from the socket.
+    fn release_ready(app: &mut App) -> agent::Answer {
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        app.on_event(AppEvent::Agent {
+            request: agent::Request {
+                client: "tuimail release-ready".into(),
+                call: Call::ReleaseReady(agent::NoArgs {}),
+            },
+            reply,
+        });
+        answer.try_recv().expect("answered at once")
+    }
+
+    #[test]
+    fn a_ready_release_waits_until_the_window_is_out_of_sight() {
+        let mut app = app();
+        app.demo = false;
+        // Nothing is ready: out of sight changes nothing.
+        app.on_terminal(Event::FocusLost);
+        app.restart_if_due();
+        assert!(!app.restart && !app.quit);
+        app.on_terminal(Event::FocusGained);
+        // The word needs no AI agents setting: it isn't an agent's.
+        assert!(!app.settings.agents);
+        assert!(release_ready(&mut app).is_ok());
+        app.restart_if_due();
+        assert!(app.release.ready);
+        assert!(!app.restart && !app.quit, "he's looking at it");
+        app.on_terminal(Event::FocusLost);
+        app.restart_if_due();
+        assert!(app.restart && app.quit);
+    }
+
+    #[test]
+    fn a_ready_release_restarts_at_once_when_already_out_of_sight() {
+        let mut app = app();
+        app.demo = false;
+        app.on_terminal(Event::FocusLost);
+        release_ready(&mut app).unwrap();
+        app.restart_if_due();
+        assert!(app.restart && app.quit);
+    }
+
+    #[tokio::test]
+    async fn a_ready_release_never_takes_a_message_being_written() {
+        let mut app = app();
+        with_mail(&mut app);
+        app.demo = false;
+        app.on_key(key(KeyCode::Char('c')));
+        app.wait_until(|app| app.composer.is_some()).await;
+        release_ready(&mut app).unwrap();
+        app.on_terminal(Event::FocusLost);
+        app.restart_if_due();
+        assert!(!app.restart && !app.quit, "a message is being written");
+        assert!(app.composer.is_some());
+        // Still out of sight once the message is done with: now it goes.
+        app.composer = None;
+        app.restart_if_due();
+        assert!(app.restart && app.quit);
+    }
+
+    #[test]
+    fn a_ready_release_waits_for_questions_and_what_is_on_its_way() {
+        let mut app = app();
+        app.demo = false;
+        app.on_terminal(Event::FocusLost);
+        app.confirm(Confirm::Quit { waiting: 1 });
+        release_ready(&mut app).unwrap();
+        app.restart_if_due();
+        assert!(!app.restart, "a question waits");
+        app.confirm = None;
+        app.accounts[0].waiting.set(1);
+        app.restart_if_due();
+        assert!(!app.restart, "a change hasn't reached the server");
+        app.accounts[0].waiting.set(0);
+        app.signing_in = true;
+        app.restart_if_due();
+        assert!(!app.restart, "a sign-in is in the browser");
+        app.signing_in = false;
+        app.restart_if_due();
+        assert!(app.restart && app.quit);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn release_ready_reaches_the_open_tuimail_through_its_socket() {
+        let mut app = app();
+        app.demo = false;
+        let dir = crate::tools::private_temp_dir().unwrap();
+        app.agent_socket = Some(agent::socket(&dir, false));
+        app.settings.agents = true;
+        app.listen_for_agents();
+        assert!(app.agents.is_some());
+        let told = {
+            let dir = dir.clone();
+            tokio::spawn(async move { crate::release::tell(&dir).await })
+        };
+        app.wait_until(|_| told.is_finished()).await;
+        assert!(told.await.unwrap().starts_with("tuimail will restart"));
+        assert!(app.release.ready);
+        app.agents = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_demo_restarts_for_no_release() {
+        let mut app = app();
+        app.on_terminal(Event::FocusLost);
+        assert!(release_ready(&mut app).is_ok());
+        app.restart_if_due();
+        assert!(!app.release.ready && !app.restart && !app.quit);
     }
 }

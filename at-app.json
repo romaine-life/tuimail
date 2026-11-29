@@ -3,9 +3,25 @@
   "apps": {
     "tuimail": {
       "assets": {
-        "tuimail-windows-amd64.exe": "tuimail.exe"
+        "tuimail-windows-amd64.exe": "tuimail.exe",
+        "claude-plugin-windows.zip": "claude-plugin"
       },
-      "entry": "tuimail.exe"
+      "entry": "tuimail.exe",
+      "registers": {
+        "claudePlugin": "claude-plugin",
+        "programs": [
+          {
+            "name": "mail",
+            "entry": "tuimail.exe",
+            "place": "system-window",
+            "whole": true,
+            "order": 1
+          }
+        ]
+      },
+      "handoff": {
+        "socket": ["release-ready"]
+      }
     }
   }
 }

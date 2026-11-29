@@ -124,7 +124,7 @@ The first start asks for an account: your address and password (for Gmail, iClou
 
 To look around first, `tuimail --demo` shows made-up accounts and mail, connecting nowhere and sending nothing.
 
-One tuimail runs at a time: a second started while one is open prints `tuimail is already open` and exits. `tuimail --check`, `--demo` and `tuimail mcp` run beside it.
+One tuimail runs at a time: a second started while one is open prints `tuimail is already open` and exits. `tuimail --check`, `--demo`, `tuimail mcp` and `tuimail release-ready` (which tells the open one a new release is installed, so it restarts onto it once that loses nothing and its window is out of sight) run beside it.
 
 ### Check your setup
 

@@ -71,6 +71,17 @@ already running keeps the old version until it restarts: the `mail` window on ea
 runs one), and the `tuimail mcp` each Claude session started. Restarting all of them is mine to do, never his, and none is left on the
 old release as a limit to report.
 
+Under at-update (AHT-231, `at-app.json`) the `mail` window moves itself: at-update runs
+`tuimail release-ready` (the manifest's `handoff`), which tells the open tuimail over the
+agents' socket and exits 0 whether or not one is open or listening. The open tuimail
+remembers it (`release.rs`) and exits 75, which at-tmux answers by starting the pane
+again, at the first moment its window doesn't have the focus (the terminal's focus
+reports, CSI ?1004h) and nothing would be lost: no composer, account form, prompt or
+question open, no change, draft or send on its way, no sign-in in the browser, no
+agent's call unanswered. It says so in the log only (`restarting onto the new release`).
+The socket is listened on only while AI agents is on, which home-sync sets on home PCs;
+with it off, the steps below still apply.
+
 1. Confirm the new release is installed: `tuimail.exe --version` from the managed
    path, and its Authenticode signature is `Valid` from `CN=at-terminal`.
 2. Find each PC's tuimail: here, the `mail` window of the `system` session

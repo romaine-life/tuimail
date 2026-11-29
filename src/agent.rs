@@ -81,6 +81,9 @@ pub enum Call {
     SearchArchive(ArchiveSearchArgs),
     ReadArchived(ReadArgs),
     SaveAttachment(SaveArgs),
+    /// Not an agent's: `tuimail release-ready`, at-update's word that a new
+    /// release is installed (`release.rs`). `tuimail mcp` has no tool for it.
+    ReleaseReady(NoArgs),
 }
 
 impl Call {
@@ -982,6 +985,11 @@ mod tests {
         let call = |json: &str| serde_json::from_str::<Call>(json);
         assert!(call(r#"{"tool":"list_accounts"}"#).is_ok());
         assert!(call(r#"{"tool":"list_accounts","delete":true}"#).is_err());
+        assert_eq!(
+            call(r#"{"tool":"release_ready"}"#).unwrap(),
+            Call::ReleaseReady(NoArgs {})
+        );
+        assert!(call(r#"{"tool":"release_ready","now":true}"#).is_err());
         assert!(call(r#"{"tool":"move_to_trash","ids":[],"forever":true}"#).is_err());
         assert!(call(r#"{"tool":"unsubscribe","ids":["a"]}"#).is_ok());
         assert!(call(r#"{"tool":"unsubscribe","ids":["a"],"url":"https://x.example"}"#).is_err());

@@ -21,6 +21,7 @@ mod oauth;
 mod palette;
 mod pop3;
 mod relay;
+mod release;
 mod secrets;
 mod settings;
 mod setup;
@@ -40,7 +41,9 @@ use std::collections::HashMap;
 use std::io::{Write, stdout};
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+};
 use crossterm::execute;
 
 use crate::account::{Auth, PasswordFrom};
@@ -84,6 +87,17 @@ async fn run() -> Result<()> {
                 ),
             };
             return mcp::run(config::Config::load()?.data_dir, demo).await;
+        }
+        // at-update's, after it installs a release: the open tuimail is
+        // told, and restarts onto it when that loses nothing.
+        Some("release-ready") => {
+            if let Some(other) = args.next() {
+                bail!(
+                    "unknown argument {:?}; see tuimail --help",
+                    text::clean(&other)
+                );
+            }
+            return print(release::tell(&config::Config::load()?.data_dir).await);
         }
         Some("session") => {
             return relay::session::main(args).await;
@@ -147,6 +161,9 @@ async fn run() -> Result<()> {
     panic_hook();
     // A pasted path arrives as one event instead of keystrokes.
     execute!(stdout(), EnableBracketedPaste)?;
+    // The terminal says when its window loses and gets the focus (CSI
+    // ?1004h): a waiting release restarts only out of sight (`release.rs`).
+    execute!(stdout(), EnableFocusChange)?;
     let mut app = app::App::with_passwords(
         store,
         settings,
@@ -171,13 +188,18 @@ async fn run() -> Result<()> {
         app.error(note.clone());
     }
     let result = app.run(&mut terminal, rx).await;
+    let restart = app.restart;
     drop(app);
-    let _ = execute!(stdout(), DisableBracketedPaste);
+    let _ = execute!(stdout(), DisableFocusChange, DisableBracketedPaste);
     ratatui::restore();
     if let Err(e) = &result {
         logfile::failed("running", None, e);
     }
     logfile::stopped();
+    if restart && result.is_ok() {
+        // at-tmux starts the pane again on this code, on the new release.
+        std::process::exit(release::RESTART_EXIT_CODE);
+    }
     result
 }
 
@@ -191,7 +213,12 @@ pub fn panic_hook() {
         if mail::panic_is_contained() {
             return;
         }
-        let _ = execute!(stdout(), DisableBracketedPaste, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout(),
+            DisableFocusChange,
+            DisableBracketedPaste,
+            crossterm::cursor::Show
+        );
         ratatui::restore();
         eprintln!("tuimail crashed: {}", text::clean(&info.to_string()));
         std::process::exit(101);
@@ -297,6 +324,7 @@ keys or vim keys.
 
 Usage: tuimail [-h | --help] [-V | --version] [--check] [--demo]
        tuimail mcp [--demo]
+       tuimail release-ready
        tuimail session --listen ADDRESS:PORT --state FOLDER --key-file FILE
                        --accounts FILE
 
@@ -312,6 +340,10 @@ tag, move and move to Trash; each change shows, can be undone with z,
 and asks you first unless you turn that off. Nothing is deleted or sent.
 tuimail mcp --demo reaches tuimail --demo instead, to try it on made-up
 mail.
+
+tuimail release-ready tells the tuimail you have open that a new release
+is installed: it restarts onto it once nothing is being written or on
+its way and its window isn't the one in front. The installer runs it.
 
 tuimail session is the house's one sign-in to each account, run on a
 server (the README's Session): PCs' tuimail reach mail through it.
