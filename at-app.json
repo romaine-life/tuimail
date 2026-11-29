@@ -17,6 +17,9 @@
             "whole": true,
             "order": 1
           }
+        ],
+        "logs": [
+          "%LOCALAPPDATA%\\tuimail\\tuimail.log"
         ]
       },
       "handoff": {
