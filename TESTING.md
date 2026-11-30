@@ -100,7 +100,7 @@ with it off, the steps below still apply.
    `tmux send-keys` call, from PowerShell (Git Bash turns a lone `/` into a path), and
    never `C-c`: through tmux it ends tuimail rather than closing the palette.
 6. Stop every `tuimail mcp` process started before the install (its command line ends
-   in ` mcp`; compare its start time with the installed file's), this session's and
+   in the argument `mcp`; compare its start time with the installed file's), this session's and
    every other session's. Claude Code starts a new one at the session's next tuimail
    call, which then answers with the new release's tools.
 7. Only then say it's updated.

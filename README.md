@@ -1,10 +1,8 @@
-<div align="center">
-
 # tuimail
 
 **Your mail, at the speed of your keyboard.**
 
-A terminal email client (TUI): IMAP and POP3 to read, SMTP to send, several accounts side by side.<br>
+A terminal email client (TUI): IMAP and POP3 to read, SMTP to send, several accounts side by side.
 Arrow keys or vim keys. Passwords in your system's keychain. Nothing loaded from the internet when you read.
 
 [Releases on Forgejo](https://forgejo.romaine.life/romaine-life/tuimail/releases)
@@ -13,11 +11,9 @@ Arrow keys or vim keys. Passwords in your system's keychain. Nothing loaded from
 
 **[Get started](#get-started)** · **[Keys](#keys)** · **[Accounts](#accounts)** · **[Settings](#settings)** · **[AI agents](#ai-agents-mcp)** · **[Privacy](#privacy-and-security)**
 
-<img src="docs/hero.png" alt="tuimail: a sidebar with All inboxes and two accounts' folders, beside the work inbox's messages with stars, replies and attachments marked, and Alice's message 'Lunch tomorrow?' open in the reader: its sender, the attached menu, an underlined link and quotes colored by depth">
+![tuimail: a sidebar with All inboxes and two accounts' folders, beside the work inbox's messages with stars, replies and attachments marked, and Alice's message 'Lunch tomorrow?' open in the reader: its sender, the attached menu, an underlined link and quotes colored by depth](docs/hero.png)
 
-<sub>The demo's made-up mail: <code>tuimail --demo</code></sub>
-
-</div>
+The demo's made-up mail: `tuimail --demo`.
 
 ---
 
