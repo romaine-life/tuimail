@@ -20,6 +20,25 @@
         ],
         "logs": [
           "%LOCALAPPDATA%\\tuimail\\tuimail.log"
+        ],
+        "settings": [
+          {
+            "file": "%LOCALAPPDATA%\\tuimail\\settings.toml",
+            "values": {
+              "session": "https://tuimail.home.romaine.life",
+              "agents": true
+            }
+          }
+        ],
+        "files": [
+          {
+            "to": "%LOCALAPPDATA%\\tuimail\\accounts.toml",
+            "secret": {
+              "path": "home/tuimail",
+              "key": "accounts"
+            },
+            "once": true
+          }
         ]
       },
       "handoff": {
