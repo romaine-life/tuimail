@@ -66,8 +66,7 @@ pub enum Class {
     /// answers at the socket is another user's) or `too-long`.
     Agent(&'static str),
     Keychain,
-    /// The command palette's fzt: `not-installed`, `not-loaded` (its
-    /// library is there but isn't fzt's), `refused` (fzt answered an error).
+    /// The command palette's fzt: `refused` (fzt answered an error).
     Palette(&'static str),
     /// SQLite's extended result code.
     Store(Option<i32>),

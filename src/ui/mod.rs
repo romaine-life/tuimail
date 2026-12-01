@@ -932,13 +932,24 @@ pub mod tests {
         }
         app.help = None;
         for palette in [
-            crate::palette::Palette::Failed("fzt isn't installed".into()),
+            crate::palette::Palette::Failed("fzt: loading menu: bad".into()),
             crate::palette::Palette::Info(crate::info::lines()),
         ] {
             app.palette = Some(palette);
             for (width, height) in [(1, 1), (10, 3), (50, 10), (200, 40)] {
                 screen(&mut app, width, height);
             }
+        }
+        app.palette = None;
+        app.run_command("commands");
+        assert!(matches!(
+            app.palette,
+            Some(crate::palette::Palette::Open { .. })
+        ));
+        for (width, height) in [(1, 1), (10, 3), (50, 10), (200, 40)] {
+            screen(&mut app, width, height);
+            app.after_draw();
+            screen(&mut app, width, height);
         }
     }
 

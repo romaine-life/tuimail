@@ -21,7 +21,7 @@ use crate::compose::{self, Draft};
 use crate::composer::{self, Composer, Kind};
 use crate::icons::Icons;
 use crate::imap::FlagKind;
-use crate::logfile::{self, stored};
+use crate::logfile::{self, Class, stored};
 use crate::mail::{self, Addr, Body, Parsed};
 use crate::notify::{self, Notifications, Notifier};
 use crate::palette::{self, Palette, Run};
@@ -32,7 +32,7 @@ use crate::store::{self, Change, Changed, Flags, Folder, Known, Message, Role, S
 use crate::theme::{self, Colors};
 use crate::unsubscribe::{self, Way};
 use crate::worker::{self, Endpoints, Request, State, Worker};
-use crate::{fzt, info, net, tags, text, tools};
+use crate::{info, net, tags, text, tools};
 
 /// The longest search or path typed or pasted, in characters.
 const MAX_PROMPT: usize = 4096;
@@ -1139,10 +1139,7 @@ impl App {
             && *size != area
         {
             *size = area;
-            match session.resize(area.0, area.1) {
-                Ok(next) => **frame = next,
-                Err(e) => self.palette_failed("resizing the command palette", &e),
-            }
+            **frame = session.resize(area.0, area.1);
         }
         let width = self.reader_width.get();
         if let Some(reader) = &self.reader
@@ -6182,23 +6179,23 @@ impl App {
             height: size.1,
             frontend: "tuimail".into(),
             commands: palette::host_commands(),
+            ..Default::default()
         };
-        self.palette = Some(match fzt::Session::open(&palette::menu(self), &options) {
-            Ok((session, frame)) => Palette::Open {
-                session,
-                frame: Box::new(frame),
-                size,
-            },
-            Err(e) => {
-                logfile::failed("opening the command palette", None, &e);
-                Palette::Failed(format!("{e:#}"))
+        match fzt::Session::open(&palette::menu(self), &options) {
+            Ok((session, frame)) => {
+                self.palette = Some(Palette::Open {
+                    session: Box::new(session),
+                    frame: Box::new(frame),
+                    size,
+                });
             }
-        });
+            Err(e) => self.palette_failed("opening the command palette", e),
+        }
     }
 
     fn on_palette_key(&mut self, key: KeyEvent) {
         let Some(Palette::Open { session, frame, .. }) = self.palette.as_mut() else {
-            // It says why it couldn't open, or shows the info: any key closes it.
+            // It says why fzt refused, or shows the info: any key closes it.
             self.palette = None;
             return;
         };
@@ -6207,7 +6204,7 @@ impl App {
         };
         match session.key(&press) {
             Ok(next) => **frame = next,
-            Err(e) => return self.palette_failed("using the command palette", &e),
+            Err(e) => return self.palette_failed("using the command palette", e),
         }
         let Some(pick) = frame.result.take() else {
             return;
@@ -6220,8 +6217,10 @@ impl App {
         }
     }
 
-    fn palette_failed(&mut self, op: &'static str, e: &anyhow::Error) {
-        logfile::failed(op, None, e);
+    /// fzt refused the menu or a key: the palette says why.
+    fn palette_failed(&mut self, op: &'static str, e: fzt::Error) {
+        let e = anyhow::Error::from(Class::Palette("refused").with(format!("fzt: {e}")));
+        logfile::failed(op, None, &e);
         self.palette = Some(Palette::Failed(format!("{e:#}")));
     }
 

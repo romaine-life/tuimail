@@ -5,7 +5,6 @@ mod compose;
 mod composer;
 mod config;
 mod demo;
-mod fzt;
 mod http;
 mod icons;
 mod imap;

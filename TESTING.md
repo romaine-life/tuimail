@@ -1,7 +1,7 @@
 # Testing and updating the running app
 
 tuimail is Rust; ratatui draws it, and the `/` palette is the shared fzt engine
-(`fzt.dll` from the managed fzt install). CLAUDE.md has the commands, the security
+(the `fzt` crate, built in). CLAUDE.md has the commands, the security
 rules and the architecture; this file is how to check a change and how to bring
 Nelson's open window up to date.
 

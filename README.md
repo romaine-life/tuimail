@@ -141,7 +141,7 @@ The status bar shows the keys for where you are, and `?` lists them all, each wi
 - **Search:** `/`, type `search`, `Enter`, then the words.
 - **Info:** `/`, type `info`, `Enter`: this build's repo and link, its version and commit, when it was built, where it's installed and its checkout under `D:\repos`.
 
-The palette is [fzt](https://forgejo.romaine.life/romaine-life/fzt-terminal), loaded from its install (`C:\Program Files\at-home\fzt\current\fzt.dll`, put there by home-sync on the Windows home PCs). Without it, `/` says why it couldn't open; every key still works.
+The palette is [fzt](https://forgejo.romaine.life/romaine-life/fzt), built into tuimail, so it needs nothing else installed.
 
 | Key | Action |
 | --- | --- |

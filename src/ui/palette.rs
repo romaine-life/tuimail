@@ -1,6 +1,6 @@
 //! The command palette, drawn over the window from what fzt says to draw:
-//! its search line and the menu's rows. Or, in the same box, why it
-//! couldn't open, or the info panel.
+//! its search line and the menu's rows. Or, in the same box, why fzt
+//! refused it, or the info panel.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,7 +10,6 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::{border, bordered, centered, fit, hint_spans, pad};
 use crate::app::App;
-use crate::fzt;
 use crate::palette::Palette;
 use crate::text::cols;
 use crate::theme::Colors;
@@ -99,7 +98,7 @@ fn open(frame: &mut Frame, fzt: &fzt::Frame, inner: Rect, c: &Colors) {
     let name_width = fzt
         .rows
         .iter()
-        .map(|r| r.depth * 2 + 2 + cols(&r.name))
+        .map(|r| depth(r) * 2 + 2 + cols(&r.name))
         .max()
         .unwrap_or(0)
         .min(width / 2)
@@ -116,7 +115,7 @@ fn open(frame: &mut Frame, fzt: &fzt::Frame, inner: Rect, c: &Colors) {
         .map(|row| {
             let lead = format!(
                 " {}{}",
-                "  ".repeat(row.depth),
+                "  ".repeat(depth(row)),
                 if row.is_folder { "▸ " } else { "  " }
             );
             let room = name_width.saturating_sub(cols(&lead));
@@ -144,6 +143,11 @@ fn open(frame: &mut Frame, fzt: &fzt::Frame, inner: Rect, c: &Colors) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), rows);
+}
+
+/// How deep a row is: 0 at the top.
+fn depth(row: &fzt::VisibleRow) -> usize {
+    usize::try_from(row.depth).unwrap_or(0)
 }
 
 /// `text` as spans, the characters at `indices` (fzt's matches) lit.
@@ -203,12 +207,12 @@ mod tests {
         let mut app = app();
         let frame = fzt::Frame {
             rows: vec![
-                fzt::Row {
+                fzt::VisibleRow {
                     name: "mail".into(),
                     is_folder: true,
                     ..Default::default()
                 },
-                fzt::Row {
+                fzt::VisibleRow {
                     name: "reply".into(),
                     description: "r  ·  reply to the sender".into(),
                     depth: 1,
@@ -222,7 +226,7 @@ mod tests {
                 ghost: "ply".into(),
                 ..Default::default()
             },
-            result: None,
+            ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal
@@ -243,9 +247,9 @@ mod tests {
             app.colors.accent,
             "a matched letter is lit"
         );
-        app.palette = Some(Palette::Failed("fzt isn't installed".into()));
+        app.palette = Some(Palette::Failed("fzt: loading menu: bad".into()));
         let shown = screen(&mut app);
-        assert!(shown.contains("couldn't open") && shown.contains("fzt isn't installed"));
+        assert!(shown.contains("couldn't open") && shown.contains("fzt: loading menu: bad"));
     }
 
     #[tokio::test]

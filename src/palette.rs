@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use crate::app::{App, Focus, Row};
 use crate::composer::Field;
-use crate::fzt;
 
 /// Where a command's keys do what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -669,11 +668,11 @@ pub fn menu(app: &App) -> String {
 }
 
 /// The commands for fzt's `:` folder, where each app keeps its info.
-pub fn host_commands() -> Vec<fzt::HostCommand> {
+pub fn host_commands() -> Vec<fzt::Command> {
     COMMANDS
         .iter()
         .filter(|c| c.run == Run::Info)
-        .map(|c| fzt::HostCommand {
+        .map(|c| fzt::Command {
             name: c.name.to_string(),
             description: c.what.to_string(),
             action: c.name.to_string(),
@@ -682,13 +681,12 @@ pub fn host_commands() -> Vec<fzt::HostCommand> {
 }
 
 /// A key press for fzt, if it's one fzt takes.
-pub fn fzt_key(key: KeyEvent) -> Option<fzt::Key> {
+pub fn fzt_key(key: KeyEvent) -> Option<fzt::KeyEvent> {
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let named = |name| {
-        Some(fzt::Key {
-            key: name,
-            char: String::new(),
+        Some(fzt::KeyEvent {
             shift,
+            ..fzt::KeyEvent::named(name)
         })
     };
     if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -699,11 +697,7 @@ pub fn fzt_key(key: KeyEvent) -> Option<fzt::Key> {
         };
     }
     match key.code {
-        KeyCode::Char(c) => Some(fzt::Key {
-            key: "char",
-            char: c.to_string(),
-            shift: false,
-        }),
+        KeyCode::Char(c) => Some(fzt::KeyEvent::char(c)),
         KeyCode::Enter => named("enter"),
         KeyCode::Esc => named("esc"),
         KeyCode::Up => named("up"),
@@ -726,12 +720,12 @@ pub fn fzt_key(key: KeyEvent) -> Option<fzt::Key> {
 pub enum Palette {
     /// fzt's menu, and what it last said to draw.
     Open {
-        session: fzt::Session,
+        session: Box<fzt::Session>,
         frame: Box<fzt::Frame>,
         /// The size fzt lays it out for: the rows' area.
         size: (u16, u16),
     },
-    /// Why it couldn't open; any key closes it.
+    /// Why fzt refused the menu or a key; any key closes it.
     Failed(String),
     /// The info panel; any key closes it.
     Info(Vec<(&'static str, String)>),
@@ -831,17 +825,23 @@ mod tests {
         let mut app = app();
         with_mail(&mut app);
         app.on_key(KeyEvent::new(KEY, NONE));
-        // Tests never load fzt: it says why, and any key closes that.
-        assert!(matches!(app.palette, Some(Palette::Failed(_))));
+        assert!(matches!(app.palette, Some(Palette::Open { .. })));
+        app.on_key(KeyEvent::new(KeyCode::Esc, NONE));
+        assert!(app.palette.is_none(), "Esc closes it");
+        app.on_key(KeyEvent::new(KEY, NONE));
         app.on_key(KeyEvent::new(KeyCode::Char('j'), NONE));
-        assert!(app.palette.is_none());
+        let Some(Palette::Open { frame, .. }) = &app.palette else {
+            panic!("j closed it");
+        };
+        assert_eq!(frame.prompt.query, "j", "j is typed into the search");
+        app.palette = None;
         app.run_command("write a message");
         let composer = app.composer.as_ref().unwrap();
         assert_eq!(composer.to.lines(), [""]);
         app.on_key(KeyEvent::new(KeyCode::Char('/'), NONE));
         assert!(app.palette.is_none(), "/ is text while writing");
         app.on_key(KeyEvent::new(KeyCode::Char('p'), CTRL));
-        assert!(matches!(app.palette, Some(Palette::Failed(_))));
+        assert!(matches!(app.palette, Some(Palette::Open { .. })));
         app.on_key(KeyEvent::new(KeyCode::Esc, NONE));
         assert!(app.palette.is_none());
         assert!(
@@ -855,17 +855,46 @@ mod tests {
         assert_eq!(lines[0].0, "Repo");
     }
 
+    #[tokio::test]
+    async fn the_palette_finds_a_command_by_name_and_runs_it() {
+        let mut app = app();
+        with_mail(&mut app);
+        app.focus = Focus::List;
+        let find = |app: &mut App, name: &str| {
+            app.on_key(KeyEvent::new(KEY, NONE));
+            for c in name.chars() {
+                app.on_key(KeyEvent::new(KeyCode::Char(c), NONE));
+            }
+            app.on_key(KeyEvent::new(KeyCode::Enter, NONE));
+        };
+        find(&mut app, "write a message");
+        assert!(app.palette.is_none(), "picking closes it");
+        assert!(app.composer.is_some());
+        app.composer = None;
+        // Info is in fzt's `:` folder, found by its name.
+        find(&mut app, "info");
+        assert!(matches!(app.palette, Some(Palette::Info(_))));
+        app.palette = None;
+        // A new size lays it out again.
+        app.on_key(KeyEvent::new(KEY, NONE));
+        app.palette_area.set((80, 4));
+        app.after_draw();
+        let Some(Palette::Open { frame, size, .. }) = &app.palette else {
+            panic!("not open");
+        };
+        assert_eq!(*size, (80, 4));
+        assert!(!frame.rows.is_empty());
+    }
+
     #[test]
     fn keys_reach_fzt_as_it_names_them() {
-        let press =
-            |code, modifiers| fzt_key(KeyEvent::new(code, modifiers)).map(|k| (k.key, k.char));
-        assert_eq!(press(KeyCode::Char('r'), NONE), Some(("char", "r".into())));
-        assert_eq!(press(KeyCode::Char('R'), SHIFT), Some(("char", "R".into())));
-        assert_eq!(press(KeyCode::Enter, NONE), Some(("enter", String::new())));
-        assert_eq!(
-            press(KeyCode::Char('c'), CTRL),
-            Some(("esc", String::new()))
-        );
+        let press = |code, modifiers| {
+            fzt_key(KeyEvent::new(code, modifiers)).map(|k| format!("{} {}", k.key, k.char))
+        };
+        assert_eq!(press(KeyCode::Char('r'), NONE).as_deref(), Some("char r"));
+        assert_eq!(press(KeyCode::Char('R'), SHIFT).as_deref(), Some("char R"));
+        assert_eq!(press(KeyCode::Enter, NONE).as_deref(), Some("enter "));
+        assert_eq!(press(KeyCode::Char('c'), CTRL).as_deref(), Some("esc "));
         assert_eq!(press(KeyCode::Char('d'), CTRL), None);
         assert_eq!(press(KeyCode::F(1), NONE), None);
     }
