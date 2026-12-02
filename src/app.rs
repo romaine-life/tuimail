@@ -737,7 +737,7 @@ fn agent_date(timestamp: i64) -> Option<String> {
 }
 
 /// A message for an agent: `header` with who it's from and to, its
-/// subject, attachments and text, links shown by their site only. Lays out
+/// subject, attachments and text, links in full. Lays out
 /// HTML: only on a big-stack thread (`mail::in_background`).
 /// The folder an archived message shows as in the reader (with UID 0, never a real one).
 const ARCHIVED: &str = "Archive (kept by the session)";
@@ -755,24 +755,20 @@ fn shown_folder(folder: &str) -> String {
 
 fn agent_text(raw: &[u8], max: usize, mut out: serde_json::Value) -> agent::Answer {
     let parsed = mail::parse(raw).ok_or("This message couldn't be read")?;
-    let text = agent::hide_links(&mail::plain_text(&parsed));
+    let text = mail::plain_text(&parsed);
     let cut = text.chars().count() > max;
-    // Everything the sender wrote, links by their site only.
-    let addresses = |list: &[Addr]| {
-        (list.iter())
-            .map(|a| agent::hide_links(&a.display()))
-            .collect::<Vec<_>>()
-    };
+    // Everything the sender wrote.
+    let addresses = |list: &[Addr]| (list.iter()).map(|a| a.display()).collect::<Vec<_>>();
     out["from"] = serde_json::json!(addresses(&parsed.from));
     out["to"] = serde_json::json!(addresses(&parsed.to));
     out["cc"] = serde_json::json!(addresses(&parsed.cc));
     out["reply_to"] = serde_json::json!(addresses(&parsed.reply_to));
-    out["subject"] = serde_json::json!(agent::hide_links(&parsed.summary.subject));
+    out["subject"] = serde_json::json!(parsed.summary.subject.clone());
     out["attachments"] = (parsed.attachments.iter().enumerate())
         .map(|(n, a)| {
             serde_json::json!({
                 "index": n,
-                "name": agent::hide_links(&a.name),
+                "name": a.name.clone(),
                 "size": mail::size(a.size),
             })
         })
@@ -1449,7 +1445,7 @@ impl App {
                     self.info(format!("{who} saved {shown}"));
                     serde_json::json!({
                         "saved": saved.path.to_string_lossy(),
-                        "name": agent::hide_links(&saved.name),
+                        "name": saved.name.clone(),
                         "size": mail::size(saved.size),
                     })
                 });
@@ -4034,14 +4030,14 @@ impl App {
                     "account": self.accounts[*i].account.shown_name(),
                     "folder": self.folder_name(*i, &m.folder),
                     "date": agent_date(m.summary.date),
-                    // Written by senders: links by their site only.
-                    "from": agent::hide_links(&m.summary.from.display()),
-                    "subject": agent::hide_links(&m.summary.subject),
+                    // Written by senders.
+                    "from": m.summary.from.display(),
+                    "subject": m.summary.subject.clone(),
                     "tags": m.flags.tags,
                     "unread": !m.flags.seen,
                     "starred": m.flags.flagged,
                     "attachments": m.summary.attachments,
-                    "preview": agent::hide_links(&m.preview),
+                    "preview": m.preview.clone(),
                 })
             })
             .collect();
@@ -4148,8 +4144,8 @@ impl App {
                         serde_json::json!({
                             "id": agent::archive_id(f.id),
                             "date": agent_date(f.date),
-                            "from": agent::hide_links(&f.sender),
-                            "subject": agent::hide_links(&f.subject),
+                            "from": f.sender.clone(),
+                            "subject": f.subject.clone(),
                             "places": places,
                         })
                     })
@@ -4161,7 +4157,7 @@ impl App {
     }
 
     /// An agent's read of an archived message: within the hourly limit, its text laid out on a
-    /// big-stack thread, links by their site only.
+    /// big-stack thread.
     fn agent_read_archived(
         &mut self,
         args: agent::ReadArgs,
@@ -8784,16 +8780,15 @@ pub mod tests {
         let messages = found["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["subject"], "Lunch tomorrow?");
-        // Previews, subjects and names too: the demo's lunch mail has a link
-        // in its first lines.
+        // Previews show links in full too: the demo's lunch mail has one in
+        // its first lines.
         assert!(
             messages[0]["preview"]
                 .as_str()
                 .unwrap()
-                .contains("[link: ramen.example.com]"),
+                .contains("https://ramen.example.com/menu"),
             "{found}"
         );
-        assert!(!found.to_string().contains("https://"), "{found}");
         let tagged = agent_ids(
             &mut app,
             agent::SearchArgs {
@@ -8816,8 +8811,7 @@ pub mod tests {
             .unwrap()
             .unwrap();
         let text = read["text"].as_str().unwrap();
-        assert!(text.contains("[link: ramen.example.com]"), "{text}");
-        assert!(!text.contains("https://"), "{text}");
+        assert!(text.contains("https://ramen.example.com/menu"), "{text}");
         assert_eq!(read["attachments"][0]["name"], "menu.pdf");
         assert!(!app.items[0].message.flags.seen, "not marked read");
     }

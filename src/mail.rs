@@ -760,17 +760,6 @@ const MAX_LINKS: usize = 1000;
 /// Where the first URL in `text` starts and ends. One pass, so a long line
 /// costs no more than its length.
 pub fn find_url(text: &str) -> Option<(usize, usize)> {
-    url_in(text, true)
-}
-
-/// As [`find_url`], but also a link glued to the word before it
-/// ("Clickhttps://…") and one however long: for hiding links
-/// (`agent::hide_links`), where missing one matters, not numbering one.
-pub fn find_any_url(text: &str) -> Option<(usize, usize)> {
-    url_in(text, false)
-}
-
-fn url_in(text: &str, strict: bool) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -784,7 +773,7 @@ fn url_in(text: &str, strict: bool) -> Option<(usize, usize)> {
         // An ASCII scheme matched, so `i` is on a character boundary. Not
         // in the middle of a word ("xhttp://").
         let starts_word = || i == 0 || !text[..i].chars().last().is_some_and(char::is_alphanumeric);
-        let Some(scheme) = scheme.filter(|_| !strict || starts_word()) else {
+        let Some(scheme) = scheme.filter(|_| starts_word()) else {
             i += 1;
             continue;
         };
@@ -792,7 +781,7 @@ fn url_in(text: &str, strict: bool) -> Option<(usize, usize)> {
         let mut end = tail
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
             .unwrap_or(tail.len());
-        if strict && end > MAX_LINK {
+        if end > MAX_LINK {
             i += end;
             continue;
         }

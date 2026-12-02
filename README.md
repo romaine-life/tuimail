@@ -313,7 +313,7 @@ agent_changes_per_hour = 300  # the most messages agents change in an hour (1 to
   { "mcpServers": { "tuimail": { "command": "/Users/you/.local/bin/tuimail", "args": ["mcp"] } } }
   ```
 
-**What agents can do:** list accounts and folders, search what tuimail has on your computer, read a message (its links, wherever they are, shown only by their site), mark read or unread, star, tag, move to a folder of yours, mark spam or not (to Junk and back), move to Trash, undo their own changes, save an attachment to your downloads folder, and unsubscribe you from mailing lists.
+**What agents can do:** list accounts and folders, search what tuimail has on your computer, read a message (its links in full), mark read or unread, star, tag, move to a folder of yours, mark spam or not (to Junk and back), move to Trash, undo their own changes, save an attachment to your downloads folder, and unsubscribe you from mailing lists.
 
 **Saving an attachment** (`save_attachment`) does what `s` does: the file goes to your downloads folder (the `downloads` setting), under a new name if one is there already, marked as from the internet, and is never opened. It isn't asked about, since it changes no mail, but each save is said on the status line and in a notification. At most 50 an hour.
 

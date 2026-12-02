@@ -326,25 +326,6 @@ pub fn unplace(next: &str) -> Option<(i64, String, String, u32)> {
     Some((date, account.into(), folder.into(), uid))
 }
 
-/// Text from mail for an agent (a body, a subject, a name, a preview):
-/// links shown by their site only, so a sender's link isn't one to follow
-/// (the user opens links, with `o`). Every one, glued to a word or however
-/// long (`mail::find_any_url`).
-pub fn hide_links(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((start, end)) = crate::mail::find_any_url(rest) {
-        out.push_str(&rest[..start]);
-        // The site is at the start: a link of megabytes costs no more.
-        let link = crate::text::first_chars(&rest[start..end], 4096);
-        let host = crate::app::link_host(link);
-        out.push_str(&format!("[link: {host}]"));
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Where the socket is. On Windows the path names the pipe (`windows::pipe_name`).
 pub fn socket(data_dir: &Path, demo: bool) -> PathBuf {
     data_dir.join(if demo { DEMO_SOCKET } else { SOCKET })
@@ -993,25 +974,6 @@ mod tests {
         assert!(call(r#"{"tool":"move_to_trash","ids":[],"forever":true}"#).is_err());
         assert!(call(r#"{"tool":"unsubscribe","ids":["a"]}"#).is_ok());
         assert!(call(r#"{"tool":"unsubscribe","ids":["a"],"url":"https://x.example"}"#).is_err());
-    }
-
-    #[test]
-    fn links_show_only_their_site() {
-        assert_eq!(
-            hide_links("Reset it: https://evil.example/r?t=1 or mailto:x@y.z now"),
-            "Reset it: [link: evil.example] or [link: y.z] now"
-        );
-        assert_eq!(hide_links("no links"), "no links");
-        // Glued to a word, or longer than the reader numbers: hidden too.
-        assert_eq!(
-            hide_links("Clickhttps://evil.example/r?t=2 now"),
-            "Click[link: evil.example] now"
-        );
-        let long = format!("https://evil.example/l?p={}", "a".repeat(5000));
-        assert_eq!(
-            hide_links(&format!("Long: {long}.")),
-            "Long: [link: evil.example]."
-        );
     }
 
     #[test]
