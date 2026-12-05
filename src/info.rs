@@ -163,7 +163,7 @@ mod tests {
     use super::*;
 
     const STAMPED: Stamps = Stamps {
-        repo: "https://forgejo.romaine.life/romaine-life/tuimail",
+        repo: "https://forgejo.romaine.life/ordos/tuimail",
         version: "v0.2.6.3",
         commit: Some("0123456789abcdef0123"),
         built: Some("1793661240"), // 2026-11-02T23:14:00Z
@@ -208,10 +208,10 @@ mod tests {
                 "Checkout"
             ]
         );
-        assert_eq!(value(&lines, "Repo"), "romaine-life/tuimail");
+        assert_eq!(value(&lines, "Repo"), "ordos/tuimail");
         assert_eq!(
             value(&lines, "Link"),
-            "https://forgejo.romaine.life/romaine-life/tuimail"
+            "https://forgejo.romaine.life/ordos/tuimail"
         );
         assert_eq!(value(&lines, "Version"), "v0.2.6.3");
         assert_eq!(value(&lines, "Commit"), "0123456789ab");

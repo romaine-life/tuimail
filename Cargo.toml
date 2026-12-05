@@ -4,12 +4,17 @@ version = "0.2.5"
 edition = "2024"
 description = "Email in your terminal: a vim-style IMAP, POP3 and SMTP client"
 license = "MIT"
-repository = "https://forgejo.romaine.life/romaine-life/tuimail"
+repository = "https://forgejo.romaine.life/ordos/tuimail"
 readme = "README.md"
 rust-version = "1.90"
 keywords = ["email", "imap", "tui", "terminal", "vim"]
 categories = ["command-line-utilities", "email"]
 include = ["src/**/*.rs", "themes/*.toml", "README.md", "LICENSE", "SECURITY.md", "Cargo.toml", "Cargo.lock"]
+
+# The program is the library's `run` (src/lib.rs), which ordos links as its `tuimail` role
+# (ATT-55); the binary only calls it.
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "tuimail"
@@ -45,6 +50,10 @@ glibc = "2.35"
 [dependencies]
 anyhow = "1.0.104"
 arboard = { version = "3.6.1", default-features = false }
+# The world's language (ATT-55): in a pane of the world a notification is a typed Notify.
+# LOCAL ONLY: a path to at-protocol's ord-23-names worktree beside this one, for the
+# join's development; at the cutover this is a git dependency by release tag (never a commit).
+at-language = { git = "https://forgejo.romaine.life/ordos/language", tag = "v0.1.0" }
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22"
@@ -53,14 +62,13 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 dirs = "7.0.0"
 dotenvy = "0.15.7"
 futures = "0.3.34"
-fzt = { git = "https://forgejo.romaine.life/romaine-life/fzt", tag = "v0.2.124" }
+fzt = { git = "https://forgejo.romaine.life/ordos/fzt", tag = "v0.2.134" }
 html2text = "0.17"
 keyring-core = "1.0"
-logline = { git = "https://forgejo.romaine.life/romaine-life/logline", tag = "v0.1.0" }
+logline = { git = "https://forgejo.romaine.life/ordos/logline", tag = "v0.1.9" }
 mail-builder = { version = "1.0", default-features = false }
 mail-parser = "0.11"
-one-copy = { git = "https://forgejo.romaine.life/romaine-life/one-copy", tag = "v0.1.1" }
-open = { version = "5.4.4", features = ["shellexecute-on-windows"] }
+one-copy = { git = "https://forgejo.romaine.life/ordos/one-copy", tag = "v0.1.2" }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 ratatui = "0.30.2"
 ratatui-textarea = "0.9.3"

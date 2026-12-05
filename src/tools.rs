@@ -8,6 +8,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -82,35 +83,22 @@ pub fn absolute_path_entries(path: Option<OsString>) -> Option<OsString> {
     std::env::join_paths(kept).ok()
 }
 
-/// Opens a link or a file in the program the system picks: `open` on
-/// macOS, ShellExecute on Windows (never `cmd /C start`, which would run
-/// what follows a `&` in a link), `xdg-open` found as a full path
-/// elsewhere, in its own process group and the home folder.
+/// Opens a link or a file in the program the system picks, handed past the
+/// fence to the PC by the world tuimail runs in (OutsideOpen): the world opens
+/// it outside every job it holds (ShellExecute on Windows, as Explorer would;
+/// xdg-open or open elsewhere), so the browser or viewer is no longer the
+/// world's and outlives tuimail's pane (kb ordos-windows-apps-handed-to-windows).
 pub fn open_externally(target: &str) -> std::io::Result<()> {
-    if cfg!(target_os = "macos") {
-        // `open` waits for LaunchServices, which can take a moment.
-        let target = target.to_string();
-        std::thread::spawn(move || open::that_detached(target));
-        return Ok(());
-    }
-    if cfg!(windows) {
-        return open::that_detached(target);
-    }
-    let opener = on_path("xdg-open").ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "xdg-open isn't installed")
-    })?;
-    let mut command = std::process::Command::new(opener);
-    command
-        .arg(target)
-        .current_dir(dirs::home_dir().unwrap_or_else(|| "/".into()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn()?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    let world = |e: at_language::WorldError| std::io::Error::other(e.to_string());
+    let mine = at_language::World::connect_caller().map_err(world)?;
+    mine.world
+        .outside_open(at_language::OutsideOpen {
+            program: Some(at_language::Program {
+                argv: vec![target.to_string()],
+                ..Default::default()
+            }),
+        })
+        .map_err(world)
 }
 
 /// File types opened without asking: pictures, sound, video, PDF and plain

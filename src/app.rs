@@ -62,19 +62,23 @@ const CONFIRM_GRACE: Duration = Duration::from_millis(300);
 /// agent gone): a `y` meant for the one being read must not answer the
 /// next, so its grace is longer.
 const AGENT_GRACE: Duration = Duration::from_millis(1500);
-/// How long after listening for agents failed it's tried again.
-const AGENT_LISTEN_RETRY: Duration = Duration::from_secs(5);
 const HELP_PAGE: isize = 5;
 /// Every this many checks, each folder's counts are asked for too.
 const FOLDERS_EVERY: u32 = 4;
 
 pub enum AppEvent {
+    /// The world's move reached this tuimail (`notify::follow_moves`): restart onto the
+    /// build whose ordos.exe is `exe` at the next safe moment.
+    Moving { exe: String },
     /// An AI agent's request (`agent.rs`), answered on `reply`.
     #[cfg_attr(not(unix), allow(dead_code))]
     Agent {
         request: crate::agent::Request,
         reply: tokio::sync::oneshot::Sender<crate::agent::Answer>,
     },
+    /// What held the agents' pipe or socket has ended (`found`), or
+    /// nothing answered there any more: listening is tried again.
+    AgentsFree { found: bool },
     Worker {
         account: String,
         event: worker::Event,
@@ -651,9 +655,15 @@ pub struct App {
     change: Option<Change>,
     /// Where agents reach this tuimail (`None`: they don't).
     pub agent_socket: Option<PathBuf>,
-    /// When listening for agents failed (the pipe still held by a tuimail
-    /// that's quitting, say): tried again `AGENT_LISTEN_RETRY` later.
-    agents_failed_at: Option<Instant>,
+    /// Listening for agents failed: said once, until it works.
+    agents_failed: bool,
+    /// Another process holds the agents' pipe or socket (a tuimail that's
+    /// quitting as this one starts, say): this waits for it to end
+    /// (`agent::holder_ended`), then listening is tried again
+    /// ([`AppEvent::AgentsFree`]).
+    agents_waiting: Option<tokio::task::JoinHandle<()>>,
+    /// The last wait found nothing holding it: a failure now isn't waited on.
+    agents_holder_unfound: bool,
     /// Listening for AI agents (the setting on).
     agents: Option<agent::Listener>,
     /// A sign-in waits for the browser.
@@ -911,7 +921,9 @@ impl App {
             tagging: Vec::new(),
             change: None,
             agent_socket: None,
-            agents_failed_at: None,
+            agents_failed: false,
+            agents_waiting: None,
+            agents_holder_unfound: false,
             agents: None,
             signing_in: false,
             agent_asks: VecDeque::new(),
@@ -1171,10 +1183,6 @@ impl App {
         if !self.settings.agents && self.agents.is_some() {
             self.listen_for_agents();
         }
-        // Listening failed: again, now and then, until it works.
-        if (self.agents_failed_at).is_some_and(|at| at.elapsed() >= AGENT_LISTEN_RETRY) {
-            self.listen_for_agents();
-        }
         self.ask_agents();
         if let Some(status) = &self.status {
             let keep = if status.error { ERROR_FOR } else { STATUS_FOR };
@@ -1200,10 +1208,20 @@ impl App {
             self.mark_reader_read();
         }
         if let Some(alert) = self.notifier.due(tokio::time::Instant::now())
-            && let Some(code) =
-                notify::escape(self.notifications, &alert, now() as u64, notify::in_tmux())
+            && let Some(delivery) =
+                notify::delivery(self.notifications, &alert, now() as u64, notify::in_world())
         {
-            notify::send(&code);
+            match delivery {
+                notify::Delivery::Code(code) => notify::send(&code),
+                // The world answers over its connection: off the loop, so drawing never waits.
+                notify::Delivery::World(alert) => {
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = notify::tell_world(alert) {
+                            logfile::failed("telling the world about new mail", None, &e);
+                        }
+                    });
+                }
+            }
         }
         let every = Duration::from_secs(self.settings.check_every());
         for i in 0..self.accounts.len() {
@@ -1336,6 +1354,11 @@ impl App {
                 self.on_release_ready();
                 let _ = reply.send(Ok(serde_json::json!({ "release": "ready" })));
             }
+            AppEvent::AgentsFree { found } => {
+                self.agents_waiting = None;
+                self.agents_holder_unfound = !found;
+                self.listen_for_agents();
+            }
             AppEvent::Agent { request, reply } => {
                 // Answered only while agents are let in: turned off in
                 // another tuimail, or in settings.toml, counts too.
@@ -1348,6 +1371,16 @@ impl App {
             AppEvent::Worker { account, event } => {
                 if let Some(i) = self.account_index(&account) {
                     self.on_worker(i, event);
+                }
+            }
+            AppEvent::Moving { exe } => {
+                if !self.demo {
+                    logfile::note(
+                        "the world is moving; restarting onto its new build when safe",
+                        None,
+                    );
+                    self.release.ready = true;
+                    self.release.moving = Some(exe);
                 }
             }
             AppEvent::Unsubscribed { batch, n, result } => match result {
@@ -3213,6 +3246,13 @@ impl App {
 
     // A new release (`release.rs`).
 
+    /// Listens for the world's move to this tuimail, when it runs in a pane of a world.
+    pub fn follow_moves(&self) {
+        if !self.demo {
+            crate::notify::follow_moves(self.tx.clone());
+        }
+    }
+
     /// `tuimail release-ready` reached this tuimail: remembered until the
     /// first safe moment. The demo isn't the installed mail window.
     fn on_release_ready(&mut self) {
@@ -3261,17 +3301,37 @@ impl App {
             match agent::listen(&socket, self.tx.clone()) {
                 Ok(listener) => {
                     self.agents = Some(listener);
-                    self.agents_failed_at = None;
+                    self.agents_failed = false;
+                    self.agents_holder_unfound = false;
                 }
                 Err(e) => {
-                    // Said once; tried again from the tick until it works.
-                    if self.agents_failed_at.is_none() {
+                    // Said once, until it works.
+                    if !self.agents_failed {
                         logfile::failed("listening for agents", None, &e);
                         self.error(format!("AI agents: {e:#}"));
                     }
-                    self.agents_failed_at = Some(Instant::now());
+                    self.agents_failed = true;
+                    // Held by another process: tried again once it has
+                    // ended, as the system says, not on a timer. Anything
+                    // else is tried again when the setting is turned on.
+                    if e.is::<agent::Held>() && !self.agents_holder_unfound {
+                        let tx = self.tx.clone();
+                        let waiting = tokio::spawn(async move {
+                            let found = agent::holder_ended(&socket).await;
+                            let _ = tx.send(AppEvent::AgentsFree { found });
+                        });
+                        if let Some(before) = self.agents_waiting.replace(waiting) {
+                            before.abort();
+                        }
+                    }
                 }
             }
+        } else if !wanted && self.agents_waiting.is_some() {
+            if let Some(waiting) = self.agents_waiting.take() {
+                waiting.abort();
+            }
+            self.agents_failed = false;
+            self.agents_holder_unfound = false;
         } else if !wanted && self.agents.is_some() {
             self.agents = None;
             for ask in std::mem::take(&mut self.agent_asks) {
@@ -9484,36 +9544,93 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A tuimail started while another still holds the pipe (one quitting
-    /// as it's restarted) listens once that one lets go.
-    #[cfg(windows)]
+    /// What `listening_waits_for_the_tuimail_holding_the_pipe` holds the
+    /// pipe with: this test binary run again as a second process (waiting
+    /// on the test's own process would never end), listening at the socket
+    /// it's given until its stdin closes. Run alone, it does nothing.
+    #[cfg(any(unix, windows))]
     #[tokio::test]
-    async fn listening_for_agents_is_tried_again_until_it_works() {
+    #[ignore = "the second process of listening_waits_for_the_tuimail_holding_the_pipe"]
+    async fn holds_the_agents_pipe_for_another_test() {
+        let Some(socket) = std::env::var_os(HOLDER_SOCKET) else {
+            return;
+        };
+        let mut app = app();
+        app.agent_socket = Some(socket.into());
+        app.settings.agents = true;
+        app.listen_for_agents();
+        assert!(app.agents.is_some());
+        println!("{HOLDER_LISTENING}");
+        let _ = tokio::task::spawn_blocking(|| {
+            use std::io::Read;
+            std::io::stdin().read_to_end(&mut Vec::new())
+        })
+        .await;
+    }
+
+    #[cfg(any(unix, windows))]
+    const HOLDER_SOCKET: &str = "TUIMAIL_TEST_HOLD_AGENTS";
+    #[cfg(any(unix, windows))]
+    const HOLDER_LISTENING: &str = "tuimail-test: holding the agents' pipe";
+
+    /// A tuimail started while another still holds the pipe (one quitting
+    /// as it's restarted) listens once that one has ended, told by the
+    /// system, not by a timer asking again.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn listening_waits_for_the_tuimail_holding_the_pipe() {
+        use std::io::BufRead;
         let dir = crate::tools::private_temp_dir().unwrap();
         let socket = agent::socket(&dir, false);
-        let mut old = app();
-        old.agent_socket = Some(socket.clone());
-        old.settings.agents = true;
-        old.listen_for_agents();
-        assert!(old.agents.is_some());
+        let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::holds_the_agents_pipe_for_another_test",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HOLDER_SOCKET, &socket)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(holder.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            assert!(
+                said.read_line(&mut line).unwrap() > 0,
+                "the holder ended before it listened"
+            );
+            // After the harness's "test <name> ... ", on the same line.
+            if line.contains(HOLDER_LISTENING) {
+                break;
+            }
+        }
         let mut new = app();
         new.agent_socket = Some(socket.clone());
         new.settings.agents = true;
         new.listen_for_agents();
-        assert!(new.agents.is_none() && new.agents_failed_at.is_some());
-        old.settings.agents = false;
-        old.listen_for_agents();
-        // The old pipe closes as its task ends: the tick tries until then.
-        for _ in 0..100 {
-            new.agents_failed_at = Instant::now().checked_sub(AGENT_LISTEN_RETRY);
-            new.on_tick();
-            if new.agents.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(new.agents.is_some(), "listening once the pipe is free");
-        assert!(new.agents_failed_at.is_none());
+        assert!(new.agents.is_none() && new.agents_failed);
+        assert!(
+            new.agents_waiting.is_some(),
+            "waiting for the holder to end"
+        );
+        // While the holder runs, nothing more happens.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        new.drain_for_tests();
+        assert!(new.agents.is_none());
+        assert!(
+            new.agents_waiting
+                .as_ref()
+                .is_some_and(|w| !w.is_finished())
+        );
+        // Its stdin closed, the holder ends.
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        new.wait_until(|app| app.agents.is_some()).await;
+        assert!(!new.agents_failed && new.agents_waiting.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -256,11 +256,11 @@ mod tests {
     async fn the_info_panel_names_the_repo_and_build() {
         let mut app = app();
         app.palette = Some(Palette::Info(vec![
-            ("Repo", "romaine-life/tuimail".into()),
+            ("Repo", "ordos/tuimail".into()),
             ("Built", "a development build, not from CI".into()),
         ]));
         let shown = screen(&mut app);
-        assert!(shown.contains("Repo   romaine-life/tuimail"), "{shown}");
+        assert!(shown.contains("Repo   ordos/tuimail"), "{shown}");
         assert!(shown.contains("Built  a development build, not from CI"));
     }
 }

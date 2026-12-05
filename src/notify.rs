@@ -1,7 +1,8 @@
 //! Notifications for new mail, sent to the terminal as escape codes: the
 //! terminal shows them as the system's own notifications, which also works
 //! over SSH. Which code depends on the terminal ([`detect`]). The same code
-//! as tuigram's.
+//! as tuigram's. In a pane of the world a notification is a typed `Notify`
+//! request to the world instead (ATT-55, [`delivery`]).
 //!
 //! Only unread mail that arrives in an inbox while tuimail runs is told
 //! about; [`Notifier`] batches what arrives together.
@@ -46,8 +47,8 @@ impl Notifications {
 }
 
 /// The best notification code for the terminal, from what it says about
-/// itself in the environment. Inside tmux, `TERM_PROGRAM` is tmux, but the
-/// other variables come from the terminal tmux was started in.
+/// itself in the environment. Inside ordos, `TERM_PROGRAM` is ordos, but the
+/// other variables come from the terminal ordos was started in.
 pub fn detect(env: impl Fn(&str) -> Option<String>) -> Notifications {
     let is = |name: &str, value: &str| env(name).is_some_and(|v| v == value);
     let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
@@ -79,23 +80,114 @@ pub struct Alert {
     pub body: String,
 }
 
-/// Whether tuimail runs inside tmux, which needs codes passed through.
-pub fn in_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+/// How an alert goes out.
+#[derive(Debug, PartialEq)]
+pub enum Delivery {
+    /// An escape code written to the terminal tuimail draws on.
+    Code(String),
+    /// A typed `Notify` to the world tuimail's pane is in (ATT-55): the world shows it, so no
+    /// escape code passes between the world's own pieces.
+    World(Alert),
 }
 
-/// The escape code that shows `alert`, or `None` if nothing should go out.
-/// `id` tells notifications apart, for terminals that track them. Inside
-/// tmux, codes other than the bell must be passed through to the terminal
-/// (which needs `set -g allow-passthrough on`).
-pub fn escape(method: Notifications, alert: &Alert, id: u64, tmux: bool) -> Option<String> {
+/// Whether tuimail runs in a pane of a world, which takes a notification as a typed
+/// request: asked of the worlds once (the language's `World::connect_caller`), never read
+/// from an environment variable.
+pub fn in_world() -> bool {
+    static IN_WORLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_WORLD
+        .get_or_init(|| at_language::World::connect_caller().is_ok_and(|mine| mine.pane.is_some()))
+}
+
+/// Listens, on a thread of its own, for the world's move to this tuimail (ordos.md 5.2,
+/// tuimail's move = "message"): a typed Moving becomes [`AppEvent::Moving`], and the app
+/// restarts onto the new build at its next safe moment. It hears on one connection for the
+/// world's life: the sessions role carries it across its own move, so its end means the
+/// world is gone, which is logged once with what tuimail no longer hears.
+pub fn follow_moves(tx: tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>) {
+    std::thread::spawn(move || {
+        let Ok(mine) = at_language::World::connect_caller() else {
+            crate::logfile::note("no world to hear: tuimail hears no move", None);
+            return;
+        };
+        if mine.pane.is_none() {
+            return;
+        }
+        let world = mine.world;
+        let Ok(moves) = world.subscribe(at_language::Subscribe {
+            events: vec![at_language::EventKind::EventMoving as i32],
+            ..Default::default()
+        }) else {
+            crate::logfile::warning(
+                "the world refused to tell tuimail of its moves: it hears no move",
+                None,
+            );
+            return;
+        };
+        for event in moves {
+            if let Some(at_language::event::Event::Moving(m)) = event.event
+                && m.role == "tuimail"
+                && tx
+                    .send(crate::app::AppEvent::Moving { exe: m.exe })
+                    .is_err()
+            {
+                return;
+            }
+        }
+        crate::logfile::warning(
+            "the world's connection ended, so its world is gone: tuimail no longer hears the world's moves",
+            None,
+        );
+    });
+}
+
+/// Starts this pane again on the build whose ordos.exe is `exe`, with the arguments this
+/// tuimail started with: a typed `PaneRespawn` of the caller's pane, which ends this process.
+pub fn respawn_onto(exe: &str, args: &[String]) -> anyhow::Result<()> {
+    let mine = at_language::World::connect_caller()?;
+    let mut argv = vec![exe.to_string(), "tuimail".to_string()];
+    argv.extend(args.iter().cloned());
+    mine.world.pane_respawn(at_language::PaneRespawn {
+        target: Some(at_language::Target {
+            target: Some(at_language::target::Target::Caller(at_language::Caller {})),
+        }),
+        kill: true,
+        program: Some(at_language::Program {
+            argv,
+            ..Default::default()
+        }),
+    })?;
+    // The world is ending this process.
+    loop {
+        std::thread::park();
+    }
+}
+
+/// How `alert` goes out with `method`, or `None` if nothing should. `id` tells
+/// notifications apart, for terminals that track them. In the world the bell is
+/// still the terminal's bell (the world rings it), and every other code is a
+/// typed `Notify` instead.
+pub fn delivery(method: Notifications, alert: &Alert, id: u64, in_world: bool) -> Option<Delivery> {
+    match method {
+        Notifications::Auto | Notifications::Off => None,
+        Notifications::Bell => Some(Delivery::Code("\x07".into())),
+        _ if in_world => Some(Delivery::World(Alert {
+            title: plain(&alert.title),
+            body: plain(&alert.body),
+        })),
+        _ => escape(method, alert, id).map(Delivery::Code),
+    }
+}
+
+/// The escape code that shows `alert` on a terminal, or `None` if nothing
+/// should go out. `id` tells notifications apart, for terminals that track them.
+pub fn escape(method: Notifications, alert: &Alert, id: u64) -> Option<String> {
     // The codes end at a control character, and a `;` separates fields.
     let title = plain(&alert.title).replace(';', ",");
     let body = plain(&alert.body).replace(';', ",");
-    let code = match method {
+    Some(match method {
         Notifications::Auto | Notifications::Off => return None,
-        // tmux rings the terminal's bell itself.
-        Notifications::Bell => return Some("\x07".into()),
+        Notifications::Bell => "\x07".into(),
         Notifications::Osc9 => format!("\x1b]9;{title}: {body}\x07"),
         Notifications::Osc777 => format!("\x1b]777;notify;{title};{body}\x07"),
         Notifications::Osc99 => {
@@ -107,12 +199,19 @@ pub fn escape(method: Notifications, alert: &Alert, id: u64, tmux: bool) -> Opti
                 base64(&body)
             )
         }
-    };
-    Some(if tmux {
-        format!("\x1bPtmux;{}\x1b\\", code.replace('\x1b', "\x1b\x1b"))
-    } else {
-        code
     })
+}
+
+/// Sends `alert` to the world tuimail's pane is in, as a typed `Notify` about the
+/// caller's pane. It waits for the world's answer, so it runs off the app's loop.
+pub fn tell_world(alert: Alert) -> anyhow::Result<()> {
+    let world = at_language::World::connect_caller()?.world;
+    world.notify(at_language::Notify {
+        title: alert.title,
+        body: alert.body,
+        target: None,
+    })?;
+    Ok(())
 }
 
 /// Sets the window title: "(3) tuimail" with three unread messages in the
@@ -254,9 +353,9 @@ mod tests {
             Notifications::Osc777
         );
         assert_eq!(
-            detect_with(&[("TERM_PROGRAM", "tmux"), ("GHOSTTY_RESOURCES_DIR", "/x")]),
+            detect_with(&[("TERM_PROGRAM", "ordos"), ("GHOSTTY_RESOURCES_DIR", "/x")]),
             Notifications::Osc777,
-            "inside tmux"
+            "inside ordos"
         );
         assert_eq!(
             detect_with(&[("TERM", "xterm-kitty")]),
@@ -281,17 +380,17 @@ mod tests {
     fn each_code_carries_the_title_and_text() {
         let hi = alert("Alice", "Lunch?");
         assert_eq!(
-            escape(Notifications::Osc777, &hi, 1, false).unwrap(),
+            escape(Notifications::Osc777, &hi, 1).unwrap(),
             "\x1b]777;notify;Alice;Lunch?\x07"
         );
         assert_eq!(
-            escape(Notifications::Osc9, &hi, 1, false).unwrap(),
+            escape(Notifications::Osc9, &hi, 1).unwrap(),
             "\x1b]9;Alice: Lunch?\x07"
         );
-        assert_eq!(escape(Notifications::Bell, &hi, 1, false).unwrap(), "\x07");
-        assert_eq!(escape(Notifications::Off, &hi, 1, false), None);
+        assert_eq!(escape(Notifications::Bell, &hi, 1).unwrap(), "\x07");
+        assert_eq!(escape(Notifications::Off, &hi, 1), None);
         assert!(
-            escape(Notifications::Osc99, &hi, 7, false)
+            escape(Notifications::Osc99, &hi, 7)
                 .unwrap()
                 .starts_with("\x1b]99;i=7:d=0")
         );
@@ -301,17 +400,26 @@ mod tests {
     fn text_from_senders_cannot_end_the_code_early() {
         let sneaky = alert("Eve;x", "a\x07b\x1b]0;pwned\x1b\\c\nd;e");
         assert_eq!(
-            escape(Notifications::Osc777, &sneaky, 1, false).unwrap(),
+            escape(Notifications::Osc777, &sneaky, 1).unwrap(),
             "\x1b]777;notify;Eve,x;ab]0,pwned\\c d,e\x07"
         );
     }
 
     #[test]
-    fn inside_tmux_codes_are_passed_through() {
-        let hi = alert("Alice", "hi");
+    fn in_the_world_a_notification_is_a_typed_request() {
+        let hi = alert("Alice;x", "hi\nthere");
         assert_eq!(
-            escape(Notifications::Osc777, &hi, 1, true).unwrap(),
-            "\x1bPtmux;\x1b\x1b]777;notify;Alice;hi\x07\x1b\\"
+            delivery(Notifications::Osc777, &hi, 1, true),
+            Some(Delivery::World(alert("Alice;x", "hi there")))
+        );
+        assert_eq!(
+            delivery(Notifications::Bell, &hi, 1, true),
+            Some(Delivery::Code("\x07".into()))
+        );
+        assert_eq!(delivery(Notifications::Off, &hi, 1, true), None);
+        assert_eq!(
+            delivery(Notifications::Osc9, &hi, 1, false),
+            Some(Delivery::Code("\x1b]9;Alice,x: hi there\x07".into()))
         );
     }
 

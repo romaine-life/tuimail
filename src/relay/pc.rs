@@ -485,18 +485,22 @@ enum Step {
 }
 
 /// Tokens for the session on a home PC: `romaine-auth home-token --role tuimail`, which keeps
-/// the token it signed and gives it again while more than a minute of it is left.
+/// the token it signed and gives it again while more than a minute of it is left. romaine-auth
+/// is a role of the world tuimail runs from, run as this build's file (at_language::role),
+/// never a program found on PATH (ordos.md 2.1).
 pub fn home_tokens(file: std::path::PathBuf) -> Result<TokenSource> {
-    let program = crate::tools::on_path("romaine-auth")
-        .context("romaine-auth isn't installed, and it gets the tokens tuimail's session takes")?;
+    // Asked now, so a tuimail outside a world's folder says so at once.
+    at_language::role::command("romaine-auth").map_err(|e| anyhow!(e))?;
     Ok(Arc::new(move || {
-        let (program, file) = (program.clone(), file.clone());
-        Box::pin(async move { romaine_auth(&program, &file).await })
+        let file = file.clone();
+        Box::pin(async move { romaine_auth(&file).await })
     }))
 }
 
-async fn romaine_auth(program: &std::path::Path, file: &std::path::Path) -> Result<String> {
-    let mut command = tokio::process::Command::new(program);
+async fn romaine_auth(file: &std::path::Path) -> Result<String> {
+    let mut command = tokio::process::Command::from(
+        at_language::role::command("romaine-auth").map_err(|e| anyhow!(e))?,
+    );
     command
         .args(["home-token", "--role", "tuimail", "--out"])
         .arg(file)

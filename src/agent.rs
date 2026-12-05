@@ -342,6 +342,20 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5 * 60 + 30);
 pub const NOT_LISTENING: &str = "tuimail isn't open, or its AI agents setting is off. \
     Ask the user to open tuimail and turn on AI agents in its settings (O).";
 
+/// Why [`listen`] failed when another process (an older tuimail quitting
+/// as this one starts, say) already answers agents there: this one
+/// listens once that one has ended ([`holder_ended`]).
+#[derive(Debug)]
+pub struct Held;
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another tuimail is answering agents")
+    }
+}
+
+impl std::error::Error for Held {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Wire {
@@ -429,11 +443,11 @@ where
 }
 
 #[cfg(not(any(unix, windows)))]
-pub use other::{Listener, ask, listen};
+pub use other::{Listener, ask, holder_ended, listen};
 #[cfg(unix)]
-pub use unix::{Listener, ask, listen};
+pub use unix::{Listener, ask, holder_ended, listen};
 #[cfg(windows)]
-pub use windows::{Listener, ask, listen};
+pub use windows::{Listener, ask, holder_ended, listen};
 
 /// Neither a Unix socket nor a named pipe: not yet.
 #[cfg(not(any(unix, windows)))]
@@ -451,6 +465,10 @@ mod other {
 
     pub fn listen(_: &Path, _: UnboundedSender<AppEvent>) -> Result<Listener> {
         bail!("AI agents can't reach tuimail on this system yet")
+    }
+
+    pub async fn holder_ended(_: &Path) -> bool {
+        false
     }
 
     pub async fn ask(_: &Path, _: &Request) -> Result<Answer> {
@@ -526,7 +544,7 @@ mod unix {
         // socket not this user's) is never asked: it goes.
         if std::fs::symlink_metadata(path).is_ok() {
             if identity(path).is_some() && answers(path) {
-                bail!("another tuimail is answering agents");
+                return Err(Held.into());
             }
             std::fs::remove_file(path).context("cannot remove the old agent socket")?;
         }
@@ -595,6 +613,101 @@ mod unix {
         }
         exchange(stream, request).await
     }
+
+    /// Returns once the process answering at `path` (the one [`listen`]
+    /// found holding it: [`Held`]) has ended, as the kernel says (a pidfd on
+    /// Linux, kqueue's process exit on macOS), never by asking again on a
+    /// timer. `false`: nothing answers there now (it ended in between), or
+    /// this system can't be told.
+    pub async fn holder_ended(path: &Path) -> bool {
+        let Ok(stream) = UnixStream::connect(path).await else {
+            return false;
+        };
+        let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else {
+            return false;
+        };
+        // Taken while connected, so the pid is still the holder's.
+        let ended = exit_of(pid);
+        drop(stream);
+        match ended {
+            Ok(Some(exit)) => {
+                exit.await;
+                true
+            }
+            // Gone already.
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Readable once the process exits: `None` if it's gone already.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn exit_of(pid: i32) -> std::io::Result<Option<impl std::future::Future<Output = ()> + use<>>> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use tokio::io::{Interest, unix::AsyncFd};
+        let fd = watch(pid)?;
+        let Some(fd) = fd else {
+            return Ok(None);
+        };
+        // SAFETY: a descriptor `watch` opened, owned here alone.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let fd = AsyncFd::with_interest(fd, Interest::READABLE)?;
+        Ok(Some(async move {
+            let _ = fd.readable().await;
+        }))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn exit_of(_: i32) -> std::io::Result<Option<std::future::Ready<()>>> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    /// A pidfd for `pid`, readable once it exits; `None`: no such process.
+    #[cfg(target_os = "linux")]
+    fn watch(pid: i32) -> std::io::Result<Option<i32>> {
+        // SAFETY: pidfd_open takes a pid and flags, and returns a new descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ESRCH) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        Ok(Some(fd as i32))
+    }
+
+    /// A kqueue told of `pid`'s exit, readable once it exits; `None`: no
+    /// such process.
+    #[cfg(target_os = "macos")]
+    fn watch(pid: i32) -> std::io::Result<Option<i32>> {
+        // SAFETY: kqueue takes nothing and returns a new descriptor or -1.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let change = libc::kevent {
+            ident: pid as usize,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one change read from `change`, no events asked for.
+        let added =
+            unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if added < 0 {
+            let e = std::io::Error::last_os_error();
+            // SAFETY: the kqueue opened above, closed once.
+            unsafe { libc::close(kq) };
+            return match e.raw_os_error() {
+                Some(libc::ESRCH) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        Ok(Some(kq))
+    }
 }
 
 /// Windows: a named pipe in place of the socket. Its name is the socket's
@@ -610,7 +723,9 @@ mod windows {
     use std::sync::Arc;
 
     use anyhow::{Context, Result, bail};
-    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
     use tokio::sync::{Semaphore, mpsc::UnboundedSender};
     use tokio::task::JoinHandle;
     use windows_sys::Win32::Foundation::{
@@ -625,10 +740,11 @@ mod windows {
         TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Pipes::{
-        GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+        GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
 
     use super::*;
@@ -637,6 +753,9 @@ mod windows {
 
     /// The longest pipe name Windows takes is 256 characters.
     const MAX_NAME: usize = 250;
+
+    /// How long `ask` waits for an instance of a busy pipe.
+    const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(1);
 
     /// The pipe named by the socket's path: the path's bytes in hex after a
     /// fixed prefix, so no two data folders share one and no character of
@@ -654,6 +773,9 @@ mod windows {
 
     /// A handle closed when dropped.
     struct Handle(HANDLE);
+
+    // SAFETY: a kernel handle, usable from any thread, closed once.
+    unsafe impl Send for Handle {}
 
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -823,7 +945,7 @@ mod windows {
         let first = match instance(&name, &descriptor, true) {
             Ok(server) => server,
             Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-                bail!("another tuimail is answering agents")
+                return Err(Held.into());
             }
             Err(e) => return Err(e).context("cannot listen for agents"),
         };
@@ -870,6 +992,73 @@ mod windows {
         Ok(Listener { task })
     }
 
+    /// Connects to the pipe `name`. Every instance taken for the moment:
+    /// Windows says when one is free (WaitNamedPipe), within BUSY_FOR,
+    /// rather than a timer asking again.
+    async fn open(name: &str) -> std::io::Result<NamedPipeClient> {
+        let until = std::time::Instant::now() + BUSY_FOR;
+        loop {
+            match ClientOptions::new().open(name) {
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Err(e);
+                    }
+                    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                    let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+                    // SAFETY: a NUL-terminated name this closure owns.
+                    tokio::task::spawn_blocking(move || unsafe {
+                        WaitNamedPipeW(wide.as_ptr(), ms)
+                    })
+                    .await
+                    .map_err(std::io::Error::other)?;
+                }
+                opened => return opened,
+            }
+        }
+    }
+
+    /// The pid of the process at the server end of `client`; 0 if unknown.
+    fn server_of(client: &NamedPipeClient) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: a connected pipe handle the caller owns.
+        unsafe { GetNamedPipeServerProcessId(client.as_raw_handle() as HANDLE, &mut pid) };
+        pid
+    }
+
+    /// Returns once the process answering at the pipe named by `path` (the
+    /// one [`listen`] found holding it: [`Held`]) has ended, as Windows
+    /// says (its process handle signalled), never by asking again on a
+    /// timer. `false`: nothing answers there now (it ended in between).
+    pub async fn holder_ended(path: &Path) -> bool {
+        let Ok(name) = pipe_name(path) else {
+            return false;
+        };
+        let Ok(client) = open(&name).await else {
+            return false;
+        };
+        let pid = server_of(&client);
+        if pid == 0 {
+            return false;
+        }
+        // Opened while connected, so the pid is still the holder's.
+        // SAFETY: a wait-only handle, closed by `Handle`.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        drop(client);
+        if process.is_null() {
+            // Gone already.
+            return true;
+        }
+        let process = Handle(process);
+        let _ = tokio::task::spawn_blocking(move || {
+            let process = process;
+            // SAFETY: a process handle this closure owns, closed after the wait.
+            unsafe { WaitForSingleObject(process.0, INFINITE) }
+        })
+        .await;
+        true
+    }
+
     /// Asks the tuimail listening at the pipe named by `path` (`tuimail
     /// mcp`'s side): only one answered by a process of this user's, since
     /// what it answers goes to the agent as the user's mail. The client
@@ -878,24 +1067,14 @@ mod windows {
     pub async fn ask(path: &Path, request: &Request) -> Result<Answer> {
         let name = pipe_name(path)?;
         let me = me()?;
-        let mut tries = 0;
-        let client = loop {
-            match ClientOptions::new().open(&name) {
-                Ok(client) => break client,
-                // Every instance is taken for the moment: a few more tries.
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 20 => {
-                    tries += 1;
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-                Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
-                    return Err(Class::Agent("not-listening").with(NOT_LISTENING).into());
-                }
-                Err(e) => return Err(e).context(NOT_LISTENING),
+        let client = match open(&name).await {
+            Ok(client) => client,
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+                return Err(Class::Agent("not-listening").with(NOT_LISTENING).into());
             }
+            Err(e) => return Err(e).context(NOT_LISTENING),
         };
-        let mut pid = 0u32;
-        // SAFETY: a connected pipe handle this function owns.
-        unsafe { GetNamedPipeServerProcessId(client.as_raw_handle() as HANDLE, &mut pid) };
+        let pid = server_of(&client);
         if !same_user(pid, &me) {
             return Err(Class::Agent("not-yours")
                 .with("what answers at tuimail's pipe isn't yours: not asked")

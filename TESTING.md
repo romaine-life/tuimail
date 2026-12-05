@@ -28,14 +28,14 @@ behavior is tested by rendering into ratatui's `TestBackend` (`ui/` tests,
 Never run a test build against the real data folder: it holds Nelson's accounts, his
 mail cache and, through the keychain, his passwords. `--demo` runs the real UI on
 made-up accounts and mail, connecting nowhere; a temporary `TM_DATA_DIR` keeps even
-its settings away from his. Run it on a throwaway tmux server, never on `at`:
+its settings away from his. Run it on a throwaway world, never on `at`:
 
 ```powershell
 $exe = (Resolve-Path .\target\debug\tuimail.exe).Path
 $data = Join-Path ([IO.Path]::GetTempPath()) ('tuimail-qa-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $data
 tmux-throwaway start tuimail-qa -- -x 150 -y 40 -e "TM_DATA_DIR=$data" $exe --demo
-tmux -L tuimail-qa capture-pane -p
+ordos -L tuimail-qa pane capture -p
 ```
 
 Allow a moment for the first frame before capturing. Check what the change touches,
@@ -50,7 +50,7 @@ and always:
 - `q` quits, and the pane's process is gone.
 
 Shift+drag across a line and paste it in at-terminal itself to check selection: a
-tmux capture doesn't exercise the terminal's. `q` ends the server with its only
+`pane capture` doesn't exercise the terminal's. `q` ends the server with its only
 pane (`tmux-throwaway end tuimail-qa` if it's still up); then remove `$data` after
 checking it is the `tuimail-qa-*` folder under the temporary directory.
 
@@ -58,7 +58,7 @@ checking it is the `tuimail-qa-*` folder under the temporary directory.
 
 Run the test build as above, then put it in his window with
 `tmux-throwaway show tuimail-qa`. Before describing it, read what he will see: the
-shown pane is alive (`#{pane_dead}` is `0`) and `tmux -L tuimail-qa capture-pane -p`
+shown pane is alive (`#{pane_dead}` is `0`) and `ordos -L tuimail-qa pane capture -p`
 shows the case being described. The turn his answer settles it, end the server.
 
 ## Update the existing window after a release
@@ -85,20 +85,20 @@ with it off, the steps below still apply.
 1. Confirm the new release is installed: `tuimail.exe --version` from the managed
    path, and its Authenticode signature is `Valid` from `CN=at-terminal`.
 2. Find each PC's tuimail: here, the `mail` window of the `system` session
-   (`tmux list-panes -t system:mail -F '#{pane_id} #{pane_current_command}'`); on another
+   (`pane list -t system:mail -F '#{pane_id} #{pane_current_command}'`); on another
    PC, over `ssh <pc>`, every pane running it in its `at` server
-   (`tmux -L at list-panes -a -F '#{session_name}:#{window_name} #{pane_id} #{pane_current_command}'`;
+   (`ordos -L at pane list -a -F '#{session_name}:#{tab_name} #{pane_id} #{pane_current_command}'`;
    a PC can have more than one), with the steps below sent through `ssh` too.
 3. Capture it first. If a composer is open, a draft is unsaved or a confirmation is
    asked, leave it and tell him; otherwise go on.
-4. `tmux respawn-pane -k -t <pane id> tuimail.exe ''` (the empty argument keeps tmux
+4. `pane respawn -k -t <pane id> tuimail.exe ''` (the empty argument keeps the world
    from running it through a shell, as `windows.conf` starts it). The new copy waits up
    to 5 seconds for the old one's one-copy lock to go, so it isn't refused as a second
    copy (FP-17).
 5. Read the pane back: it's alive, it runs the new version (`/` then `info`, then
    any key to close), and his accounts are checking. Send keys one per
-   `tmux send-keys` call, from PowerShell (Git Bash turns a lone `/` into a path), and
-   never `C-c`: through tmux it ends tuimail rather than closing the palette.
+   `pane send-keys` call, from PowerShell (Git Bash turns a lone `/` into a path), and
+   never `C-c`: through the world it ends tuimail rather than closing the palette.
 6. Stop every `tuimail mcp` process started before the install (its command line ends
    in the argument `mcp`; compare its start time with the installed file's), this session's and
    every other session's. Claude Code starts a new one at the session's next tuimail
