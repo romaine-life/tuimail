@@ -17,8 +17,8 @@ cargo test --locked -j 4
 
 Keep local builds to four jobs (nelsonpc is a gaming PC), and never install a local
 build: releases come from CI. A PR runs pipeline-templates' rust suite: fmt, clippy and the
-tests on Windows; on Linux the tests with GreenMail on the job's own network, which runs
-`live.rs` (its header has the local run); cargo-audit when `Cargo.lock` changes. A merge only
+tests on Windows; on Linux the tests, with `live.rs` ignored (CI starts no GreenMail; its
+header has the run by hand); cargo-audit when `Cargo.lock` changes. A merge only
 builds and releases. UI
 behavior is tested by rendering into ratatui's `TestBackend` (`ui/` tests,
 `app::tests::app()`); add a focused test there when what the screen shows changes.

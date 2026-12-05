@@ -432,7 +432,7 @@ dependencies = [
 [[package]]
 name = "buildinfo"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/buildinfo?tag=v0.1.10#04fb3bc66b33279d974158b1a4328b9aac1272d4"
+source = "git+https://forgejo.romaine.life/ordos/buildinfo?tag=v0.1.12#fe4765afee316731458140b441209900b7a0df5e"
 dependencies = [
  "goos",
  "gopath",
@@ -1212,7 +1212,7 @@ dependencies = [
 [[package]]
 name = "fzt"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/fzt?tag=v0.2.134#d545d9c0a1690cd076b386583af50312e4e7493e"
+source = "git+https://forgejo.romaine.life/ordos/fzt?tag=v0.2.135#869ec81ed69b70626cedd9ebf674acbf9d64a493"
 dependencies = [
  "crossterm",
  "gopath",
@@ -1281,9 +1281,10 @@ dependencies = [
 [[package]]
 name = "gojson"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/gojson?tag=v0.1.0#def8d9d9c4c131876fff612f879ad99a5e05a18e"
+source = "git+https://forgejo.romaine.life/ordos/gojson?tag=v0.1.3#e438fe05d94c3f91463af18eb44126acbb3d1676"
 dependencies = [
  "base64 0.22.1",
+ "gostrings",
  "serde",
  "serde_json",
 ]
@@ -1291,7 +1292,7 @@ dependencies = [
 [[package]]
 name = "goos"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/goos?tag=v0.1.8#4ae26578fbf157609209c452b15fd9f12f890dfa"
+source = "git+https://forgejo.romaine.life/ordos/goos?tag=v0.1.10#bafe0fe14460459f18aa6a5d547cef179f55e1ef"
 dependencies = [
  "gopath",
  "libc",
@@ -1301,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "gopath"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/gopath?tag=v0.1.4#9b85cb307481a43fcb0d4b0823b0a67f7a3a4b08"
+source = "git+https://forgejo.romaine.life/ordos/gopath?tag=v0.1.5#58eb0bca0d71bde1a58644e16933d9c1f0e8867f"
 dependencies = [
  "gostrings",
  "windows-sys 0.61.2",
@@ -1310,12 +1311,12 @@ dependencies = [
 [[package]]
 name = "gostrings"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/gostrings?tag=v0.1.4#0cfa9cbfa783b97826a1e70c20c684c9e9447a2b"
+source = "git+https://forgejo.romaine.life/ordos/gostrings?tag=v0.1.7#324b93a86544bc82c9b32c5fd41f71042534157a"
 
 [[package]]
 name = "gotime"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/gotime?tag=v0.1.5#3a370f54bb0d888311bc33254c73b3c3d6940047"
+source = "git+https://forgejo.romaine.life/ordos/gotime?tag=v0.1.7#9108ae20c81fba17e415eb1d65f55583df76f666"
 dependencies = [
  "gojson",
  "serde",
@@ -1834,7 +1835,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 [[package]]
 name = "logline"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/logline?tag=v0.1.9#7552da7665ee83603f8f3bfc51befdd7fd646140"
+source = "git+https://forgejo.romaine.life/ordos/logline?tag=v0.1.10#85d94773f4a9bb87ece4ce3304069a68c11fac7c"
 dependencies = [
  "chrono",
  "gostrings",
