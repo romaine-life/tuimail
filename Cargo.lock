@@ -430,6 +430,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "buildinfo"
+version = "0.1.0"
+source = "git+https://forgejo.romaine.life/ordos/buildinfo?tag=v0.1.10#04fb3bc66b33279d974158b1a4328b9aac1272d4"
+dependencies = [
+ "goos",
+ "gopath",
+ "gostrings",
+ "gotime",
+ "jiff",
+ "uniseg",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1265,6 +1279,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "gojson"
+version = "0.1.0"
+source = "git+https://forgejo.romaine.life/ordos/gojson?tag=v0.1.0#def8d9d9c4c131876fff612f879ad99a5e05a18e"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "goos"
+version = "0.1.0"
+source = "git+https://forgejo.romaine.life/ordos/goos?tag=v0.1.8#4ae26578fbf157609209c452b15fd9f12f890dfa"
+dependencies = [
+ "gopath",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "gopath"
 version = "0.1.0"
 source = "git+https://forgejo.romaine.life/ordos/gopath?tag=v0.1.4#9b85cb307481a43fcb0d4b0823b0a67f7a3a4b08"
@@ -1277,6 +1311,16 @@ dependencies = [
 name = "gostrings"
 version = "0.1.0"
 source = "git+https://forgejo.romaine.life/ordos/gostrings?tag=v0.1.4#0cfa9cbfa783b97826a1e70c20c684c9e9447a2b"
+
+[[package]]
+name = "gotime"
+version = "0.1.0"
+source = "git+https://forgejo.romaine.life/ordos/gotime?tag=v0.1.5#3a370f54bb0d888311bc33254c73b3c3d6940047"
+dependencies = [
+ "gojson",
+ "serde",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "hashbrown"
@@ -1582,6 +1626,48 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
 name = "jni"
@@ -2435,6 +2521,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "postcard"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3097,6 +3192,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -3738,6 +3835,7 @@ dependencies = [
  "at-language",
  "axum",
  "base64 0.22.1",
+ "buildinfo",
  "chrono",
  "crossterm",
  "dirs",

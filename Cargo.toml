@@ -50,6 +50,8 @@ glibc = "2.35"
 [dependencies]
 anyhow = "1.0.104"
 arboard = { version = "3.6.1", default-features = false }
+# Its stamp (version, commit, build time), from ordos when it runs inside ordos (ORD-23).
+buildinfo = { git = "https://forgejo.romaine.life/ordos/buildinfo", tag = "v0.1.10" }
 # The world's language (ATT-55): in a pane of the world a notification is a typed Notify.
 # LOCAL ONLY: a path to at-protocol's ord-23-names worktree beside this one, for the
 # join's development; at the cutover this is a git dependency by release tag (never a commit).

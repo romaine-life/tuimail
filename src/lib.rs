@@ -123,7 +123,7 @@ async fn start(args: Vec<String>) -> Result<()> {
         }
         Some("-h" | "--help") => return print(&help()?),
         Some("-V" | "--version") => {
-            return print(&format!("tuimail {}\n", info::VERSION));
+            return print(&format!("tuimail {}\n", info::version()));
         }
         Some(other) => bail!(
             "unknown argument {:?}; see tuimail --help",
@@ -260,7 +260,7 @@ fn print_check(
 ) -> Result<()> {
     let mut out = format!(
         "tuimail {}\ndata folder  {}\nlog          {}\nkeychain     {}\n",
-        info::VERSION,
+        info::version(),
         config::shown(&config.data_dir),
         config::shown(&config.data_dir.join(logfile::FILE)),
         if keychain {
@@ -385,7 +385,7 @@ Environment:
   TM_ICONS      which icons: auto, nerd (Nerd Font) or plain
                 (also `icons` in settings.toml)
 ",
-        version = info::VERSION,
+        version = info::version(),
         data = config::shown(&config::data_dir()?),
     ))
 }

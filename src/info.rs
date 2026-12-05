@@ -1,6 +1,7 @@
 //! What the palette's "info" panel says: this build's repo (from Cargo.toml),
-//! its version, commit and when it was built (stamped by the release suite's build:
-//! `VERSION`, `SOURCE_SHA`, `BUILD_TIME`), and where it runs on this PC.
+//! its version, commit and when it was built (buildinfo's stamp: the one ordos gives this
+//! role, or the release suite's `VERSION`, `SOURCE_SHA` and `BUILD_TIME` compiled into a
+//! build made on its own), and where it runs on this PC.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -10,12 +11,16 @@ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeDelta, Utc, Weekday
 const NOT_FROM_CI: &str = "a development build, not from CI";
 const NO_CHECKOUT: &str = "no checkout on this PC";
 
-/// This build's version, wherever tuimail says it: the release CI numbered it
-/// as (v0.2.5.4), or Cargo.toml's with `-dev` for a build not from CI.
-pub const VERSION: &str = match option_env!("VERSION") {
-    Some(version) if !version.is_empty() => version,
-    _ => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
-};
+/// This build's version, wherever tuimail says it: its release (v0.2.5.4), as ordos gave
+/// it or CI compiled it in, or Cargo.toml's with `-dev` for a build not from CI. Read at run
+/// time, so ordos's build passes no per-release value to this crate's compile, which
+/// recompiled it on every release (ORD-23).
+pub fn version() -> &'static str {
+    match buildinfo::tag() {
+        "" => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+        tag => tag,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Stamps {
@@ -25,12 +30,15 @@ struct Stamps {
     built: Option<&'static str>,
 }
 
-const STAMPS: Stamps = Stamps {
-    repo: env!("CARGO_PKG_REPOSITORY"),
-    version: VERSION,
-    commit: option_env!("SOURCE_SHA"),
-    built: option_env!("BUILD_TIME"),
-};
+fn stamps() -> Stamps {
+    let given = |value: &'static str| (!value.is_empty()).then_some(value);
+    Stamps {
+        repo: env!("CARGO_PKG_REPOSITORY"),
+        version: version(),
+        commit: given(buildinfo::commit()),
+        built: given(buildinfo::built()),
+    }
+}
 
 /// Read at start: once an update moves the install's `current` folder, the
 /// path read again would name the new release while the old one runs.
@@ -44,7 +52,7 @@ pub fn read_installed_path() {
 
 /// The panel's lines: label and value.
 pub fn lines() -> Vec<(&'static str, String)> {
-    lines_from(STAMPS, &INSTALLED, Utc::now(), &|path| path.try_exists())
+    lines_from(stamps(), &INSTALLED, Utc::now(), &|path| path.try_exists())
 }
 
 fn lines_from(

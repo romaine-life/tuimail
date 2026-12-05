@@ -345,7 +345,7 @@ pub fn open(data_dir: &Path, accounts: usize) -> std::io::Result<()> {
         Level::Info,
         "start",
         &[
-            ("version", Value::Word(crate::info::VERSION)),
+            ("version", Value::Word(crate::info::version())),
             ("accounts", Value::Number(accounts as i64)),
         ],
     );
@@ -367,7 +367,7 @@ pub fn to_stdout(accounts: usize) {
         "start",
         &[
             ("mode", Value::Word("session")),
-            ("version", Value::Word(crate::info::VERSION)),
+            ("version", Value::Word(crate::info::version())),
             ("accounts", Value::Number(accounts as i64)),
         ],
     );
@@ -660,7 +660,7 @@ pub mod tests {
             log_of_child("logfile::tests::each_event_is_a_standard_line_with_its_level_and_fields");
         assert!(run.status.success(), "{run:?}");
         let events = events(&log);
-        let start = format!("info start version={} accounts=2", crate::info::VERSION);
+        let start = format!("info start version={} accounts=2", crate::info::version());
         assert_eq!(events[0], start, "{log}");
         assert_eq!(
             events[1..events.len() - 2],
@@ -722,7 +722,7 @@ pub mod tests {
         let events = events_of(&lines);
         let start = format!(
             "info start mode=session version={} accounts=2",
-            crate::info::VERSION
+            crate::info::version()
         );
         assert_eq!(
             events,
