@@ -533,7 +533,10 @@ mod tests {
             log_of_child("mcp::tests::a_crash_says_where_and_leaves_stdout_to_the_agent");
         assert_eq!(run.status.code(), Some(101), "{run:?}");
         assert!(
-            events(&log)[0].starts_with("error crash at=src/mcp.rs"),
+            // The path is the build's: `src/mcp.rs` alone, or under the member's folder when the
+            // world batch builds every member as one workspace.
+            events(&log)[0].starts_with("error crash at=")
+                && events(&log)[0].contains("src/mcp.rs"),
             "{log}"
         );
         assert_nothing_private_in(&log);
