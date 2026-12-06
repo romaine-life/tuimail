@@ -14,8 +14,18 @@ COPY themes ./themes
 # The release's version and commit, which `tuimail --version` and the log say.
 ARG APP_VERSION
 ARG SOURCE_SHA
-RUN VERSION="$APP_VERSION" SOURCE_SHA="$SOURCE_SHA" BUILD_TIME="$(date +%s)" \
-    cargo build --release --locked --bin tuimail
+# Cargo's downloads and target folder are BuildKit cache mounts, which the runner's Docker keeps
+# between builds (PIPT-110): this step changes on every build (its version and commit), and with
+# them a build recompiles only what changed, not every dependency. They are this repository's
+# own (their ids) and one build's at a time (locked), since Cargo's lock on its downloads is
+# outside the mounts. The binary is copied out, since a cache mount isn't part of the image; a
+# build after a long idle may find the mounts pruned by Docker's cache limit and compile it all.
+RUN --mount=type=cache,id=tuimail-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=tuimail-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=tuimail-target,target=/src/target,sharing=locked \
+    VERSION="$APP_VERSION" SOURCE_SHA="$SOURCE_SHA" BUILD_TIME="$(date +%s)" \
+    cargo build --release --locked --bin tuimail \
+    && cp target/release/tuimail /usr/local/bin/tuimail
 
 FROM artifacts.home.romaine.life/dockerhub/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 # apt reaches the cache over https before ca-certificates is installed, so its first two runs
@@ -27,7 +37,7 @@ RUN sed -i 's#https\?://deb.debian.org/#https://artifacts.home.romaine.life/debi
     && apt-get -o Acquire::https::CAInfo=/etc/ssl/certs/ca-certificates.crt update \
     && apt-get -o Acquire::https::CAInfo=/etc/ssl/certs/ca-certificates.crt install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/tuimail /usr/local/bin/tuimail
+COPY --from=build /usr/local/bin/tuimail /usr/local/bin/tuimail
 USER 65534:65534
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/tuimail", "session"]
