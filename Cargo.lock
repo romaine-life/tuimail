@@ -272,7 +272,7 @@ dependencies = [
 [[package]]
 name = "at-language"
 version = "0.0.0"
-source = "git+https://forgejo.romaine.life/ordos/language?tag=v0.1.0#b146891f0532af2b78038aad9e836b1fb6009d84"
+source = "git+https://forgejo.romaine.life/ordos/language#85a1fc0d981d2c82bb73ed664e1eba44624334af"
 dependencies = [
  "cc",
  "libc",
@@ -432,7 +432,7 @@ dependencies = [
 [[package]]
 name = "buildinfo"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/buildinfo?tag=v0.1.12#fe4765afee316731458140b441209900b7a0df5e"
+source = "git+https://forgejo.romaine.life/ordos/buildinfo#fe4765afee316731458140b441209900b7a0df5e"
 dependencies = [
  "goos",
  "gopath",
@@ -1212,7 +1212,7 @@ dependencies = [
 [[package]]
 name = "fzt"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/fzt?tag=v0.2.135#869ec81ed69b70626cedd9ebf674acbf9d64a493"
+source = "git+https://forgejo.romaine.life/ordos/fzt#89407a2b85e103a36eac604e7ec532db5c073f6e"
 dependencies = [
  "crossterm",
  "gopath",
@@ -1835,7 +1835,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 [[package]]
 name = "logline"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/logline?tag=v0.1.10#85d94773f4a9bb87ece4ce3304069a68c11fac7c"
+source = "git+https://forgejo.romaine.life/ordos/logline#85d94773f4a9bb87ece4ce3304069a68c11fac7c"
 dependencies = [
  "chrono",
  "gostrings",
@@ -2184,7 +2184,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "one-copy"
 version = "0.1.0"
-source = "git+https://forgejo.romaine.life/ordos/one-copy?tag=v0.1.2#b7c58b92ff918aa40e15f0dde9b2040431afffca"
+source = "git+https://forgejo.romaine.life/ordos/one-copy#af85f48ca9c4fa86cd57aae897e090cf36fea897"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "tuimail"
-version = "0.2.5"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
