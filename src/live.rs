@@ -8,7 +8,8 @@
 //! ```sh
 //! docker run -d --name tuimail-greenmail -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all
 //!   -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alice:secret@example.com,bob:secret@example.com
-//!   -Dgreenmail.users.login=email' -p 3465:3465 -p 3993:3993 -p 3995:3995 greenmail/standalone:2.1.3
+//!   -Dgreenmail.users.login=email -Dgreenmail.startup.timeout=180000' -p 3465:3465 -p 3993:3993 -p 3995:3995 greenmail/standalone:2.1.3
+//! # GreenMail makes alice and bob only once its servers are up (CI waits for both to sign in)
 //! echo | openssl s_client -connect localhost:3993 2>/dev/null | openssl x509 > /tmp/greenmail.pem
 //! GREENMAIL_CERT=/tmp/greenmail.pem cargo test live::
 //! ```
