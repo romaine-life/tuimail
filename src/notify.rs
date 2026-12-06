@@ -114,8 +114,14 @@ pub fn follow_moves(tx: tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>
             return;
         }
         let world = mine.world;
+        // Clients attaching and detaching too: a session no client is attached to is out of
+        // sight, so a move reaching a tuimail nobody shows moves it at once (TUI-20).
         let Ok(moves) = world.subscribe(at_language::Subscribe {
-            events: vec![at_language::EventKind::EventMoving as i32],
+            events: vec![
+                at_language::EventKind::EventMoving as i32,
+                at_language::EventKind::EventClientAttached as i32,
+                at_language::EventKind::EventClientDetached as i32,
+            ],
             ..Default::default()
         }) else {
             crate::logfile::warning(
@@ -124,14 +130,25 @@ pub fn follow_moves(tx: tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>
             );
             return;
         };
+        let attached = || {
+            let _ = tx.send(crate::app::AppEvent::Attached(session_attached()));
+        };
+        attached();
         for event in moves {
-            if let Some(at_language::event::Event::Moving(m)) = event.event
-                && m.role == "tuimail"
-                && tx
-                    .send(crate::app::AppEvent::Moving { exe: m.exe })
-                    .is_err()
-            {
-                return;
+            match event.event {
+                Some(at_language::event::Event::Moving(m)) if m.role == "tuimail" => {
+                    if tx
+                        .send(crate::app::AppEvent::Moving { exe: m.exe })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Some(
+                    at_language::event::Event::ClientAttached(_)
+                    | at_language::event::Event::ClientDetached(_),
+                ) => attached(),
+                _ => {}
             }
         }
         crate::logfile::warning(
@@ -139,6 +156,43 @@ pub fn follow_moves(tx: tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>
             None,
         );
     });
+}
+
+/// Whether a client of the world is attached to this tuimail's session, asked on a connection
+/// of its own (the one that hears moves is a subscription). One the world can't answer counts
+/// as attached, as tuimail took it before it asked (TUI-20).
+fn session_attached() -> bool {
+    let Ok(mine) = at_language::World::connect_caller() else {
+        return true;
+    };
+    let field = at_language::FieldRef {
+        field: Some(at_language::field_ref::Field::Known(
+            at_language::Field::SessionAttached as i32,
+        )),
+    };
+    let Ok(record) = mine.world.query(at_language::Query {
+        target: Some(at_language::Target {
+            target: Some(at_language::target::Target::Caller(at_language::Caller {})),
+        }),
+        fields: vec![field.clone()],
+    }) else {
+        return true;
+    };
+    attached_in(&record, &field)
+}
+
+/// Whether a record's `session_attached` says a client is attached (absent: one is).
+fn attached_in(record: &at_language::Record, field: &at_language::FieldRef) -> bool {
+    match record
+        .values
+        .iter()
+        .find(|fv| fv.field.as_ref() == Some(field))
+        .and_then(|fv| fv.value.as_ref())
+        .and_then(|v| v.value.as_ref())
+    {
+        Some(at_language::value::Value::Number(n)) => *n > 0,
+        _ => true,
+    }
 }
 
 /// Starts this pane again on the build whose ordos.exe is `exe`, with the arguments this
@@ -323,6 +377,28 @@ fn alert(notes: &[Note]) -> Alert {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// session_attached's reading: a count above none is attached, none is not, and an
+    /// answer without the field counts as attached, as tuimail took it before asking (TUI-20).
+    #[test]
+    fn session_attached_reads_the_count() {
+        let field = at_language::FieldRef {
+            field: Some(at_language::field_ref::Field::Known(
+                at_language::Field::SessionAttached as i32,
+            )),
+        };
+        let record = |n: i64| at_language::Record {
+            values: vec![at_language::FieldValue {
+                field: Some(field.clone()),
+                value: Some(at_language::Value {
+                    value: Some(at_language::value::Value::Number(n)),
+                }),
+            }],
+        };
+        assert!(attached_in(&record(1), &field));
+        assert!(!attached_in(&record(0), &field));
+        assert!(attached_in(&at_language::Record::default(), &field));
+    }
 
     fn note(from: &str, subject: &str) -> Note {
         Note {

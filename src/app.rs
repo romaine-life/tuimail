@@ -70,6 +70,9 @@ pub enum AppEvent {
     /// The world's move reached this tuimail (`notify::follow_moves`): restart onto the
     /// build whose ordos.exe is `exe` at the next safe moment.
     Moving { exe: String },
+    /// Whether a client of the world is attached to this tuimail's session
+    /// (`notify::follow_moves`): with none, it is out of sight (TUI-20).
+    Attached(bool),
     /// An AI agent's request (`agent.rs`), answered on `reply`.
     #[cfg_attr(not(unix), allow(dead_code))]
     Agent {
@@ -1373,6 +1376,7 @@ impl App {
                     self.on_worker(i, event);
                 }
             }
+            AppEvent::Attached(attached) => self.release.attached = attached,
             AppEvent::Moving { exe } => {
                 if !self.demo {
                     logfile::note(
@@ -3265,7 +3269,8 @@ impl App {
     pub(crate) fn moment(&self) -> crate::release::Moment {
         let waiting: usize = self.accounts.iter().map(|a| a.waiting.get()).sum();
         crate::release::Moment {
-            shown: self.release.shown,
+            // Seen only on a client's screen (TUI-20).
+            shown: self.release.shown && self.release.attached,
             writing: self.composer.is_some() || self.setup.is_some() || self.prompt.is_some(),
             asked: self.confirm.is_some()
                 || !self.agent_asks.is_empty()
@@ -9754,6 +9759,23 @@ pub mod tests {
         app.on_terminal(Event::FocusLost);
         app.restart_if_due();
         assert!(app.restart && app.quit);
+    }
+
+    /// A tuimail whose session no client is attached to is out of sight, whatever focus its
+    /// terminal last reported: on the PCs at night none had reported FocusLost, so the world's
+    /// move never moved it (TUI-20). A client attaching brings it back into sight.
+    #[test]
+    fn a_ready_release_restarts_when_no_client_is_attached() {
+        let mut app = app();
+        app.demo = false;
+        app.on_terminal(Event::FocusGained);
+        release_ready(&mut app).unwrap();
+        app.on_event(AppEvent::Attached(true));
+        app.restart_if_due();
+        assert!(!app.restart && !app.quit, "a client shows it, focused");
+        app.on_event(AppEvent::Attached(false));
+        app.restart_if_due();
+        assert!(app.restart && app.quit, "no client is attached");
     }
 
     #[test]

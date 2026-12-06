@@ -25,6 +25,11 @@ pub struct Release {
     /// The terminal shows tuimail and has the focus, as far as it has said
     /// (`Event::FocusGained`, `FocusLost`): until it says, it does.
     pub shown: bool,
+    /// A client of the world is attached to this tuimail's session, as far as the world has
+    /// said (`notify::follow_moves`): until it says, one is. A session nobody is attached to
+    /// is out of sight whatever focus its terminal last reported, which it reports only while
+    /// a client shows it (TUI-20).
+    pub attached: bool,
 }
 
 impl Default for Release {
@@ -33,6 +38,7 @@ impl Default for Release {
             ready: false,
             moving: None,
             shown: true,
+            attached: true,
         }
     }
 }
