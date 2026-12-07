@@ -837,7 +837,9 @@ pub mod tests {
             ["info start", "error contained-panic", "error crash"],
             "{log}"
         );
-        assert!(log.contains("at=src"), "{log}");
+        // `src/...` alone, or under the member's folder when the world batch builds every member
+        // as one workspace.
+        assert!(log.contains("at=") && log.contains("src/"), "{log}");
         assert_nothing_private_in(&log);
     }
 
