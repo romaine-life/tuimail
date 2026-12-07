@@ -196,7 +196,7 @@ pub struct Credentials {
     /// Held while refreshing: one refresh at a time.
     refreshing: Arc<Mutex<()>>,
     /// Where a login's password or refresh token is kept once a login with it worked, instead of
-    /// the keychain: the session's encrypted store ([`crate::relay::vault`]).
+    /// the keychain: the session's encrypted store (romaine-life/tuimail-session's vault).
     keeper: Option<Keeper>,
 }
 

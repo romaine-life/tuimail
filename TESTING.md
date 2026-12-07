@@ -64,8 +64,10 @@ shows the case being described. The turn his answer settles it, end the server.
 ## Update the existing window after a release
 
 Each push to main releases tuimail and starts home-sync, which installs it at
-`C:\Program Files\at-home\tuimail\current\tuimail.exe` on every home PC, and Argo CD
-restarts the session on the home cluster when the release changes its image. Every tuimail
+`C:\Program Files\at-home\tuimail\current\tuimail.exe` on every home PC. The session on
+the home cluster is romaine-life/tuimail-session's, which ships on its own and takes this
+repository by tag: a change to the relay's wire reaches it only once it takes the new tag.
+Every tuimail
 already running keeps the old version until it restarts: the `mail` window on each home PC
 (they all go through the session: nelsonpc, upstairspc, treadmill, and nelsonlaptop when it
 runs one), and the `tuimail mcp` each Claude session started. Restarting all of them is mine to do, never his, and none is left on the

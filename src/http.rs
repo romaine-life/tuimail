@@ -1,7 +1,8 @@
 //! HTTP/1.1 POSTs of a form, over a connection made by `net.rs` (TLS, the
 //! system's verifier): sign-in's token requests (`oauth.rs`) and one-click
 //! unsubscribes (`unsubscribe.rs`); and GETs, the session's fetch of OpenBao's
-//! published keys (`relay::token`). One request a connection, closed
+//! published keys (romaine-life/tuimail-session). One request a
+//! connection, closed
 //! after, nothing followed (no redirects); the time limits are the
 //! caller's, and what's read is capped.
 

@@ -32,7 +32,7 @@ const RETRY_MOST: Duration = Duration::from_secs(60);
 const TOKEN_FOR: Duration = Duration::from_secs(30);
 
 /// Where an archive search's answer goes.
-type FoundReply = oneshot::Sender<Result<Vec<super::archive::Found>, String>>;
+type FoundReply = oneshot::Sender<Result<Vec<super::Found>, String>>;
 /// Where an archived message's bytes go.
 type ArchivedReply = oneshot::Sender<Result<Option<Vec<u8>>, String>>;
 
@@ -150,7 +150,7 @@ impl Link {
     pub fn search_archive(
         &self,
         query: String,
-    ) -> BoxFuture<'static, Result<Vec<super::archive::Found>, String>> {
+    ) -> BoxFuture<'static, Result<Vec<super::Found>, String>> {
         let (reply, answer) = oneshot::channel();
         let asked = self.cmds.send(Cmd::SearchArchive { query, reply });
         Box::pin(async move {
@@ -531,13 +531,9 @@ mod tests {
     use super::*;
     use crate::account::{Account, Security};
     use crate::imap::FlagKind;
-    use crate::relay::session::{self, Shared};
-    use crate::relay::token::tests::{checker, good};
+    use crate::relay::Found;
+    use crate::relay::stand_in::{self, Answer};
     use crate::store::Known;
-
-    fn tokens() -> TokenSource {
-        Arc::new(|| Box::pin(async { Ok(good(300)) }))
-    }
 
     /// A port on this computer nothing answers.
     fn closed_port() -> u16 {
@@ -560,6 +556,14 @@ mod tests {
             smtp_security: Security::None,
             ..Account::default()
         }
+    }
+
+    fn link(address: Address) -> Link {
+        Link::start(
+            address,
+            crate::net::tls_config(None).unwrap(),
+            stand_in::tokens(),
+        )
     }
 
     fn worker(link: &Link, account: Account) -> (Worker, UnboundedReceiver<Event>) {
@@ -591,42 +595,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_accounts_requests_reach_the_sessions_worker() {
+    async fn an_accounts_requests_reach_the_session_and_its_events_come_back() {
         let account = account(closed_port());
-        let (checker, _) = checker("k1");
-        let shared = Arc::new(
-            Shared::new(vec![account.clone()], None, checker)
-                .await
-                .unwrap(),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(session::serve(listener, shared));
-        let address = Address::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        let link = Link::start(address, crate::net::tls_config(None).unwrap(), tokens());
+        let id = account.id();
+        // The session's worker for the account, which finds its server isn't there.
+        let answer: Answer = Arc::new(|message| match message {
+            ToSession::Request {
+                account,
+                request: Request::Folders,
+            } => vec![FromSession::Event {
+                account: account.clone(),
+                event: Event::State(State::Offline("the server didn't answer".into())),
+            }],
+            _ => Vec::new(),
+        });
+        let mut session = stand_in::start(vec![id.clone()], answer).await;
+        let link = link(session.address.clone());
         let (worker, mut events) = worker(&link, account);
         worker.use_password(Secret::new("password")).await;
         worker.tx.send(Request::Folders).unwrap();
-        // The session's worker tried the account's server, which isn't there, and said so.
         until(&mut events, |e| match e {
-            Event::State(State::Offline(why)) if !why.contains("session") => Some(()),
+            Event::State(State::Offline(why)) if why == "the server didn't answer" => Some(()),
             _ => None,
         })
         .await;
+        // The session was told, in order: the account is open, the password typed here, the
+        // request.
+        assert!(matches!(session.next_heard().await, ToSession::Open { account } if account == id));
+        match session.next_heard().await {
+            ToSession::Credential { account, secret } => {
+                assert_eq!(account, id);
+                assert_eq!(secret.expose(), "password");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            session.next_heard().await,
+            ToSession::Request { account, request: Request::Folders } if account == id
+        ));
     }
 
     #[tokio::test]
-    async fn once_the_session_is_reached_every_account_is_said_to_be_connecting() {
-        let (checker, _) = checker("k1");
-        let shared = Arc::new(Shared::new(Vec::new(), None, checker).await.unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(session::serve(listener, shared));
-        let address = Address::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        let link = Link::start(address, crate::net::tls_config(None).unwrap(), tokens());
-        let (worker, mut events) = worker(&link, account(closed_port()));
+    async fn a_request_made_before_the_link_connects_waits_for_it() {
+        // The session's worker says it's connecting to the account's server once asked.
+        let answer: Answer = Arc::new(|message| match message {
+            ToSession::Request {
+                account,
+                request: Request::Folders,
+            } => vec![FromSession::Event {
+                account: account.clone(),
+                event: Event::State(State::Connecting),
+            }],
+            _ => Vec::new(),
+        });
+        let account = account(closed_port());
+        let mut session = stand_in::start(vec![account.id()], answer).await;
+        let link = link(session.address.clone());
+        let (worker, mut events) = worker(&link, account);
         // Asked at once, as the app does as it starts, before the link has connected: it waits
-        // for the session rather than failing, and the session's worker answers it.
+        // for the session rather than failing, and the session answers it.
         worker.use_password(Secret::new("password")).await;
         worker.tx.send(Request::Folders).unwrap();
         until(&mut events, |e| match e {
@@ -637,12 +664,19 @@ mod tests {
             _ => None,
         })
         .await;
+        while !matches!(
+            session.next_heard().await,
+            ToSession::Request {
+                request: Request::Folders,
+                ..
+            }
+        ) {}
     }
 
     #[tokio::test]
     async fn while_the_session_is_out_of_reach_reads_fail_changes_wait_and_sends_dont_go() {
         let address = Address::parse(&format!("http://127.0.0.1:{}", closed_port())).unwrap();
-        let link = Link::start(address, crate::net::tls_config(None).unwrap(), tokens());
+        let link = link(address);
         let (worker, mut events) = worker(&link, account(closed_port()));
         until(&mut events, |e| match e {
             Event::State(State::Offline(why)) if why.contains("session") => Some(()),
@@ -690,47 +724,48 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error}").contains("can't reach tuimail's session"));
     }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod archive_tests {
-    use super::*;
-    use crate::relay::session::{self, Shared};
-    use crate::relay::token::tests::{checker, good};
-    use crate::relay::vault::{Key, Vault};
 
     #[tokio::test]
     async fn a_pc_searches_and_reads_the_sessions_archive() {
-        let dir = std::env::temp_dir().join(format!("tuimail-pc-archive-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = Key::from_hex(&"ef".repeat(32)).unwrap();
-        let vault = Arc::new(Vault::open(&dir.join("session.db"), &key).unwrap());
         let raw = b"From: ann@example.com\r\nSubject: Boat insurance\r\nMessage-ID: <b@x>\r\n\r\nRenewal attached.\r\n";
-        let id = vault.archive(raw, "Renewal attached.").unwrap();
-        let (checker, _) = checker("k1");
-        let shared = Arc::new(Shared::new(Vec::new(), Some(vault), checker).await.unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(session::serve(listener, shared));
-        let address = Address::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        let tokens: TokenSource = Arc::new(|| Box::pin(async { Ok(good(300)) }));
-        let link = Link::start(address, crate::net::tls_config(None).unwrap(), tokens);
-        let found = tokio::time::timeout(Duration::from_secs(20), async {
+        let found = Found {
+            id: 41,
+            date: 0,
+            sender: "ann@example.com".into(),
+            subject: "Boat insurance".into(),
+            places: vec![("a".into(), "INBOX".into(), false)],
+        };
+        let answer: Answer = {
+            let found = found.clone();
+            Arc::new(move |message| match message {
+                ToSession::SearchArchive { id, query } if query == "renewal" => {
+                    vec![FromSession::Found {
+                        id: *id,
+                        result: Ok(vec![found.clone()]),
+                    }]
+                }
+                ToSession::ReadArchived { id, message: 41 } => vec![FromSession::Archived {
+                    id: *id,
+                    result: Ok(Some(raw.to_vec())),
+                }],
+                _ => Vec::new(),
+            })
+        };
+        let session = stand_in::start(Vec::new(), answer).await;
+        let link = link(session.address.clone());
+        let searched = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 // The link may still be connecting: a search then fails, and is asked again.
-                if let Ok(found) = link.search_archive("renewal".into()).await {
-                    return found;
+                if let Ok(searched) = link.search_archive("renewal".into()).await {
+                    return searched;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
         .await
         .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id, id);
-        assert_eq!(found[0].subject, "Boat insurance");
-        assert_eq!(link.read_archived(id).await.unwrap().unwrap(), raw);
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(searched, vec![found]);
+        assert_eq!(link.read_archived(41).await.unwrap().unwrap(), raw);
     }
 }
 

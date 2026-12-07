@@ -1,43 +1,53 @@
 //! tuimail: email in your terminal. The program is `run`, which `tuimail.exe` (`src/main.rs`)
 //! and ordos's `tuimail` role (ATT-55) both start.
+//!
+//! Beside it, the mail engine and the relay's wire are public for tuimail's session,
+//! romaine-life/tuimail-session, which runs the same workers on the home cluster and takes this
+//! crate by tag (TUI-21): no world member ships a cluster image (ORD-72), so the session lives
+//! outside the world and tuimail never depends on it. The engine is the `pub mod`s below:
+//! accounts and what they sign in with ([`account`], [`secrets`], [`oauth`]), the per-account
+//! workers that talk IMAP, POP3 and SMTP ([`worker`], [`imap`]), TLS and HTTP ([`net`],
+//! [`http`]), reading and writing mail ([`mail`], [`compose`], [`text`]), the store, the data
+//! folder and the log ([`store`], [`config`], [`logfile`]); the wire is [`relay`]. Anything else
+//! stays private, so what the session may use is named here.
 
-mod account;
+pub mod account;
 mod agent;
 mod app;
-mod compose;
+pub mod compose;
 mod composer;
-mod config;
+pub mod config;
 mod demo;
-mod http;
+pub mod http;
 mod icons;
-mod imap;
+pub mod imap;
 mod info;
 #[cfg(test)]
 mod live;
-mod logfile;
-mod mail;
+pub mod logfile;
+pub mod mail;
 mod mcp;
-mod net;
+pub mod net;
 mod notify;
-mod oauth;
+pub mod oauth;
 mod palette;
 mod pop3;
-mod relay;
+pub mod relay;
 mod release;
-mod secrets;
+pub mod secrets;
 mod settings;
 mod setup;
 mod smtp;
-mod store;
+pub mod store;
 mod tags;
-mod text;
+pub mod text;
 mod theme;
 mod threads;
 mod tools;
 mod ui;
 mod unsubscribe;
 mod utf7;
-mod worker;
+pub mod worker;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -117,9 +127,6 @@ async fn start(args: Vec<String>) -> Result<()> {
                 );
             }
             return print(release::tell(&config::Config::load()?.data_dir).await);
-        }
-        Some("session") => {
-            return relay::session::main(args).await;
         }
         Some("-h" | "--help") => return print(&help()?),
         Some("-V" | "--version") => {
@@ -350,8 +357,6 @@ keys or vim keys.
 Usage: tuimail [-h | --help] [-V | --version] [--check] [--demo]
        tuimail mcp [--demo]
        tuimail release-ready
-       tuimail session --listen ADDRESS:PORT --state FOLDER --key-file FILE
-                       --accounts FILE
 
 Inside the app, ? lists the keys and q quits. The first start asks for
 an account: your address and password, the servers filled in for the
@@ -370,8 +375,9 @@ tuimail release-ready tells the tuimail you have open that a new release
 is installed: it restarts onto it once nothing is being written or on
 its way and its window isn't the one in front. The installer runs it.
 
-tuimail session is the house's one sign-in to each account, run on a
-server (the README's Session): PCs' tuimail reach mail through it.
+With a session line in settings.toml, accounts go through tuimail's
+session, the house's one sign-in to each account, run on a server (the
+README's Session).
 
 Passwords are kept in the system's keychain (or asked for each start,
 or printed by a command of yours: see the README). Accounts, settings
