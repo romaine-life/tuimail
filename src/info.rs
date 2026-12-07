@@ -216,7 +216,7 @@ mod tests {
                 "Checkout"
             ]
         );
-        assert_eq!(value(&lines, "Repo"), "ix/tuimail");
+        assert_eq!(value(&lines, "Repo"), "ordos/tuimail");
         assert_eq!(
             value(&lines, "Link"),
             "https://forgejo.romaine.life/ix/tuimail"
