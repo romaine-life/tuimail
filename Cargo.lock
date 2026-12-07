@@ -3639,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "tuimail"
-version = "0.2.13"
+version = "0.2.16"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
