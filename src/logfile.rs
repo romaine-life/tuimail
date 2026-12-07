@@ -1,7 +1,7 @@
 //! tuimail's log, the one the world hands its role (kb world-owns-every-log;
 //! `tuimail.log` in the data folder run without the launcher): what failed,
-//! on which account, and of what kind. Other readers may see it, so it holds no mail: nothing here
-//! takes a `String`. An error's own text can hold addresses, folder names,
+//! on which account, and of what kind. Other readers may see it, so it
+//! holds no mail: nothing here takes a `String`. An error's own text can hold addresses, folder names,
 //! search words or a server's echo of any of them, so it's never read: an
 //! error is sorted by its type ([`class_of`]), and all that's written is
 //! static words and numbers. An account is its place in `accounts.toml`,
