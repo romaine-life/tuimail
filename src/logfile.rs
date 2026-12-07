@@ -1,5 +1,6 @@
-//! `tuimail.log` in the data folder: what failed, on which account, and of
-//! what kind. Other readers may see it, so it holds no mail: nothing here
+//! tuimail's log, the one the world hands its role (kb world-owns-every-log;
+//! `tuimail.log` in the data folder run without the launcher): what failed,
+//! on which account, and of what kind. Other readers may see it, so it holds no mail: nothing here
 //! takes a `String`. An error's own text can hold addresses, folder names,
 //! search words or a server's echo of any of them, so it's never read: an
 //! error is sorted by its type ([`class_of`]), and all that's written is
@@ -327,11 +328,22 @@ fn write(level: Level, event: &'static str, fields: &[(&'static str, Value)]) {
     }
 }
 
-/// Makes the log in `data_dir` if it's not there (on Unix 0600, never
-/// through a link) and has logline add to it from now on. An error means it
-/// can't be written.
+/// The log: the one ordos.exe handed tuimail's role, else [`FILE`] in
+/// `data_dir`.
+pub fn path(data_dir: &Path) -> std::path::PathBuf {
+    match logline::handed() {
+        Some(handed) => handed.to_path_buf(),
+        None => data_dir.join(FILE),
+    }
+}
+
+/// Makes the log if it's not there (on Unix 0600, never through a link) and
+/// has logline add to it from now on. An error means it can't be written.
 fn start(data_dir: &Path) -> std::io::Result<()> {
-    let path = data_dir.join(FILE);
+    let path = path(data_dir);
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
     adding().open(&path)?;
     let _ = LOG.set(logline::Logger::open_file(path));
     Ok(())

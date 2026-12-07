@@ -375,7 +375,7 @@ Everything is in one folder on your machine (`tuimail --help` prints its path):
 | Linux | `~/.local/share/tuimail` |
 | Windows | `%LOCALAPPDATA%\tuimail` |
 
-It holds `accounts.toml`, `settings.toml`, and `tuimail.db`: the cache of your folders, headers and the messages you've opened, POP3 accounts' mail, and the addresses used for completing To, Cc and Bcc. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 2 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. Passwords aren't in it: they're in your system's keychain. Deleting the folder starts tuimail afresh; remove the accounts with `x` first to take their passwords out of the keychain too.
+It holds `accounts.toml`, `settings.toml`, and `tuimail.db`: the cache of your folders, headers and the messages you've opened, POP3 accounts' mail, and the addresses used for completing To, Cc and Bcc. Attachments you open go to its `opened/` folder. Its log, `tuimail.log` in the world's log folder (`%LOCALAPPDATA%\ordos\logs\tuimail\`, which the world hands tuimail; `tuimail --check` names it), records starts, stops, crashes and what failed, kept to about 2 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. Passwords aren't in it: they're in your system's keychain. Deleting the folder starts tuimail afresh; remove the accounts with `x` first to take their passwords out of the keychain too.
 
 | Variable | Use |
 | --- | --- |

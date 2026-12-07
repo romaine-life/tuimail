@@ -269,7 +269,7 @@ fn print_check(
         "tuimail {}\ndata folder  {}\nlog          {}\nkeychain     {}\n",
         info::version(),
         config::shown(&config.data_dir),
-        config::shown(&config.data_dir.join(logfile::FILE)),
+        config::shown(&logfile::path(&config.data_dir)),
         if keychain {
             "the system's"
         } else {
