@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 tuimail: a terminal email client for one person's own use: IMAP and POP3 to read, SMTP to send, several accounts, vim keys and arrow keys. Rust, ratatui, tokio, MIT. A sibling of tuigram (`../tuigram`, Telegram), tuimeta (`../tuimeta`) and tuitube (`../tuitube`, YouTube): same security posture, same themes (`themes/`), same `text::clean`, `config.rs` (data folder), `settings.rs` (`save_one`), notifications (`notify.rs`, from tuigram), paste handling and UI helpers (`ui::bordered`, `hint_spans`, `hints_fitting`, `fit`, the `?` popup with a Keys and a Settings tab, from tuitube).
 
-This is a personal fork of erictran308/tuimail (remote `upstream`, push disabled), hosted at <https://forgejo.romaine.life/ordos/tuimail>. Work in a branch and merge through a Forgejo PR after its required checks pass. GitHub is a push mirror. Fork additions: the `terminal` theme (`themes/terminal.toml`), whose palette values may be `default` (`Color::Reset`) or an ANSI color's name (`theme::color`) as well as `#rrggbb`, so the terminal's own scheme shows through.
+This is a personal fork of erictran308/tuimail (remote `upstream`, push disabled), hosted at <https://forgejo.romaine.life/ix/tuimail>. Work in a branch and merge through a Forgejo PR after its required checks pass. GitHub is a push mirror. Fork additions: the `terminal` theme (`themes/terminal.toml`), whose palette values may be `default` (`Color::Reset`) or an ANSI color's name (`theme::color`) as well as `#rrggbb`, so the terminal's own scheme shows through.
 
 ## Running
 

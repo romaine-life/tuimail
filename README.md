@@ -5,7 +5,7 @@
 A terminal email client (TUI): IMAP and POP3 to read, SMTP to send, several accounts side by side.
 Arrow keys or vim keys. Passwords in your system's keychain. Nothing loaded from the internet when you read.
 
-[Releases on Forgejo](https://forgejo.romaine.life/ordos/tuimail/releases)
+[Releases on Forgejo](https://forgejo.romaine.life/ix/tuimail/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg)](https://www.rust-lang.org)
 
@@ -17,7 +17,7 @@ The demo's made-up mail: `tuimail --demo`.
 
 ---
 
-This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tuimail), with a `terminal` theme that uses the terminal's own background, text and ANSI colors. Its source and releases live on [Forgejo](https://forgejo.romaine.life/ordos/tuimail); GitHub mirrors the source.
+This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tuimail), with a `terminal` theme that uses the terminal's own background, text and ANSI colors. Its source and releases live on [Forgejo](https://forgejo.romaine.life/ix/tuimail); GitHub mirrors the source.
 
 ## Why tuimail
 
@@ -57,7 +57,7 @@ On Linux, choose your file from the table below and run this in Bash. It checks 
   for file in "$asset" SHA256SUMS; do
     printf 'Authorization: token %s\n' "$forgejo_token" |
       curl --fail --silent --show-error --location --header @- --output "$download/$file" \
-        "https://forgejo.romaine.life/ordos/tuimail/releases/download/latest/$file"
+        "https://forgejo.romaine.life/ix/tuimail/releases/download/latest/$file"
   done
   (cd "$download" && grep -E "^[0-9a-f]{64}  $asset\$" SHA256SUMS | sha256sum --check --quiet -)
   mkdir -p "$HOME/.local/bin"
@@ -75,7 +75,7 @@ $passwordLine = @("protocol=https`nhost=forgejo.romaine.life`n`n" |
   git credential fill | Where-Object { $_ -like 'password=*' })[0]
 if (-not $passwordLine) { throw 'No stored Forgejo credential found' }
 $headers = @{ Authorization = 'token ' + $passwordLine.Substring(9) }
-$release = 'https://forgejo.romaine.life/ordos/tuimail/releases/download/latest'
+$release = 'https://forgejo.romaine.life/ix/tuimail/releases/download/latest'
 $download = Join-Path ([IO.Path]::GetTempPath()) ("tuimail-$([guid]::NewGuid().ToString('N'))")
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\tuimail'
 try {
@@ -100,10 +100,10 @@ Set `asset` to the file for your computer. You can also sign into Forgejo in you
 
 | Computer | File |
 | --- | --- |
-| Linux, x86_64 | [`tuimail-linux-amd64`](https://forgejo.romaine.life/ordos/tuimail/releases/download/latest/tuimail-linux-amd64) |
-| Linux, ARM64 | [`tuimail-linux-arm64`](https://forgejo.romaine.life/ordos/tuimail/releases/download/latest/tuimail-linux-arm64) |
-| Windows, x86_64 | [`tuimail-windows-amd64.exe`](https://forgejo.romaine.life/ordos/tuimail/releases/download/latest/tuimail-windows-amd64.exe) |
-| Windows, ARM64 | [`tuimail-windows-arm64.exe`](https://forgejo.romaine.life/ordos/tuimail/releases/download/latest/tuimail-windows-arm64.exe) |
+| Linux, x86_64 | [`tuimail-linux-amd64`](https://forgejo.romaine.life/ix/tuimail/releases/download/latest/tuimail-linux-amd64) |
+| Linux, ARM64 | [`tuimail-linux-arm64`](https://forgejo.romaine.life/ix/tuimail/releases/download/latest/tuimail-linux-arm64) |
+| Windows, x86_64 | [`tuimail-windows-amd64.exe`](https://forgejo.romaine.life/ix/tuimail/releases/download/latest/tuimail-windows-amd64.exe) |
+| Windows, ARM64 | [`tuimail-windows-arm64.exe`](https://forgejo.romaine.life/ix/tuimail/releases/download/latest/tuimail-windows-arm64.exe) |
 
 - **Windows:** add `%LOCALAPPDATA%\Programs\tuimail` to your `PATH`, or run `tuimail.exe` there from Windows Terminal. A browser download can instead be saved as `tuimail.exe` in a folder of your choice.
 - **Linux:** needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 or later. A browser download is renamed `tuimail` and made executable (`chmod +x tuimail`).
@@ -141,7 +141,7 @@ The status bar shows the keys for where you are, and `?` lists them all, each wi
 - **Search:** `/`, type `search`, `Enter`, then the words.
 - **Info:** `/`, type `info`, `Enter`: this build's repo and link, its version and commit, when it was built, where it's installed and its checkout under `D:\repos`.
 
-The palette is [fzt](https://forgejo.romaine.life/ordos/fzt), built into tuimail, so it needs nothing else installed.
+The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, so it needs nothing else installed.
 
 | Key | Action |
 | --- | --- |
