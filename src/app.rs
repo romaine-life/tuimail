@@ -153,7 +153,7 @@ pub enum AppEvent {
     /// What a search of the session's archive found.
     ArchiveFound {
         query: String,
-        result: Result<Vec<crate::relay::archive::Found>, String>,
+        result: Result<Vec<crate::relay::Found>, String>,
     },
     /// An archived message's bytes, to read.
     ArchivedRead {
@@ -4312,11 +4312,7 @@ impl App {
         });
     }
 
-    fn on_archive_found(
-        &mut self,
-        query: &str,
-        result: Result<Vec<crate::relay::archive::Found>, String>,
-    ) {
+    fn on_archive_found(&mut self, query: &str, result: Result<Vec<crate::relay::Found>, String>) {
         let found = match result {
             Ok(found) => found,
             Err(e) => return self.error(format!("The archive: {e}")),

@@ -1,22 +1,21 @@
-//! The relay between the PCs' tuimail and the session (`tuimail session`), as spotify-player's
-//! home cast has one: the session, on the home cluster, holds the house's one sign-in for each
-//! account and runs tuimail's own workers (`worker.rs`) against the servers; a PC sends it the
-//! [`Request`]s its worker would have run and gets the [`Event`]s back. Sending goes through it
-//! too. So no PC signs in to the providers, and mail is reachable from any PC.
+//! The relay between the PCs' tuimail and the session, as spotify-player's home cast has one:
+//! the session (romaine-life/tuimail-session, outside the world: TUI-21), on the home cluster,
+//! holds the house's one sign-in for each account and runs tuimail's own workers
+//! ([`crate::worker`]) against the servers; a PC sends it the [`Request`]s its worker
+//! would have run and gets the [`Event`]s back. Sending goes through it too. So no PC signs in
+//! to the providers, and mail is reachable from any PC.
 //!
-//! One WebSocket per PC at [`PATH`], through the home Gateway's TLS (`tuimail.home.romaine.life`).
-//! The PC proves itself with a five-minute token OpenBao signs for it ([`token`]), given at the
-//! upgrade and renewed in the connection before it runs out ([`ToSession::Token`]); the session
-//! ends a connection whose newest token has run out. Messages are binary frames, one postcard
-//! encoded [`ToSession`] or [`FromSession`] each.
+//! This is the wire both sides speak, and the PC's side of it ([`client`], [`pc`]); the session
+//! takes it from here by tag. One WebSocket per PC at [`PATH`], through the home Gateway's TLS
+//! (`tuimail.home.romaine.life`). The PC proves itself with a five-minute token OpenBao signs
+//! for it, given at the upgrade and renewed in the connection before it runs out
+//! ([`ToSession::Token`]); the session ends a connection whose newest token has run out.
+//! Messages are binary frames, one postcard encoded [`ToSession`] or [`FromSession`] each.
 
-pub mod archive;
 pub mod client;
 pub mod pc;
-mod selftest;
-pub mod session;
-pub mod token;
-pub mod vault;
+#[cfg(test)]
+mod stand_in;
 
 use std::time::Duration;
 
@@ -28,12 +27,6 @@ use crate::worker::{Event, Request};
 
 /// Where the relay is answered.
 pub const PATH: &str = "/relay";
-/// Where the session says it's up (the Gateway's down alert, Kubernetes' probes).
-pub const HEALTH: &str = "/health";
-/// Where the NAS's backup job gets a snapshot of the store, still encrypted.
-pub const BACKUP: &str = "/backup";
-/// The one device whose token gets a snapshot.
-pub const BACKUP_DEVICE: &str = "nas";
 /// How often a PC sends its token again. `romaine-auth home-token` gives back the token it
 /// holds while more than a minute of it is left, so a renewal can bring the same token with
 /// barely a minute to go: renewing more often than that minute means a fresh one always arrives
@@ -69,7 +62,7 @@ pub enum ToSession {
     Credential { account: String, secret: Secret },
     /// Tries the account's sign-in again after a refusal (the PC's `R`).
     Retry { account: String },
-    /// Searches the archive ([`archive`]), answered by [`FromSession::Found`] with the same `id`.
+    /// Searches the session's archive, answered by [`FromSession::Found`] with the same `id`.
     SearchArchive { id: u64, query: String },
     /// An archived message's bytes, answered by [`FromSession::Archived`].
     ReadArchived { id: u64, message: i64 },
@@ -89,12 +82,25 @@ pub enum FromSession {
     },
     Found {
         id: u64,
-        result: Result<Vec<archive::Found>, String>,
+        result: Result<Vec<Found>, String>,
     },
     Archived {
         id: u64,
         result: Result<Option<Vec<u8>>, String>,
     },
+}
+
+/// A message the session's archive found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    /// The archive's own id for it, which [`ToSession::ReadArchived`] asks for.
+    pub id: i64,
+    /// Unix seconds; 0 if it has no date.
+    pub date: i64,
+    pub sender: String,
+    pub subject: String,
+    /// Where it is or was: (account, folder, whether it's still there).
+    pub places: Vec<(String, String, bool)>,
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {

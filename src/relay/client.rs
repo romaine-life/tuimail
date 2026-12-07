@@ -184,9 +184,7 @@ pub async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::Account;
-    use crate::relay::session::{self, Shared};
-    use crate::relay::token::tests::{checker, good};
+    use crate::relay::stand_in::{self, Answer};
     use crate::worker::{Event, Request, State};
 
     #[test]
@@ -207,42 +205,8 @@ mod tests {
         assert!(Address::parse("https://x.y:port").is_err());
     }
 
-    /// A session on this computer serving `accounts`, with tokens checked against the test key.
-    async fn session(accounts: Vec<Account>) -> Address {
-        let (checker, _) = checker("k1");
-        let shared = Arc::new(Shared::new(accounts, None, checker).await.unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(session::serve(listener, shared));
-        Address::parse(&format!("http://127.0.0.1:{port}")).unwrap()
-    }
-
-    fn tokens(left: i64) -> TokenSource {
-        Arc::new(move || Box::pin(async move { Ok(good(left)) }))
-    }
-
     fn tls() -> Arc<ClientConfig> {
         net::tls_config(None).unwrap()
-    }
-
-    /// An account whose server is a port on this computer nothing answers.
-    fn unreachable() -> Account {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        Account {
-            name: "A".into(),
-            email: "a@example.com".into(),
-            host: "127.0.0.1".into(),
-            port: Some(port),
-            security: Security::None,
-            smtp_host: "127.0.0.1".into(),
-            smtp_port: Some(port),
-            smtp_security: Security::None,
-            ..Account::default()
-        }
     }
 
     async fn next(connection: &mut Connection) -> FromSession {
@@ -253,122 +217,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_reaches_the_accounts_worker_and_its_events_come_back() {
-        let account = unreachable();
-        let id = account.id();
-        let address = session(vec![account]).await;
-        let mut connection = connect(&address, tls(), tokens(300)).await.unwrap();
-        match next(&mut connection).await {
-            FromSession::Accounts(ids) => assert_eq!(ids, vec![id.clone()]),
-            other => panic!("{other:?}"),
-        }
-        connection
-            .tx
-            .send(ToSession::Open {
-                account: id.clone(),
-            })
+    async fn what_a_pc_sends_reaches_the_session_and_its_answers_come_back() {
+        let answer: Answer = Arc::new(|message| match message {
+            ToSession::Request { account, .. } => vec![FromSession::Event {
+                account: account.clone(),
+                event: Event::State(State::Connecting),
+            }],
+            _ => Vec::new(),
+        });
+        let mut session = stand_in::start(vec!["a".into()], answer).await;
+        let mut connection = connect(&session.address, tls(), stand_in::tokens())
+            .await
             .unwrap();
-        // A password typed on the PC, which the session uses from now on.
-        connection
-            .tx
-            .send(ToSession::Credential {
-                account: id.clone(),
-                secret: crate::secrets::Secret::new("password"),
-            })
-            .unwrap();
+        assert!(matches!(next(&mut connection).await, FromSession::Accounts(ids) if ids == ["a"]));
         connection
             .tx
             .send(ToSession::Request {
-                account: id.clone(),
+                account: "a".into(),
                 request: Request::Folders,
             })
             .unwrap();
-        // The worker tried the server, which isn't there, and said so.
-        loop {
-            match next(&mut connection).await {
-                FromSession::Event {
-                    account,
-                    event: Event::State(State::Offline(_)),
-                } => {
-                    assert_eq!(account, id);
-                    break;
-                }
-                FromSession::Event {
-                    event:
-                        Event::Failed { .. } | Event::Waiting(_) | Event::State(State::Connecting),
-                    ..
-                } => {}
-                other => panic!("{other:?}"),
-            }
-        }
+        assert!(matches!(
+            session.next_heard().await,
+            ToSession::Request { account, request: Request::Folders } if account == "a"
+        ));
+        assert!(matches!(
+            next(&mut connection).await,
+            FromSession::Event { account, event: Event::State(State::Connecting) } if account == "a"
+        ));
     }
 
     #[tokio::test]
-    async fn an_account_the_session_lacks_is_said_so() {
-        let address = session(vec![]).await;
-        let mut connection = connect(&address, tls(), tokens(300)).await.unwrap();
-        assert!(
-            matches!(next(&mut connection).await, FromSession::Accounts(ids) if ids.is_empty())
-        );
-        connection
-            .tx
-            .send(ToSession::Open {
-                account: "x".into(),
-            })
-            .unwrap();
-        match next(&mut connection).await {
-            FromSession::Event {
-                event: Event::Failed { error, .. },
-                ..
-            } => assert!(error.contains("doesn't have")),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_pc_without_a_good_token_is_refused() {
-        let address = session(vec![]).await;
+    async fn a_token_the_session_refuses_is_said_so() {
+        let session = stand_in::start(Vec::new(), stand_in::silent()).await;
         let bad: TokenSource = Arc::new(|| Box::pin(async { Ok("not a token".to_string()) }));
-        let error = connect(&address, tls(), bad).await.err().unwrap();
+        let error = connect(&session.address, tls(), bad).await.err().unwrap();
         assert!(format!("{error:#}").contains("refused this PC's token"));
-        let error = connect(&address, tls(), tokens(-600)).await.err().unwrap();
-        assert!(format!("{error:#}").contains("refused this PC's token"));
-    }
-
-    #[tokio::test]
-    async fn the_session_ends_a_connection_that_goes_quiet() {
-        let (checker, _) = checker("k1");
-        let mut shared = Shared::new(vec![], None, checker).await.unwrap();
-        shared.quiet_for = Duration::from_secs(1);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(session::serve(listener, Arc::new(shared)));
-        let address = Address::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        // A good token for five minutes, but a PC that says nothing after it.
-        let mut connection = connect(&address, tls(), tokens(300)).await.unwrap();
-        assert!(matches!(
-            next(&mut connection).await,
-            FromSession::Accounts(_)
-        ));
-        let ended = tokio::time::timeout(Duration::from_secs(20), connection.rx.recv())
-            .await
-            .expect("the session ended it in time");
-        assert!(ended.is_none());
-    }
-
-    #[tokio::test]
-    async fn the_session_ends_a_connection_whose_token_ran_out() {
-        let address = session(vec![]).await;
-        // Run out 25 seconds ago: still let in within the grace, which ends 5 seconds from now,
-        // and never renewed in that time.
-        let mut connection = connect(&address, tls(), tokens(-25)).await.unwrap();
-        assert!(matches!(
-            next(&mut connection).await,
-            FromSession::Accounts(_)
-        ));
-        let ended = tokio::time::timeout(Duration::from_secs(20), connection.rx.recv())
-            .await
-            .expect("the session ended it in time");
-        assert!(ended.is_none());
     }
 }

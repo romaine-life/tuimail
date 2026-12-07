@@ -36,8 +36,8 @@ pub const FILE: &str = "tuimail.log";
 pub const OLD_FILE: &str = "tuimail.log.old";
 
 static LOG: OnceLock<logline::Logger> = OnceLock::new();
-/// The session (`tuimail session`) writes its lines to stdout instead, where its pod's log is
-/// shipped to the house's log pile; the same words, so the same privacy.
+/// tuimail's session (romaine-life/tuimail-session) writes its lines to stdout instead, where
+/// its pod's log is shipped to the house's log pile; the same words, so the same privacy.
 static TO_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What sort of failure it was. Only static words and numbers.
