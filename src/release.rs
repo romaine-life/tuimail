@@ -19,8 +19,8 @@ pub const RESTART_EXIT_CODE: i32 = 75;
 pub struct Release {
     /// A new release is installed: restart at the next safe moment.
     pub ready: bool,
-    /// The world moves this tuimail onto another build (a typed Moving, ordos.md 5.2):
-    /// that build's ordos.exe, which the restart respawns this pane with.
+    /// The world moves this tuimail onto another build (a typed Moving, ix.md 5.2):
+    /// that build's ix.exe, which the restart respawns this pane with.
     pub moving: Option<String>,
     /// The terminal shows tuimail and has the focus, as far as it has said
     /// (`Event::FocusGained`, `FocusLost`): until it says, it does.

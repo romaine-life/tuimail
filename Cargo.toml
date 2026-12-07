@@ -11,7 +11,7 @@ keywords = ["email", "imap", "tui", "terminal", "vim"]
 categories = ["command-line-utilities", "email"]
 include = ["src/**/*.rs", "themes/*.toml", "README.md", "LICENSE", "SECURITY.md", "Cargo.toml", "Cargo.lock"]
 
-# The program is the library's `run` (src/lib.rs), which ordos links as its `tuimail` role
+# The program is the library's `run` (src/lib.rs), which ix links as its `tuimail` role
 # (ATT-55); the binary only calls it.
 [lib]
 path = "src/lib.rs"
@@ -50,7 +50,7 @@ glibc = "2.35"
 [dependencies]
 anyhow = "1.0.104"
 arboard = { version = "3.6.1", default-features = false }
-# Its stamp (version, commit, build time), from ordos when it runs inside ordos (ORD-23).
+# Its stamp (version, commit, build time), from ix when it runs inside ix (ORD-23).
 buildinfo = { git = "https://forgejo.romaine.life/ix/buildinfo" }
 # The world's language (ATT-55): in a pane of the world a notification is a typed Notify.
 # LOCAL ONLY: a path to at-protocol's ord-23-names worktree beside this one, for the

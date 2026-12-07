@@ -1,4 +1,4 @@
-//! `tuimail.exe`: tuimail on its own. ordos links the same `tuimail::run` as its `tuimail`
+//! `tuimail.exe`: tuimail on its own. ix links the same `tuimail::run` as its `tuimail`
 //! role (ATT-55).
 
 fn main() {

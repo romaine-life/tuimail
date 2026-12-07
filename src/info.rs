@@ -1,5 +1,5 @@
 //! What the palette's "info" panel says: this build's repo (from Cargo.toml),
-//! its version, commit and when it was built (buildinfo's stamp: the one ordos gives this
+//! its version, commit and when it was built (buildinfo's stamp: the one ix gives this
 //! role, or the release suite's `VERSION`, `SOURCE_SHA` and `BUILD_TIME` compiled into a
 //! build made on its own), and where it runs on this PC.
 
@@ -11,9 +11,9 @@ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeDelta, Utc, Weekday
 const NOT_FROM_CI: &str = "a development build, not from CI";
 const NO_CHECKOUT: &str = "no checkout on this PC";
 
-/// This build's version, wherever tuimail says it: its release (v0.2.5.4), as ordos gave
+/// This build's version, wherever tuimail says it: its release (v0.2.5.4), as ix gave
 /// it or CI compiled it in, or Cargo.toml's with `-dev` for a build not from CI. Read at run
-/// time, so ordos's build passes no per-release value to this crate's compile, which
+/// time, so ix's build passes no per-release value to this crate's compile, which
 /// recompiled it on every release (ORD-23).
 pub fn version() -> &'static str {
     match buildinfo::tag() {

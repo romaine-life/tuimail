@@ -35,7 +35,7 @@ $exe = (Resolve-Path .\target\debug\tuimail.exe).Path
 $data = Join-Path ([IO.Path]::GetTempPath()) ('tuimail-qa-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $data
 tmux-throwaway start tuimail-qa -- -x 150 -y 40 -e "TM_DATA_DIR=$data" $exe --demo
-ordos -L tuimail-qa pane capture -p
+ix -L tuimail-qa pane capture -p
 ```
 
 Allow a moment for the first frame before capturing. Check what the change touches,
@@ -58,7 +58,7 @@ checking it is the `tuimail-qa-*` folder under the temporary directory.
 
 Run the test build as above, then put it in his window with
 `tmux-throwaway show tuimail-qa`. Before describing it, read what he will see: the
-shown pane is alive (`#{pane_dead}` is `0`) and `ordos -L tuimail-qa pane capture -p`
+shown pane is alive (`#{pane_dead}` is `0`) and `ix -L tuimail-qa pane capture -p`
 shows the case being described. The turn his answer settles it, end the server.
 
 ## Update the existing window after a release
@@ -89,7 +89,7 @@ with it off, the steps below still apply.
 2. Find each PC's tuimail: here, the `mail` window of the `system` session
    (`pane list -t system:mail -F '#{pane_id} #{pane_current_command}'`); on another
    PC, over `ssh <pc>`, every pane running it in its `at` server
-   (`ordos -L at pane list -a -F '#{session_name}:#{tab_name} #{pane_id} #{pane_current_command}'`;
+   (`ix -L at pane list -a -F '#{session_name}:#{tab_name} #{pane_id} #{pane_current_command}'`;
    a PC can have more than one), with the steps below sent through `ssh` too.
 3. Capture it first. If a composer is open, a draft is unsaved or a confirmation is
    asked, leave it and tell him; otherwise go on.

@@ -47,8 +47,8 @@ impl Notifications {
 }
 
 /// The best notification code for the terminal, from what it says about
-/// itself in the environment. Inside ordos, `TERM_PROGRAM` is ordos, but the
-/// other variables come from the terminal ordos was started in.
+/// itself in the environment. Inside ix, `TERM_PROGRAM` is ix, but the
+/// other variables come from the terminal ix was started in.
 pub fn detect(env: impl Fn(&str) -> Option<String>) -> Notifications {
     let is = |name: &str, value: &str| env(name).is_some_and(|v| v == value);
     let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
@@ -99,7 +99,7 @@ pub fn in_world() -> bool {
         .get_or_init(|| at_language::World::connect_caller().is_ok_and(|mine| mine.pane.is_some()))
 }
 
-/// Listens, on a thread of its own, for the world's move to this tuimail (ordos.md 5.2,
+/// Listens, on a thread of its own, for the world's move to this tuimail (ix.md 5.2,
 /// tuimail's move = "message"): a typed Moving becomes [`AppEvent::Moving`], and the app
 /// restarts onto the new build at its next safe moment. It hears on one connection for the
 /// world's life: the sessions role carries it across its own move, so its end means the
@@ -195,7 +195,7 @@ fn attached_in(record: &at_language::Record, field: &at_language::FieldRef) -> b
     }
 }
 
-/// Starts this pane again on the build whose ordos.exe is `exe`, with the arguments this
+/// Starts this pane again on the build whose ix.exe is `exe`, with the arguments this
 /// tuimail started with: a typed `PaneRespawn` of the caller's pane, which ends this process.
 pub fn respawn_onto(exe: &str, args: &[String]) -> anyhow::Result<()> {
     let mine = at_language::World::connect_caller()?;
@@ -429,9 +429,9 @@ mod tests {
             Notifications::Osc777
         );
         assert_eq!(
-            detect_with(&[("TERM_PROGRAM", "ordos"), ("GHOSTTY_RESOURCES_DIR", "/x")]),
+            detect_with(&[("TERM_PROGRAM", "ix"), ("GHOSTTY_RESOURCES_DIR", "/x")]),
             Notifications::Osc777,
-            "inside ordos"
+            "inside ix"
         );
         assert_eq!(
             detect_with(&[("TERM", "xterm-kitty")]),

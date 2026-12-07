@@ -487,7 +487,7 @@ enum Step {
 /// Tokens for the session on a home PC: `romaine-auth home-token --role tuimail`, which keeps
 /// the token it signed and gives it again while more than a minute of it is left. romaine-auth
 /// is a role of the world tuimail runs from, run as this build's file (at_language::role),
-/// never a program found on PATH (ordos.md 2.1).
+/// never a program found on PATH (ix.md 2.1).
 pub fn home_tokens(file: std::path::PathBuf) -> Result<TokenSource> {
     // Asked now, so a tuimail outside a world's folder says so at once.
     at_language::role::command("romaine-auth").map_err(|e| anyhow!(e))?;

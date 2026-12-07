@@ -68,7 +68,7 @@ const FOLDERS_EVERY: u32 = 4;
 
 pub enum AppEvent {
     /// The world's move reached this tuimail (`notify::follow_moves`): restart onto the
-    /// build whose ordos.exe is `exe` at the next safe moment.
+    /// build whose ix.exe is `exe` at the next safe moment.
     Moving { exe: String },
     /// Whether a client of the world is attached to this tuimail's session
     /// (`notify::follow_moves`): with none, it is out of sight (TUI-20).

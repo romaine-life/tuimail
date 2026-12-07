@@ -1,5 +1,5 @@
 //! tuimail: email in your terminal. The program is `run`, which `tuimail.exe` (`src/main.rs`)
-//! and ordos's `tuimail` role (ATT-55) both start.
+//! and ix's `tuimail` role (ATT-55) both start.
 //!
 //! Beside it, the mail engine and the relay's wire are public for tuimail's session,
 //! romaine-life/tuimail-session, which runs the same workers on the home cluster and takes this
@@ -61,7 +61,7 @@ use crossterm::execute;
 
 use crate::account::{Auth, PasswordFrom};
 
-/// tuimail, as its own `tuimail.exe` and as ordos's `tuimail` role run it: what `main` did,
+/// tuimail, as its own `tuimail.exe` and as ix's `tuimail` role run it: what `main` did,
 /// returning the exit code. `args` are its arguments, without the program's name. A failure
 /// prints as `main` returning it did, `Error: ` and the error's chain, and ends with 1.
 pub fn run(args: Vec<OsString>) -> i32 {

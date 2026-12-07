@@ -106,7 +106,7 @@ impl Icons {
 }
 
 /// The terminal drawing the window has Nerd Font icons built in. Ghostty
-/// and WezTerm set variables their child processes keep, even inside ordos
+/// and WezTerm set variables their child processes keep, even inside ix
 /// or another multiplexer, which passes the characters on to them.
 fn nerd_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn ghostty_gets_nerd_icons_even_inside_a_multiplexer() {
         let inside = env(&[
-            ("TERM_PROGRAM", "ordos"),
+            ("TERM_PROGRAM", "ix"),
             ("GHOSTTY_RESOURCES_DIR", "/Applications/Ghostty.app"),
         ]);
         assert_eq!(Icons::pick(IconMode::Auto, inside), NERD);
