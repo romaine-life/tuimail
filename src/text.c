@@ -138,6 +138,22 @@ str tmail_first_chars(str text, size_t n) {
     return str_slice(text, 0, at);
 }
 
+str tmail_trim(str text) {
+    size_t start = text.len;
+    size_t end = 0;
+    size_t at = 0;
+    while (at < text.len) {
+        size_t here = at;
+        if (!tmail_is_whitespace(tmail_utf8_next(text, &at))) {
+            if (start == text.len) {
+                start = here;
+            }
+            end = at;
+        }
+    }
+    return start == text.len ? str_slice(text, 0, 0) : str_slice(text, start, end - start);
+}
+
 static size_t text_char_count(str text) {
     size_t at = 0;
     size_t n = 0;

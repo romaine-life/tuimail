@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "base.h"
+#include "decl.h"
 
 // --- Lists of pieces ------------------------------------------------------------------------------
 
@@ -58,6 +59,8 @@ void tmail_clean(str text, struct buf *out);
 void tmail_one_line(str text, size_t max, struct buf *out);
 // The first n characters of text.
 str tmail_first_chars(str text, size_t n);
+// text without the whitespace (Rust's char::is_whitespace) at either end: str::trim.
+str tmail_trim(str text);
 // The columns text takes on screen, as ix/tui draws it: by grapheme, a halfwidth sound mark as the
 // column it takes, a grapheme with a control character as none.
 size_t tmail_cols(str text);
@@ -170,5 +173,185 @@ void tmail_link_back(struct tmail_link *link);
 
 // This build's version: the release tag, or Cargo's version with -dev for a local build.
 str tmail_version(void);
+
+// --- The data folder and its files (config.c) --------------------------------------------------------
+//
+// accounts.toml, settings.toml, the cache and the log live in one folder: platform's local app
+// data folder for tuimail (%LOCALAPPDATA%\tuimail on Windows, $XDG_DATA_HOME/tuimail or
+// ~/.local/share/tuimail on Linux, ~/Library/Application Support/tuimail on macOS). The Rust's
+// TM_DATA_DIR and its .env in debug builds are gone: the world has no override variables (ORD-166).
+
+// The most a file tuimail keeps is read to: 1 MiB.
+#define TMAIL_SMALL_FILE (1u << 20)
+
+// The data folder's path, appended to out; an error when there's no home folder to put it in.
+STATUS enum status tmail_data_dir(struct buf *out, struct error *err);
+// Makes dir, or checks the one there, so only its user can reach it (platform_private_dir), and
+// appends its path to out, with links resolved on Unix.
+STATUS enum status tmail_make_private_dir(str dir, struct buf *out, struct error *err);
+// The data folder, made private: the Rust's Config::load.
+STATUS enum status tmail_config_load(struct buf *data_dir, struct error *err);
+// The bytes of path if it is a plain file of at most cap bytes, appended to out; never more than
+// cap read. *missing says the file isn't there (err is then set too).
+STATUS enum status tmail_read_capped(str path, uint64_t cap, struct buf *out, bool *missing, struct error *err);
+// tmail_read_capped at TMAIL_SMALL_FILE, and the bytes must be UTF-8.
+STATUS enum status tmail_read_small(str path, struct buf *out, bool *missing, struct error *err);
+// Writes text to path readable only by its user, all at once: a new file of this process's own
+// (path's name with ".<pid>.new" after its extension) renamed over the old one.
+STATUS enum status tmail_write_private(str path, str text, struct error *err);
+// Whether path names a file on another machine: \\server\share\... or //server/share/...
+bool tmail_on_another_machine(str path);
+// Whether path may not be on this computer's own drives: on Windows any path that starts with a
+// separator (the NT spellings reach the network too); elsewhere tmail_on_another_machine.
+bool tmail_maybe_remote(str path);
+// A path as it can be printed (it may come from a file), appended to out: tmail_clean's.
+void tmail_shown(str path, struct buf *out);
+
+// --- Accounts (account.c) ----------------------------------------------------------------------------
+//
+// accounts.toml in the data folder: one [[account]] table each, written by the setup screen or by
+// hand. Passwords are never in it: they are in the keychain or asked for at start.
+
+#define TMAIL_PROTOCOL(X) X(tmail_protocol_imap, "imap") X(tmail_protocol_pop3, "pop3")
+DECL_CHOICE(tmail_protocol, TMAIL_PROTOCOL);
+
+// How a connection is protected: TLS from the start, STARTTLS before anything is sent, or nothing
+// (only to a server on this computer, like a bridge).
+#define TMAIL_SECURITY(X) X(tmail_security_tls, "tls") X(tmail_security_starttls, "starttls") X(tmail_security_none, "none")
+DECL_CHOICE(tmail_security, TMAIL_SECURITY);
+
+// A password (or app password), or OAuth2's XOAUTH2 with a token from signing in with Microsoft or
+// Google.
+#define TMAIL_AUTH(X) X(tmail_auth_password, "password") X(tmail_auth_oauth2, "oauth2")
+DECL_CHOICE(tmail_auth, TMAIL_AUTH);
+
+// Where the password comes from. command (password_command) is refused: no program of the user's
+// is run (ORD-362, ORD-166).
+#define TMAIL_PASSWORD_FROM(X)                                                                                     \
+    X(tmail_password_keychain, "keychain") X(tmail_password_ask, "ask") X(tmail_password_command, "command")
+DECL_CHOICE(tmail_password_from, TMAIL_PASSWORD_FROM);
+
+#define TMAIL_ACCOUNT(X)                                                                                           \
+    X(string, name, "name")                                                                                        \
+    X(string, email, "email")                                                                                      \
+    X(string, display_name, "display_name")                                                                        \
+    X(choice(tmail_protocol), protocol, "protocol")                                                                \
+    X(string, host, "host")                                                                                        \
+    X(opt(u16), port, "port")                                                                                      \
+    X(choice(tmail_security), security, "security")                                                                \
+    X(string, username, "username")                                                                                \
+    X(choice(tmail_auth), auth, "auth")                                                                            \
+    X(choice(tmail_password_from), password, "password")                                                           \
+    X(list(string), password_command, "password_command")                                                          \
+    X(string, oauth_client_id, "oauth_client_id", .flags = DECL_OMIT_EMPTY)                                        \
+    X(string, oauth_client_secret, "oauth_client_secret", .flags = DECL_OMIT_EMPTY)                                \
+    X(string, smtp_host, "smtp_host")                                                                              \
+    X(opt(u16), smtp_port, "smtp_port")                                                                            \
+    X(choice(tmail_security), smtp_security, "smtp_security")                                                      \
+    X(string, smtp_username, "smtp_username")                                                                      \
+    X(opt(bool), save_sent, "save_sent")                                                                           \
+    X(opt(string), certificate, "certificate")                                                                     \
+    X(string, signature, "signature")                                                                              \
+    X(bool, leave_on_server, "leave_on_server")                                                                    \
+    X(string, sent_folder, "sent_folder")                                                                          \
+    X(string, drafts_folder, "drafts_folder")                                                                      \
+    X(string, trash_folder, "trash_folder")                                                                        \
+    X(string, archive_folder, "archive_folder")                                                                    \
+    X(string, junk_folder, "junk_folder")
+DECL_RECORD(tmail_account, TMAIL_ACCOUNT);
+
+struct tmail_accounts {
+    struct allocator *a;
+    struct tmail_account *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_accounts_drop(struct tmail_accounts *list);
+
+// An account with its defaults (IMAP over TLS, a password from the keychain, mail left on a POP3
+// server). out must own nothing.
+void tmail_account_init(struct tmail_account *out, struct allocator *a);
+// A copy of src that owns its own strings. dst must own nothing.
+void tmail_account_copy(struct tmail_account *dst, const struct tmail_account *src, struct allocator *a);
+bool tmail_account_eq(const struct tmail_account *x, const struct tmail_account *y);
+// The key the cache and the keychain know it by: its address, trimmed, in lower case. Appended.
+void tmail_account_id(const struct tmail_account *account, struct buf *out);
+// The sidebar's name for it: name, else the address, on one line. Appended.
+void tmail_account_shown_name(const struct tmail_account *account, struct buf *out);
+// A shorter name: name, else the address before its @. Appended.
+void tmail_account_short_name(const struct tmail_account *account, struct buf *out);
+// The login name: username, else the address.
+str tmail_account_username(const struct tmail_account *account);
+// The SMTP login name: smtp_username, else tmail_account_username.
+str tmail_account_smtp_username(const struct tmail_account *account);
+// The port, or the usual one for the protocol and security.
+uint16_t tmail_account_port(const struct tmail_account *account);
+uint16_t tmail_account_smtp_port(const struct tmail_account *account);
+// Whether sent mail is copied to Sent: the setting, else not for servers that do it themselves.
+bool tmail_account_save_sent(const struct tmail_account *account);
+// What's wrong with it, as one line appended to out; false when nothing is.
+bool tmail_account_problem(const struct tmail_account *account, struct buf *out);
+// Whether host is this computer.
+bool tmail_is_local(str host);
+// A host name or IP address: letters, digits, . - : [ ] and _.
+bool tmail_valid_host(str host);
+// An address mail can go to: something@domain, without spaces, controls, hidden characters or the
+// characters protocols and headers read differently (< > , ; " \ ( ) [ ] :).
+bool tmail_valid_address(str addr);
+// accounts.toml in data_dir, appended to out.
+void tmail_accounts_path(str data_dir, struct buf *out);
+// The accounts in the file (none when there's no file), and warnings: keys tuimail doesn't know,
+// accounts it can't use, an address twice. out and warnings must own nothing.
+STATUS enum status tmail_accounts_load(str path, struct tmail_accounts *out, struct tmail_bufs *warnings,
+                                       struct allocator *a, struct error *err);
+// Adds account to the file, or replaces the one with its address.
+STATUS enum status tmail_account_save(str path, const struct tmail_account *account, struct error *err);
+// Takes the account with address id out of the file.
+STATUS enum status tmail_account_remove(str path, str id, struct error *err);
+
+// The usual servers of a mail provider, and what to know before logging in.
+struct tmail_server {
+    str host;
+    uint16_t port;
+    enum tmail_security security;
+};
+struct tmail_preset {
+    struct tmail_server imap, pop3, smtp;
+    str note;
+};
+// The servers for an address at a provider tuimail knows, by its domain; false for others.
+bool tmail_preset(str email, struct tmail_preset *out);
+// An account for email with its provider's servers, or a guess (imap., pop. and smtp. before its
+// domain); gives the note to show. out must own nothing.
+str tmail_account_guess(str email, enum tmail_protocol protocol, struct tmail_account *out, struct allocator *a);
+
+// --- Signing in with Microsoft or Google (oauth.c) -----------------------------------------------------
+
+enum tmail_provider : uint8_t {
+    tmail_provider_none,
+    tmail_provider_microsoft,
+    tmail_provider_google,
+};
+// The apps tuimail signs in as: none built in, so an account names its own (oauth_client_id).
+#define TMAIL_MICROSOFT_CLIENT_ID ""
+#define TMAIL_GOOGLE_CLIENT_ID ""
+#define TMAIL_GOOGLE_CLIENT_SECRET ""
+// "Microsoft" or "Google".
+str tmail_provider_name(enum tmail_provider provider);
+// The sending servers its tokens go to, and no other: how many, in hosts.
+size_t tmail_provider_smtp_hosts(enum tmail_provider provider, const str **hosts);
+// The provider whose sign-in an account's servers take, by its incoming server.
+enum tmail_provider tmail_oauth_provider_for(const struct tmail_account *account);
+// An app registered with a provider: pieces of the account, or the built-in strings.
+struct tmail_oauth_client {
+    enum tmail_provider provider;
+    str id;
+    str secret;
+};
+// The app an account signs in as: its own, else tuimail's; false when there's neither or its
+// servers aren't Microsoft's or Google's.
+bool tmail_oauth_client_for(const struct tmail_account *account, struct tmail_oauth_client *out);
+// Whether the account signs in with OAuth2 here (not through a password_command's token).
+bool tmail_oauth_built_in(const struct tmail_account *account);
 
 #endif
