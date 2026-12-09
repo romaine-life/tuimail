@@ -7,6 +7,8 @@ ix/decl
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
 ix/logline
 ix/platform
+# tuimail.db, on the world's SQLite with its memory from ix/base's heap.
+ix/sqlite-world
 # Unicode's letters, digits and lower case, for tags.
 ix/pcre2-world
 # Colours, widths and the drawing.
@@ -14,5 +16,7 @@ ix/tui
 ix/uniseg
 # Outside code, by its name on the world's list (ix/ix release/outside.pin).
 pcre2
+# tuimail.db's SQLite.
+sqlite
 tomlc17
 yyjson

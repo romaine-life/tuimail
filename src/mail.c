@@ -1596,6 +1596,18 @@ void tmail_plain_text(const struct tmail_parsed *p, struct buf *out) {
     buf_drop(&text);
 }
 
+void tmail_preview_of(str raw, struct buf *out) {
+    struct tmail_parsed p;
+    if (tmail_parse(raw, &p, alloc_heap())) {
+        struct buf text;
+        buf_init(&text, alloc_heap());
+        tmail_plain_text(&p, &text);
+        tmail_preview(buf_str(&text), out);
+        buf_drop(&text);
+    }
+    tmail_parsed_drop(&p);
+}
+
 // s without the whitespace at its end (str::trim_end).
 static str trim_end(str s) {
     size_t end = 0;
