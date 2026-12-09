@@ -551,6 +551,8 @@ STATUS enum status tmail_connect(const struct tmail_endpoint *e, struct tmail_co
 STATUS enum status tmail_start_tls(struct tmail_conn *c, const struct tmail_endpoint *e, struct tmail_err *err);
 // The connection as an io, borrowed while it lives.
 struct tmail_io tmail_conn_io(struct tmail_conn *c);
+// Ends the connection both ways from any thread, so a read waiting on it ends; still closed after.
+void tmail_conn_shutdown(struct tmail_conn *c);
 void tmail_conn_close(struct tmail_conn *c);
 
 // --- HTTP/1.1 over a connection (http.c) -----------------------------------------------------------
