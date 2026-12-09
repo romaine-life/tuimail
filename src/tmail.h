@@ -5,6 +5,7 @@
 
 #include "tuimail.h"
 
+#include "authclient.h"
 #include "decl.h"
 #include "sqlite_world.h"
 #include "tui.h"
@@ -1871,11 +1872,11 @@ struct tmail_relay_address {
 STATUS enum status tmail_relay_address_parse(str url, struct tmail_relay_address *out, struct tmail_err *err);
 void tmail_relay_address_drop(struct tmail_relay_address *a);
 
-// Where tokens for the session come from: get(self, out, err) appends one to out. Called on the
-// link's and the connection's threads.
+// Where tokens for the session come from: get(self, cancel, out, err) appends one to out, given up
+// once cancel (nullptr for none) ends. Called on the link's and the connection's threads.
 struct tmail_token_source {
     void *self;
-    enum status (*get)(void *self, struct buf *out, struct tmail_err *err);
+    enum status (*get)(void *self, struct netclient_cancel *cancel, struct buf *out, struct tmail_err *err);
 };
 
 // What a connection hears: message(self, m) takes m; ended(self) once, when it ends. Called on the
@@ -1922,7 +1923,22 @@ void tmail_session_link_search_archive(struct tmail_session_link *l, str query, 
 // An archived message: *answer found (bytes the message), gone, or failed (bytes the error).
 void tmail_session_link_read_archived(struct tmail_session_link *l, int64_t message, enum tmail_answer *answer,
                                       struct buf *bytes);
-// Tokens for the session on a home PC (romaine-auth): not ported (ORD-166), so it fails, saying so.
-STATUS enum status tmail_home_tokens(struct tmail_token_source *out, struct tmail_err *err);
+// How long getting one token may take.
+#define TMAIL_TOKEN_FOR_MS 30'000u
+
+// Asks for a token OpenBao signs for a home service role: authclient_home_token's shape.
+typedef enum status tmail_home_token_fn(struct netclient_cancel *cancel, str role, struct authclient_credentials *c,
+                                        struct authclient_error *err);
+struct tmail_home_asker {
+    tmail_home_token_fn *ask;
+};
+// The machine's own sign-in, through ix/auth-client (authclient_home_token).
+extern const struct tmail_home_asker tmail_home_auth_client;
+
+// Tokens for the session on a home PC: OpenBao's for the role tuimail, from asker (on a PC,
+// &tmail_home_auth_client, which reuses the token it was given while more than a minute of it is
+// left), each within TMAIL_TOKEN_FOR_MS. The Rust ran `romaine-auth home-token --role tuimail`;
+// the C asks ix/auth-client itself, as romaine-auth does, and starts nothing (ORD-362, ORD-404).
+struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker);
 
 #endif

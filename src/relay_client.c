@@ -108,6 +108,7 @@ struct tmail_relay {
     struct netclient_client *client;
     struct netclient_ws *ws;
     struct tmail_token_source tokens;
+    struct netclient_cancel *stop; // ends a renewal's wait for a token: the caller's cancel, or close
     struct tmail_relay_sink sink;
     struct platform_queue *outgoing; // struct buf: frames to send, in order
     struct platform_mutex lock;
@@ -143,7 +144,7 @@ static bool relay_send_token(struct tmail_relay *r) {
     buf_init(&token, alloc_heap());
     struct tmail_err err;
     bool going = true;
-    if (r->tokens.get(r->tokens.self, &token, &err) == status_ok) {
+    if (r->tokens.get(r->tokens.self, r->stop, &token, &err) == status_ok) {
         struct tmail_to_session m;
         tmail_to_session_init(&m, tmail_to_session_token, alloc_heap());
         buf_put(&m.text, buf_str(&token));
@@ -226,6 +227,7 @@ static void relay_free(struct tmail_relay *r) {
     platform_queue_unref(r->outgoing);
     netclient_ws_free(r->ws);
     netclient_client_free(r->client);
+    netclient_cancel_unref(r->stop);
     platform_mutex_finish(&r->lock);
     ALLOC_DROP(alloc_heap(), r, 1);
 }
@@ -235,7 +237,7 @@ enum status tmail_relay_connect(const struct tmail_relay_address *address, struc
                                 struct tmail_err *err) {
     struct buf token;
     buf_init(&token, alloc_heap());
-    if (tokens.get(tokens.self, &token, err) != status_ok) {
+    if (tokens.get(tokens.self, cancel, &token, err) != status_ok) {
         tmail_secret_drop(&token);
         tmail_err_context(err, STR("cannot get a token for the session"));
         return status_failed;
@@ -265,6 +267,7 @@ enum status tmail_relay_connect(const struct tmail_relay_address *address, struc
     struct tmail_relay *r = ALLOC_ZEROED(alloc_heap(), struct tmail_relay, 1);
     r->client = netclient_client_new(&options);
     r->tokens = tokens;
+    r->stop = cancel != nullptr ? netclient_cancel_child(cancel) : netclient_cancel_new();
     r->sink = sink;
     platform_mutex_init(&r->lock);
     atomic_init(&r->closing, false);
@@ -339,6 +342,7 @@ void tmail_relay_close(struct tmail_relay *r) {
         return;
     }
     atomic_store(&r->closing, true);
+    netclient_cancel_cancel(r->stop);
     netclient_ws_wake(r->ws);
     platform_thread_join(r->pump);
     relay_free(r);

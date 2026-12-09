@@ -2,6 +2,7 @@
 #include "../src/tmail.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "check.h"
 #include "platform/core.h"
@@ -113,8 +114,10 @@ static void what_a_pc_sends_reaches_the_session_and_its_answers_come_back(void) 
     platform_queue_unref(here.messages);
 }
 
-STATUS static enum status bad_token(void *self, struct buf *out, struct tmail_err *err) {
+STATUS static enum status bad_token(void *self, struct netclient_cancel *cancel, struct buf *out,
+                                    struct tmail_err *err) {
     (void)self;
+    (void)cancel;
     (void)err;
     buf_put(out, STR("not a token"));
     return status_ok;
@@ -429,11 +432,99 @@ static void a_pc_searches_and_reads_the_sessions_archive(void) {
     events_drop(&events);
 }
 
-static void home_tokens_are_not_ported(void) {
-    struct tmail_token_source tokens;
+// --- Home tokens -------------------------------------------------------------------------------------------
+
+// What a stand-in for ix/auth-client's home token was asked, and what it answers.
+static struct {
+    int asked;
+    char role[32];
+    bool had_cancel;
+    const char *token; // nullptr: it fails as auth-client does
+    bool wait;         // waits until its cancel ends, then fails
+} asked;
+
+STATUS static enum status stand_in_home_token(struct netclient_cancel *cancel, str role, struct authclient_credentials *c,
+                                              struct authclient_error *err) {
+    asked.asked++;
+    (void)snprintf(asked.role, sizeof asked.role, "%.*s", (int)role.len, role.ptr);
+    asked.had_cancel = cancel != nullptr;
+    authclient_credentials_init(c);
+    if (asked.wait) {
+        enum netclient_ended why = netclient_cancel_wait(cancel);
+        *err = (struct authclient_error){};
+        str words = netclient_ended_text(why);
+        error_set(&err->text, "%.*s", (int)words.len, words.ptr);
+        return status_failed;
+    }
+    if (asked.token == nullptr) {
+        *err = (struct authclient_error){.auth = true, .detail_at = 18};
+        error_set(&err->text, "machine sign-in: this machine is not registered; run romaine-auth enroll");
+        return status_failed;
+    }
+    buf_put(&c->token, str_from(asked.token));
+    return status_ok;
+}
+
+static const struct tmail_home_asker stand_in_asker = {.ask = stand_in_home_token};
+
+static void a_pc_signs_in_to_the_session_with_its_home_token(void) {
+    CHECK(tmail_home_auth_client.ask == authclient_home_token);
+    asked = (typeof(asked)){.token = STAND_IN_TOKEN};
+    struct stand_in session;
+    stand_in_start(&session, nullptr, 0, nullptr, nullptr);
+    struct tmail_relay_sink sink = {.message = heard_message, .ended = heard_end};
+    struct heard_here here = {.messages = platform_queue_new(A, sizeof(struct tmail_from_session))};
+    sink.self = &here;
+    struct tmail_relay *conn = nullptr;
     struct tmail_err err;
-    CHECK(tmail_home_tokens(&tokens, &err) == status_failed);
-    CHECK(has(tmail_err_text(&err), "ORD-166"));
+    CHECK(tmail_relay_connect(&session.address, tmail_home_tokens(&stand_in_asker), nullptr, sink, &conn, &err) ==
+          status_ok);
+    CHECK(asked.asked == 1 && strcmp(asked.role, "tuimail") == 0 && asked.had_cancel);
+    if (conn != nullptr) {
+        struct tmail_from_session m;
+        if (next_from(&here, &m)) {
+            CHECK(m.kind == tmail_from_session_accounts);
+            tmail_from_session_drop(&m);
+        }
+        tmail_relay_close(conn);
+    }
+    stand_in_stop(&session);
+    struct tmail_from_session left;
+    while (platform_queue_try_recv(here.messages, &left)) {
+        tmail_from_session_drop(&left);
+    }
+    platform_queue_unref(here.messages);
+}
+
+static void a_home_token_that_cant_be_had_is_said_so(void) {
+    struct tmail_token_source tokens = tmail_home_tokens(&stand_in_asker);
+    struct buf token;
+    buf_init(&token, A);
+    struct tmail_err err;
+    // auth-client's words, after what was being done.
+    asked = (typeof(asked)){};
+    struct tmail_relay_address nowhere;
+    CHECK(tmail_relay_address_parse(STR("http://127.0.0.1:9"), &nowhere, &err) == status_ok);
+    struct tmail_relay_sink sink = {.message = heard_message, .ended = heard_end};
+    struct tmail_relay *conn = nullptr;
+    CHECK(tmail_relay_connect(&nowhere, tokens, nullptr, sink, &conn, &err) == status_failed);
+    CHECK(str_eq(tmail_err_text(&err), STR("cannot get a token for the session: machine sign-in: this machine is not "
+                                           "registered; run romaine-auth enroll")));
+    CHECK(tmail_class_eq(err.class, TMAIL_CLASS(other)));
+    tmail_relay_address_drop(&nowhere);
+    // An empty token is no token.
+    asked = (typeof(asked)){.token = ""};
+    CHECK(tokens.get(tokens.self, nullptr, &token, &err) == status_failed);
+    CHECK(str_eq(tmail_err_text(&err), STR("the home token is empty")) && token.len == 0);
+    // Stopping ends the wait for one, and isn't a timeout.
+    asked = (typeof(asked)){.wait = true};
+    struct netclient_cancel *stop = netclient_cancel_new();
+    netclient_cancel_cancel(stop);
+    CHECK(tokens.get(tokens.self, stop, &token, &err) == status_failed);
+    CHECK(asked.asked == 1 && tmail_class_eq(err.class, TMAIL_CLASS(other)) &&
+          str_eq(tmail_err_text(&err), STR("context canceled")));
+    netclient_cancel_unref(stop);
+    buf_drop(&token);
 }
 
 int main(void) {
@@ -449,7 +540,8 @@ int main(void) {
     a_request_made_before_the_link_connects_waits_for_it();
     while_the_session_is_out_of_reach_reads_fail_changes_wait_and_sends_dont_go();
     a_pc_searches_and_reads_the_sessions_archive();
-    home_tokens_are_not_ported();
+    a_pc_signs_in_to_the_session_with_its_home_token();
+    a_home_token_that_cant_be_had_is_said_so();
     CHECK(alloc_live() == before);
     return check_end("relay_link_test");
 }

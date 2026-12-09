@@ -439,8 +439,10 @@ static inline void stand_in_stop(struct stand_in *s) {
     platform_mutex_finish(&s->lock);
 }
 
-STATUS static inline enum status stand_in_token(void *self, struct buf *out, struct tmail_err *err) {
+STATUS static inline enum status stand_in_token(void *self, struct netclient_cancel *cancel, struct buf *out,
+                                                struct tmail_err *err) {
     (void)self;
+    (void)cancel;
     (void)err;
     buf_put(out, STR(STAND_IN_TOKEN));
     return status_ok;
