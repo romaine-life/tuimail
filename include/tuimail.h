@@ -401,6 +401,10 @@ enum tmail_line_failure : uint8_t {
 // fails: a server can't make tuimail hold more.
 STATUS enum status tmail_read_line(struct tmail_reader *r, size_t max, uint64_t ms, struct buf *line,
                                    enum tmail_line_failure *why, struct tmail_err *err);
+// Exactly n bytes (an IMAP literal), appended to out, all within ms (0: no limit); fails as
+// tmail_read_line does when the time runs out or the connection ends first.
+STATUS enum status tmail_read_exact(struct tmail_reader *r, size_t n, uint64_t ms, struct buf *out,
+                                    enum tmail_line_failure *why, struct tmail_err *err);
 
 // A username and password (or token) that can go in a login command: nothing that ends a line, a
 // string (NUL) or one of XOAUTH2's fields (\x01).
