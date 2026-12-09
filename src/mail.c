@@ -210,6 +210,14 @@ static void addrs_of(const struct tmail_mime *m, str name, struct tmail_addrs *o
     tmail_mime_addrs_drop(&list);
 }
 
+void tmail_bcc_of(str raw, struct tmail_addrs *out, struct allocator *a) {
+    struct tmail_mime m;
+    if (tmail_mime_parse(raw, false, &m, alloc_heap())) {
+        addrs_of(&m, STR("bcc"), out, a);
+        tmail_mime_drop(&m);
+    }
+}
+
 // "Name <addr>, …", on one line and capped; appended.
 static void addr_list(const struct tmail_addrs *list, struct buf *out) {
     struct buf joined;
