@@ -11,3 +11,4 @@
 
 # macOS folder settings.
 .DS_Store
+/out/
