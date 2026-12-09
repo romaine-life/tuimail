@@ -357,6 +357,122 @@ bool tmail_oauth_client_for(const struct tmail_account *account, struct tmail_oa
 // Whether the account signs in with OAuth2 here (not through a password_command's token).
 bool tmail_oauth_built_in(const struct tmail_account *account);
 
+// How long the browser has to come back from the provider's sign-in page.
+#define TMAIL_SIGN_IN_FOR_MS 300'000u
+// The token endpoint's time limit (http.c caps what's read).
+#define TMAIL_OAUTH_HTTP_MS 30'000u
+// The longest code or token taken.
+#define TMAIL_MAX_TOKEN (16u << 10)
+// An access token is renewed this long before it runs out.
+#define TMAIL_TOKEN_EARLY_MS 120'000u
+
+// What a sign-in or a refresh gives: the access token, a refresh token if one came (always after a
+// sign-in; sometimes after a refresh, then replacing the old one; empty when none), and when the
+// access token should be renewed (platform_timer_ms's clock). Owned; wiped when dropped.
+struct tmail_tokens {
+    struct buf access;
+    struct buf refresh;
+    uint64_t renew_at_ms;
+};
+void tmail_tokens_init(struct tmail_tokens *t);
+void tmail_tokens_drop(struct tmail_tokens *t);
+// Whether the access token is still to be used.
+bool tmail_tokens_fresh(const struct tmail_tokens *t);
+
+// A sign-in under way: the browser is to open its url, then tmail_sign_in_finish waits for it to
+// come back. PKCE (RFC 7636, S256) and a random state; the listener is on both loopback addresses
+// at one port (127.0.0.1 alone where there's no IPv6 loopback), takes only a request with the
+// state, answers with a page that loads nothing, and stops after TMAIL_SIGN_IN_FOR_MS.
+struct tmail_sign_in;
+// Starts listening for the browser's return, and makes the link to the provider's sign-in page
+// (email filled in). The client's strings are copied.
+STATUS enum status tmail_sign_in_start(const struct tmail_oauth_client *client, str email, struct tmail_sign_in **out,
+                                       struct tmail_err *err);
+// The link that opens the provider's sign-in page.
+str tmail_sign_in_url(const struct tmail_sign_in *s);
+// Waits for the browser to come back (at most TMAIL_SIGN_IN_FOR_MS), then trades its code for
+// tokens, which must include a refresh token. Called once.
+STATUS enum status tmail_sign_in_finish(struct tmail_sign_in *s, struct tmail_tokens *out, struct tmail_err *err);
+// Gives the sign-in up from another thread: a wait in tmail_sign_in_finish ends at once, failing.
+void tmail_sign_in_stop(struct tmail_sign_in *s);
+void tmail_sign_in_free(struct tmail_sign_in *s);
+// A new access token for refresh. A provider that takes the sign-in back (invalid_grant) fails with
+// class sign_in_again, "sign in again: ...".
+STATUS enum status tmail_oauth_refresh(const struct tmail_oauth_client *client, str refresh, struct tmail_tokens *out,
+                                       struct tmail_err *err);
+
+// --- Passwords and tokens (secrets.c) ------------------------------------------------------------
+//
+// Kept in the system's keychain or typed in tuimail and kept in memory; for accounts that sign in
+// with Microsoft or Google here, the refresh token instead, in the keychain, and access tokens got
+// with it, in memory. Never written to a file by tuimail, never on a command line, never in a
+// message or log. A password_command is never run (ORD-166): such an account is refused.
+
+// The keychain's name for tuimail's entries: an account's is "<id>.tuimail", as the keyring
+// crate's Windows store named it (its user, a dot, its service), so the C reads what the Rust kept.
+#define TMAIL_KEYCHAIN_SERVICE "tuimail"
+
+// Whether there is a keychain (Windows' Credential Manager). Without one (Linux, as the Rust
+// without a Secret Service; macOS for now), passwords are asked for.
+bool tmail_init_keychain(void);
+// The keychain entry of an account's refresh token, apart from its password's so one is never sent
+// as the other: id + "#refresh-token", appended.
+void tmail_token_key(str id, struct buf *out);
+// What the keychain keeps for id, appended to secret; *found false when it keeps none.
+STATUS enum status tmail_keychain_get(str id, struct buf *secret, bool *found, struct tmail_err *err);
+STATUS enum status tmail_keychain_set(str id, str secret, struct tmail_err *err);
+// Removing what isn't there is no failure.
+STATUS enum status tmail_keychain_delete(str id, struct tmail_err *err);
+// Wipes a buffer that held a secret, then frees it.
+void tmail_secret_drop(struct buf *secret);
+
+// Keeps the password or refresh token a login worked with, instead of the keychain: the session's
+// encrypted store (romaine-life/tuimail-session's vault).
+struct tmail_keeper {
+    STATUS enum status (*keep)(void *self, str secret, struct tmail_err *err);
+    void *self;
+};
+
+// An account's password, shared by its connections (the Rust's Credentials, an Arc): found once,
+// asked for again when the server refuses it. Counted: each holder takes a reference.
+struct tmail_credentials;
+// For a copy of account, with the keychain when keychain says there is one.
+struct tmail_credentials *tmail_credentials_new(const struct tmail_account *account, bool keychain);
+struct tmail_credentials *tmail_credentials_ref(struct tmail_credentials *c);
+void tmail_credentials_unref(struct tmail_credentials *c);
+// Kept by keeper from now on, never the keychain. Before it is shared.
+void tmail_credentials_keeping(struct tmail_credentials *c, struct tmail_keeper keeper);
+// Its place in accounts.toml, counted from 1, which is all the log calls it. Before it is shared.
+void tmail_credentials_numbered(struct tmail_credentials *c, size_t number);
+size_t tmail_credentials_number(const struct tmail_credentials *c);
+const struct tmail_account *tmail_credentials_account(const struct tmail_credentials *c);
+// The keychain entry for what it keeps there: its password, or its refresh token when it signs in
+// here (tmail_token_key). Appended.
+void tmail_credentials_keychain_key(const struct tmail_credentials *c, struct buf *out);
+// Whether its password would come from a command (password = "command", or OAuth2 that doesn't
+// sign in here): never run in this tuimail (ORD-166).
+bool tmail_credentials_uses_command(const struct tmail_credentials *c);
+// Whether it signs in with Microsoft or Google here: its "password" is an access token.
+bool tmail_credentials_signs_in(const struct tmail_credentials *c);
+// Whether the keychain keeps its password.
+bool tmail_credentials_uses_keychain(const struct tmail_credentials *c);
+// The password to log in with, appended to secret: kept in memory, else the keychain's; for a
+// sign-in the access token while it lasts, else one refreshed (one refresh at a time). Fails with
+// class need_password ("the password is needed") when it must be asked for or signed in again.
+STATUS enum status tmail_credentials_get(struct tmail_credentials *c, struct buf *secret, struct tmail_err *err);
+// Uses the tokens of a sign-in from now on; tokens is moved in and left empty.
+void tmail_credentials_set_tokens(struct tmail_credentials *c, struct tmail_tokens *tokens);
+// Uses secret (typed in tuimail) from now on.
+void tmail_credentials_set(struct tmail_credentials *c, str secret);
+// The user asks to try again (R): a sign-in is refreshed again after a refusal.
+void tmail_credentials_retry(struct tmail_credentials *c);
+// The server refused used: forgotten, and not read from the keychain again, so tuimail asks. Only
+// if it's still the one in use: a password typed, or a sign-in made, while that login was out stays.
+void tmail_credentials_refused(struct tmail_credentials *c, str used);
+// Keeps the password in the keychain (or with the keeper) once the server took used; signing in
+// here, the refresh token that came with that access token.
+STATUS enum status tmail_credentials_remember(struct tmail_credentials *c, str used, struct tmail_err *err);
+
 // --- Connections to mail servers (net.c) -----------------------------------------------------------
 //
 // TCP, then TLS (ix/netclient's stream on mbedTLS, checked against what the OS trusts and an

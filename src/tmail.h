@@ -1471,4 +1471,46 @@ bool tmail_imap_search_criteria(str query, struct buf *out);
 // Waits (IDLE) for the selected folder to change, at most limit_ms: *changed if it did.
 STATUS enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *changed, struct tmail_err *err);
 
+// --- Signing in, its pieces (oauth.c) ------------------------------------------------------------------
+
+// A form's or query's name and value.
+struct tmail_oauth_param {
+    str name;
+    str value;
+};
+// s percent-encoded: all but letters, digits and -._~ as %XX. Appended.
+void tmail_oauth_encode(str s, struct buf *out);
+// params as a query string or form body, appended.
+void tmail_oauth_form(const struct tmail_oauth_param *params, size_t n, struct buf *out);
+// A query's names and values (at most 50 pairs), percent-decoded with + as a space; a pair that
+// doesn't decode to UTF-8 is left out. Pushed onto names and values.
+void tmail_oauth_parse_query(str query, struct tmail_bufs *names, struct tmail_bufs *values);
+// 32 random bytes, base64url without padding: a PKCE verifier, or a state. Appended.
+STATUS enum status tmail_oauth_random_token(struct buf *out, struct tmail_err *err);
+// PKCE's S256 challenge for verifier, appended.
+STATUS enum status tmail_oauth_challenge(str verifier, struct buf *out, struct tmail_err *err);
+// Listeners on both loopback addresses at one port (never a port another program holds on [::1],
+// where a browser may take localhost), or on 127.0.0.1 alone where there's no IPv6 loopback: how
+// many in *count, listeners[0] 127.0.0.1's.
+STATUS enum status tmail_oauth_loopback(uint16_t *port, struct platform_tcp_listener listeners[2], size_t *count,
+                                        struct tmail_err *err);
+// What a request to the listener was.
+enum tmail_oauth_return : uint8_t {
+    tmail_oauth_not_ours, // another state, none, or no code: answered and passed over
+    tmail_oauth_code,     // the sign-in's return: text has the code
+    tmail_oauth_refused,  // the provider's refusal: text says it
+};
+// Reads one request from the browser and answers it. Fails when it isn't a request, or takes too
+// long or too much.
+STATUS enum status tmail_oauth_callback(struct tmail_io io, str state, enum tmail_oauth_return *answer, struct buf *text,
+                                        struct tmail_err *err);
+// The code the browser brings back with the state, waiting at most ms; the listening ends after.
+STATUS enum status tmail_sign_in_code(struct tmail_sign_in *s, uint64_t ms, struct buf *code, struct tmail_err *err);
+uint16_t tmail_sign_in_port(const struct tmail_sign_in *s);
+str tmail_sign_in_state(const struct tmail_sign_in *s);
+// Tokens from the token endpoint's answer, checked: the provider's refusal is classed by its error
+// code alone (sign_in_again for invalid_grant), never its words.
+STATUS enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t status, str body,
+                                           struct tmail_tokens *out, struct tmail_err *err);
+
 #endif

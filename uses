@@ -20,5 +20,7 @@ ix/uniseg
 pcre2
 # tuimail.db's SQLite.
 sqlite
+# PKCE's SHA-256 (netclient_crypto_start sets it up), and wiping secrets.
+mbedtls
 tomlc17
 yyjson
