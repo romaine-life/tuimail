@@ -22,6 +22,124 @@ bool tmail_is_alphanumeric(uint32_t c);
 // without its final sigma and its few one-to-many mappings: a listed difference).
 void tmail_to_lower(str text, struct buf *out);
 
+// --- HTML read into a tree (htmlparse.c) -----------------------------------------------------------
+//
+// HTML from mail, read as a browser's parser reads it (html5ever, under html2text) in the rules
+// mail needs: character references, comments, raw text, void elements, the end tags a browser
+// supplies (p, li, dt and dd, table rows and cells, headings) and text and elements outside a
+// table's cells moved before it. Nesting past TMAIL_HTML_MAX_OPEN is added flat.
+
+#define TMAIL_HTML_NONE SIZE_MAX
+#define TMAIL_HTML_MAX_OPEN 2100
+
+enum tmail_hkind : uint8_t {
+    tmail_hkind_document,
+    tmail_hkind_element,
+    tmail_hkind_text,
+};
+
+struct tmail_hnode {
+    size_t parent, first, last, next; // TMAIL_HTML_NONE for none
+    size_t at, len;                   // an element's name (lower case) or a text's text, in strings
+    size_t attrs, nattrs;             // its attributes, in attrs
+    enum tmail_hkind kind;
+};
+
+struct tmail_hattr {
+    size_t name_at, name_len, value_at, value_len;
+};
+
+struct tmail_hattrs {
+    struct allocator *a;
+    struct tmail_hattr *items;
+    size_t len;
+    size_t cap;
+};
+
+// Node 0 is the document.
+struct tmail_html_tree {
+    struct allocator *a;
+    struct tmail_hnode *items;
+    size_t len;
+    size_t cap;
+    struct tmail_hattrs attrs;
+    struct buf strings;
+};
+
+// html as a tree. out must own nothing.
+void tmail_html_parse(str html, struct tmail_html_tree *out, struct allocator *a);
+void tmail_html_tree_drop(struct tmail_html_tree *t);
+// An element's name or a text node's text.
+str tmail_hnode_str(const struct tmail_html_tree *t, size_t node);
+// Whether node is an element called name.
+bool tmail_hnode_is(const struct tmail_html_tree *t, size_t node, str name);
+// An attribute's value (the first by that name); false when it has none.
+bool tmail_hnode_attr(const struct tmail_html_tree *t, size_t node, str name, str *value);
+// Windows-1252's character for a byte from 0x80 to 0x9F (the byte itself where it has none), as
+// HTML reads &#128; to &#159; and mail reads cp1252.
+uint32_t tmail_cp1252_high(uint8_t b);
+
+// --- HTML laid out as text (htmltext.c) -------------------------------------------------------------
+//
+// html2text's layout (rich() and plain(), without table borders, too narrow laid out anyway):
+// paragraphs apart by an empty line, headings after #, quotes after "> ", lists after "* " or
+// their numbers, tables in columns as wide as their text asks, words wrapped to the width.
+
+enum tmail_html_mark : uint8_t {
+    tmail_html_mark_link,
+    tmail_html_mark_image,
+    tmail_html_mark_strong,
+    tmail_html_mark_emphasis,
+    tmail_html_mark_code,
+    tmail_html_mark_preformat,
+    tmail_html_mark_strikeout,
+};
+
+// What marks a piece: one mark, and the marks it is inside (parent), outermost last.
+struct tmail_html_tag {
+    size_t parent; // TMAIL_HTML_NONE for none
+    size_t url;    // a link's, in urls
+    enum tmail_html_mark mark;
+};
+
+struct tmail_html_piece {
+    struct buf text;
+    size_t tag; // TMAIL_HTML_NONE for unmarked
+};
+
+struct tmail_html_line {
+    struct allocator *a;
+    struct tmail_html_piece *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_html_lines {
+    struct allocator *a;
+    struct tmail_html_line *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_html_tags {
+    struct allocator *a;
+    struct tmail_html_tag *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_html_text {
+    struct tmail_html_lines lines;
+    struct tmail_html_tags tags;
+    struct tmail_bufs urls;
+};
+void tmail_html_text_drop(struct tmail_html_text *t);
+// html laid out width columns wide, marked (rich(), with no footnotes). out must own nothing.
+void tmail_html_rich(str html, size_t width, struct tmail_html_text *out, struct allocator *a);
+// html as plain text width columns wide, marked in text (*em*, **strong**, `code`, [link][1] and
+// its address at the end), each line ending in \n; appended.
+void tmail_html_plain(str html, size_t width, struct buf *out);
+
 // --- Base64 (base64.c) --------------------------------------------------------------------------
 
 // Standard (RFC 4648 §4, with padding) or URL-safe without padding (§5, as OAuth's PKCE).
