@@ -1288,4 +1288,187 @@ STATUS enum status tmail_smtp_check(const struct tmail_endpoint *e, str user, st
 STATUS enum status tmail_smtp_send(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
                                    str from, const str *to, size_t to_len, str message, struct tmail_err *err);
 
+// --- IMAP (imap.c) ---------------------------------------------------------------------------------
+//
+// imap.rs, with a client of tuimail's own in place of async-imap 0.12: logging in, listing folders,
+// and the handful of commands tuimail sends, written as async-imap wrote them (tags A0001 on,
+// strings quoted). Every command has a time limit, every response a cap; a connection that misses
+// either is given up. A failure classed server_refused is the Rust's Said: the server said no to
+// the command (NO, BAD), or tuimail wouldn't send it, and the connection is still fine. Any other
+// failure leaves the session out of step: it is dropped.
+
+// How long a command may take.
+#define TMAIL_IMAP_TIMEOUT_MS 60'000u
+// The biggest message downloaded to read.
+#define TMAIL_IMAP_MAX_MESSAGE ((uint32_t)60 << 20U)
+
+// What the server can do, from CAPABILITY.
+struct tmail_imap_caps {
+    bool idle;
+    bool move;
+    bool uidplus;
+};
+
+struct tmail_imap {
+    struct tmail_reader reader;
+    struct tmail_conn *conn; // the connection, when tmail_imap_connect made it
+    uint64_t sent;           // tagged commands sent: the next is A<sent + 1>
+    struct tmail_imap_caps caps;
+};
+
+// A session on io (borrowed while it lives).
+void tmail_imap_init(struct tmail_imap *im, struct tmail_io io);
+// Ends it without a word to the server, closing its connection if it has one.
+void tmail_imap_drop(struct tmail_imap *im);
+// Whether a failure is one where the server said no (or tuimail wouldn't ask): the session is
+// still fine.
+bool tmail_imap_said(const struct tmail_err *err);
+
+// The server's greeting; shown is host:port, for the errors. A BYE is "<shown> isn't taking
+// connections".
+STATUS enum status tmail_imap_greeting(struct tmail_imap *im, str shown, struct tmail_err *err);
+// STARTTLS, asked for; the caller then starts TLS on the connection and calls tmail_imap_restart.
+STATUS enum status tmail_imap_starttls(struct tmail_imap *im, struct tmail_err *err);
+// A new client over io: what the server sent before is dropped, and tags start again.
+void tmail_imap_restart(struct tmail_imap *im, struct tmail_io io);
+// Logs in (LOGIN, or AUTHENTICATE XOAUTH2 for a token) and reads the capabilities. A NO that says
+// the password is wrong is "the server refused the login: ..." (login_refused); one that says the
+// server can't let anyone in now (tmail_imap_wrong_password false) stays server_refused.
+STATUS enum status tmail_imap_login(struct tmail_imap *im, str shown, str user, str secret, enum tmail_auth auth,
+                                    struct tmail_err *err);
+// Whether a NO to a login says the password is wrong, not that the server can't let anyone in now
+// (RFC 5530's UNAVAILABLE, INUSE, SERVERBUG, LIMIT, or too many connections).
+bool tmail_imap_wrong_password(str words);
+// Connects, starts TLS (STARTTLS if asked) and logs in: a session owning its connection, its
+// capabilities in im->caps. On failure *im owns nothing.
+STATUS enum status tmail_imap_connect(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
+                                      struct tmail_imap *im, struct tmail_err *err);
+// LOGOUT, waited on at most 5 s, and the session dropped.
+void tmail_imap_logout(struct tmail_imap *im);
+
+// The account's folders (at most 2000), with what each is for: accounts.toml's names, then the
+// server's SPECIAL-USE marks, then usual names; one folder per role. out is emptied first.
+STATUS enum status tmail_imap_folders(struct tmail_imap *im, const struct tmail_account *account,
+                                      struct tmail_folders *out, struct tmail_err *err);
+// Where a folder's role came from, the surest first.
+enum tmail_role_from : uint8_t {
+    tmail_role_from_setting,   // accounts.toml names it
+    tmail_role_from_attribute, // the server marks it (SPECIAL-USE)
+    tmail_role_from_name,      // its name is one a role usually has
+    tmail_role_from_none,      // it has no role
+};
+// A folder in another user's, a shared or a public namespace, by its name as shown: never the
+// account's own, so never one an agent acts on, nor a role.
+bool tmail_imap_foreign(str shown, const str *delimiter);
+// A folder's role from its LIST attributes, else its name (at the top, or right under INBOX or
+// [Gmail]); none for another's folder. *from says how it was found.
+enum tmail_folder_role tmail_imap_role_of(str raw, str shown, const str *delimiter, const str *attributes,
+                                          size_t n, enum tmail_role_from *from);
+// Folders accounts.toml names take their role from there.
+void tmail_imap_apply_overrides(struct tmail_folder *folders, enum tmail_role_from *said, size_t n,
+                                const struct tmail_account *account);
+// One folder per role: the surest, the first listed of equals.
+void tmail_imap_dedupe_roles(struct tmail_folder *folders, const enum tmail_role_from *said, size_t n);
+
+// A folder's unread and total counts, from STATUS.
+STATUS enum status tmail_imap_status(struct tmail_imap *im, str folder, uint32_t *unread, uint32_t *total,
+                                     struct tmail_err *err);
+// A folder's UIDVALIDITY and UIDNEXT, from STATUS (0 for what it doesn't say).
+STATUS enum status tmail_imap_uid_next(struct tmail_imap *im, str folder, uint32_t *uidvalidity, uint32_t *uidnext,
+                                       struct tmail_err *err);
+
+// What SELECT says about a folder.
+struct tmail_imap_selected {
+    uint32_t uidvalidity;
+    uint32_t exists;
+    // New keywords can be kept on its messages (PERMANENTFLAGS has \*, or wasn't said).
+    bool new_keywords;
+    struct tmail_bufs keywords; // the keywords it keeps, as PERMANENTFLAGS lists them
+};
+void tmail_imap_selected_drop(struct tmail_imap_selected *s);
+// Whether the folder keeps keyword on its messages, rather than only until the connection ends.
+bool tmail_imap_selected_keeps(const struct tmail_imap_selected *s, str keyword);
+// SELECT, or EXAMINE (read-only). out is initialized here.
+STATUS enum status tmail_imap_select(struct tmail_imap *im, str folder, struct tmail_imap_selected *out,
+                                     struct tmail_err *err);
+STATUS enum status tmail_imap_examine(struct tmail_imap *im, str folder, struct tmail_imap_selected *out,
+                                      struct tmail_err *err);
+
+// The UIDs criteria finds, sorted, each once. out is emptied first.
+STATUS enum status tmail_imap_search(struct tmail_imap *im, str criteria, struct tmail_u32s *out,
+                                     struct tmail_err *err);
+// A message a move put somewhere: its Message-ID without brackets, and its size (0 if not known).
+struct tmail_imap_moved {
+    str id;
+    uint32_t size;
+};
+// The messages a move put in the selected folder, found again: for each, the lowest UID from floor
+// on (the folder's UIDNEXT just before the move) with its whole Message-ID and size, each UID taken
+// once; sorted. out is emptied first.
+STATUS enum status tmail_imap_find_moved(struct tmail_imap *im, const struct tmail_imap_moved *moved, size_t n,
+                                         uint32_t floor, struct tmail_u32s *out, struct tmail_err *err);
+// UIDs written as IMAP sets, "1:5,7,9:12", at most 400 UIDs each. out is emptied first.
+void tmail_imap_uid_sets(const uint32_t *uids, size_t n, struct tmail_bufs *out);
+// The UIDs in a set tmail_imap_uid_sets wrote, sorted. out is emptied first.
+void tmail_imap_set_uids(str set, struct tmail_u32s *out);
+
+struct tmail_headers {
+    struct allocator *a;
+    struct tmail_header *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_headers_drop(struct tmail_headers *list);
+// The list's headers for these messages: only those asked for, not those marked deleted. Appended.
+STATUS enum status tmail_imap_headers(struct tmail_imap *im, const uint32_t *uids, size_t n,
+                                      struct tmail_headers *out, struct tmail_err *err);
+// The UIDs of the messages at places start to end in the folder, sorted. out is emptied first.
+STATUS enum status tmail_imap_uids_at(struct tmail_imap *im, uint32_t start, uint32_t end, struct tmail_u32s *out,
+                                      struct tmail_err *err);
+
+struct tmail_uid_flags_list {
+    struct allocator *a;
+    struct tmail_uid_flags *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_uid_flags_list_drop(struct tmail_uid_flags_list *list);
+// The flags of every message with a UID from low to high, not marked deleted. Appended.
+STATUS enum status tmail_imap_flags(struct tmail_imap *im, uint32_t low, uint32_t high,
+                                    struct tmail_uid_flags_list *out, struct tmail_err *err);
+// A whole message, without marking it read, appended to out; *found false if it's gone. One bigger
+// than TMAIL_IMAP_MAX_MESSAGE is refused, by the size the server gives and by the bytes that come.
+STATUS enum status tmail_imap_body(struct tmail_imap *im, uint32_t uid, struct buf *out, bool *found,
+                                   struct tmail_err *err);
+
+// Which flag a key changes (the relay's FlagKind: its order is the wire's).
+enum tmail_flag_kind : uint8_t {
+    tmail_flag_seen,
+    tmail_flag_flagged,
+    tmail_flag_answered,
+};
+STATUS enum status tmail_imap_set_flag(struct tmail_imap *im, const uint32_t *uids, size_t n,
+                                       enum tmail_flag_kind flag, bool on, struct tmail_err *err);
+// Puts keywords on messages, or takes them off: the spellings of a tag (tmail_tag_keywords).
+STATUS enum status tmail_imap_set_keywords(struct tmail_imap *im, const uint32_t *uids, size_t n,
+                                           const struct buf *keywords, size_t count, bool on, struct tmail_err *err);
+// Moves messages to to: MOVE where the server has it, else a copy and a delete.
+STATUS enum status tmail_imap_move_to(struct tmail_imap *im, const uint32_t *uids, size_t n, str to,
+                                      struct tmail_err *err);
+// Deletes messages for good; *all false if some stay marked deleted on the server (without
+// UIDPLUS, while another program's deletes are pending there).
+STATUS enum status tmail_imap_delete(struct tmail_imap *im, const uint32_t *uids, size_t n, bool *all,
+                                     struct tmail_err *err);
+// Adds a message to folder (Sent, Drafts), marked \Seen and \Draft as flags says.
+STATUS enum status tmail_imap_append(struct tmail_imap *im, str folder, str raw, const struct tmail_flags *flags,
+                                     struct tmail_err *err);
+// Makes a folder (Sent or Drafts, where the server has none).
+STATUS enum status tmail_imap_create(struct tmail_imap *im, str folder, struct tmail_err *err);
+// SEARCH criteria for messages whose headers or text have every word of query (at most 8), and the
+// tag of every tag: word. Words are quoted; CHARSET UTF-8 is asked for when needed. Appended;
+// false when query has no words.
+bool tmail_imap_search_criteria(str query, struct buf *out);
+// Waits (IDLE) for the selected folder to change, at most limit_ms: *changed if it did.
+STATUS enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *changed, struct tmail_err *err);
+
 #endif

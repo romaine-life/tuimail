@@ -110,6 +110,37 @@ enum status tmail_read_line(struct tmail_reader *r, size_t max, uint64_t ms, str
     }
 }
 
+enum status tmail_read_exact(struct tmail_reader *r, size_t n, uint64_t ms, struct buf *out,
+                             enum tmail_line_failure *why, struct tmail_err *err) {
+    uint64_t deadline = net_deadline(ms);
+    buf_reserve(out, n);
+    while (n > 0) {
+        if (r->at == r->len) {
+            bool over = false;
+            uint64_t left = net_left(deadline, &over);
+            size_t got = 0;
+            if (over) {
+                tmail_fail(err, TMAIL_CLASS(timeout), "i/o timeout");
+            }
+            if (over || net_fill(r, left, &got, err) != status_ok) {
+                *why = err->class.kind == tmail_class_timeout ? tmail_line_timed_out : tmail_line_other;
+                return status_failed;
+            }
+            if (got == 0) {
+                *why = tmail_line_closed;
+                tmail_fail(err, tmail_class_word(tmail_class_io, STR("UnexpectedEof")),
+                           "the server closed the connection");
+                return status_failed;
+            }
+        }
+        size_t take = r->len - r->at < n ? r->len - r->at : n;
+        buf_put(out, (str){&r->buf[r->at], take});
+        r->at += take;
+        n -= take;
+    }
+    return status_ok;
+}
+
 // --- Logins ---------------------------------------------------------------------------------------
 
 static bool net_has_breaker(str s) {
