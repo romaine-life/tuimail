@@ -52,6 +52,11 @@ str tmail_err_text(const struct tmail_err *err) {
     return str_from(err->e.text);
 }
 
+void tmail_err_context(struct tmail_err *err, str context) {
+    struct error cause = err->e;
+    error_set(&err->e, "%.*s: %s", (int)context.len, context.ptr, cause.text);
+}
+
 // RFC 5530's response codes and the like. Compared with the server's words, so what's logged is
 // one of these, never the words.
 static const str log_imap_codes[] = {
