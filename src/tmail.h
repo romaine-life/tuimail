@@ -401,6 +401,8 @@ bool tmail_attachment(str raw, uint32_t index, struct buf *name, struct buf *dat
 void tmail_safe_file_name(str name, struct buf *out);
 // A message id tuimail keeps and sends back: no spaces, brackets or control characters.
 bool tmail_valid_id(str id);
+// The Bcc addresses of raw, kept as tmail_parse keeps To's; appended (none when it isn't a message).
+void tmail_bcc_of(str raw, struct tmail_addrs *out, struct allocator *a);
 
 // How a piece of a line is drawn.
 enum tmail_role_kind : uint8_t {
@@ -479,6 +481,129 @@ void tmail_short_date(int64_t timestamp, int64_t now, struct buf *out);
 void tmail_long_date(int64_t timestamp, struct buf *out);
 // A size as people say it: 980 B, 12 KB, 3.4 MB; appended.
 void tmail_size_said(size_t bytes, struct buf *out);
+
+// --- Writing messages (mimewrite.c): mail-builder 1.0.0's output -------------------------------
+//
+// Each header is "Name: " and its value folded at 78 columns, ending in CRLF, as mail-builder writes
+// it, so what tuimail sends is what the Rust sent.
+
+// Text (Subject): RFC 2047 words when it needs them.
+void tmail_mw_text(str name, str text, struct buf *out);
+// Raw text, only folded.
+void tmail_mw_raw(str name, str raw, struct buf *out);
+// Message ids, each in angle brackets.
+void tmail_mw_ids(str name, const str *ids, size_t n, struct buf *out);
+// A date in UTC: "Sun, 11 Oct 2026 10:42:00 +0000".
+void tmail_mw_rfc822_date(int64_t date, struct buf *out);
+void tmail_mw_date(str name, int64_t date, struct buf *out);
+// One mailbox (list false: mail-builder's Address::Address), or a list of them (Address::List). A
+// name is written when it isn't empty.
+void tmail_mw_addresses(str name, const struct tmail_addr *addrs, size_t n, bool list, struct buf *out);
+// Bytes as base64 in lines of 76, each ending in CRLF.
+void tmail_mw_base64_lines(str bytes, struct buf *out);
+
+// A part with a body: its Content-Type (with charset=utf-8 when text, mail-builder's text body),
+// Content-Disposition when an attachment, and the body in 7bit, quoted-printable or base64.
+struct tmail_mw_leaf {
+    str content_type;
+    str body;
+    bool text;
+    bool attachment;
+    str filename;
+};
+void tmail_mw_leaf(const struct tmail_mw_leaf *part, struct buf *out);
+// multipart/mixed of parts, between boundary's lines.
+void tmail_mw_mixed(str boundary, const struct tmail_mw_leaf *parts, size_t n, struct buf *out);
+
+// --- Writing mail (compose.c) ---------------------------------------------------------------------
+
+// The biggest attachment, and all of a message's together.
+#define TMAIL_MAX_ATTACHMENT ((uint64_t)40 << 20U)
+#define TMAIL_MAX_TOTAL ((uint64_t)60 << 20U)
+
+// A file to send with the message: on this computer (path, read when the message is built), or
+// bytes already in hand (a forwarded message's attachments, a draft's, a snapshot's).
+struct tmail_draft_file {
+    bool on_disk;
+    struct buf path;
+    struct buf name;
+    struct buf mime;
+    struct buf bytes;
+};
+void tmail_draft_file_init(struct tmail_draft_file *f, struct allocator *a);
+void tmail_draft_file_drop(struct tmail_draft_file *f);
+// A file on this computer read now, once: what's sent, kept in Sent and shown is these bytes,
+// whatever the path names later. Only a plain file under TMAIL_MAX_ATTACHMENT. out is initialized
+// here.
+STATUS enum status tmail_draft_file_snapshot(str path, struct tmail_draft_file *out, struct allocator *a,
+                                             struct error *err);
+// Its name (a file's made safe: tmail_safe_file_name), appended.
+void tmail_draft_file_name(const struct tmail_draft_file *f, struct buf *out);
+uint64_t tmail_draft_file_size(const struct tmail_draft_file *f);
+// A file's type, by its extension.
+str tmail_mime_of(str name);
+
+struct tmail_draft_files {
+    struct allocator *a;
+    struct tmail_draft_file *items;
+    size_t len;
+    size_t cap;
+};
+
+// A message being written: plain data, edited by the composer.
+struct tmail_draft {
+    struct buf to;
+    struct buf cc;
+    struct buf bcc;
+    struct buf subject;
+    struct buf body;
+    struct buf in_reply_to;
+    struct buf references; // ids separated by spaces
+    struct tmail_draft_files files;
+};
+void tmail_draft_init(struct tmail_draft *d, struct allocator *a);
+void tmail_draft_drop(struct tmail_draft *d);
+// A digest of everything the message says, to tell whether it changed between being shown and
+// being sent.
+uint64_t tmail_draft_print(const struct tmail_draft *d);
+
+// A message ready to go: its bytes, and the envelope (who it's from and every recipient, To, Cc
+// and Bcc, each once), and everyone it's to, for address completion later.
+struct tmail_built {
+    struct buf raw;
+    struct buf from;
+    struct tmail_bufs rcpts;
+    struct tmail_addrs to;
+};
+void tmail_built_init(struct tmail_built *b, struct allocator *a);
+void tmail_built_drop(struct tmail_built *b);
+
+// Addresses as typed: "Name <addr>, addr; ...". Each must be an address: false at the first that
+// isn't, with it on one line appended to bad. out is initialized here, and empty on false.
+bool tmail_parse_addresses(str input, struct tmail_addrs *out, struct buf *bad, struct allocator *a);
+// 128 random bits as hex, appended; fails when the system's generator does (then nothing is sent).
+STATUS enum status tmail_random_hex(struct buf *out, struct error *err);
+// A new Message-ID at the sender's domain (else tuimail.invalid), random; appended.
+STATUS enum status tmail_new_message_id(str from, struct buf *out, struct error *err);
+// The message draft describes, from account, dated date. With keep_bcc the Bcc header stays (the
+// copy in Sent or Drafts); the one sent never has it. out is initialized here.
+STATUS enum status tmail_build(const struct tmail_draft *draft, const struct tmail_account *account, str message_id,
+                               int64_t date, bool keep_bcc, struct tmail_built *out, struct allocator *a,
+                               struct error *err);
+// "Re: subject" and "Fwd: subject", without piling them up; appended.
+void tmail_reply_subject(str subject, struct buf *out);
+void tmail_forward_subject(str subject, struct buf *out);
+// The signature after "-- ", if the account has one; appended.
+void tmail_signature(const struct tmail_account *account, struct buf *out);
+// A reply to parsed: to its Reply-To or sender; with all, also to its other recipients, never to
+// the account itself. out is initialized here.
+void tmail_reply(const struct tmail_parsed *parsed, const struct tmail_account *account, bool all,
+                 struct tmail_draft *out, struct allocator *a);
+// A forward of parsed, its text below and its attachments (from raw) attached again.
+void tmail_forward(const struct tmail_parsed *parsed, str raw, const struct tmail_account *account,
+                   struct tmail_draft *out, struct allocator *a);
+// A draft saved earlier, to write on: its fields, text and attachments.
+void tmail_from_saved(const struct tmail_parsed *parsed, str raw, struct tmail_draft *out, struct allocator *a);
 
 // --- Base64 (base64.c) --------------------------------------------------------------------------
 
