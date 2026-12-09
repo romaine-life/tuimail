@@ -140,6 +140,346 @@ void tmail_html_rich(str html, size_t width, struct tmail_html_text *out, struct
 // its address at the end), each line ending in \n; appended.
 void tmail_html_plain(str html, size_t width, struct buf *out);
 
+// --- A message read (mime.c): mail-parser 0.11's reading, the parts tuimail uses ------------------
+
+// What a part holds (mail-parser's PartType).
+enum tmail_mime_kind : uint8_t {
+    tmail_mime_kind_text,
+    tmail_mime_kind_html,
+    tmail_mime_kind_binary,
+    tmail_mime_kind_inline_binary,
+    tmail_mime_kind_message,
+    tmail_mime_kind_multipart,
+};
+
+// One header: its name and where its value is in its message's raw bytes (up to the line break
+// that ends it, folded lines and all).
+struct tmail_mime_header {
+    size_t name_at;
+    size_t name_len;
+    size_t value_at;
+    size_t end;
+};
+
+struct tmail_mime_headers {
+    struct allocator *a;
+    struct tmail_mime_header *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_mime_part {
+    struct tmail_mime_headers headers;
+    size_t offset_header;
+    size_t offset_body;
+    size_t offset_end;
+    enum tmail_mime_kind kind;
+    bool encoding_problem;
+    struct buf data; // text and HTML as UTF-8, other parts' bytes; nothing for the others
+    size_t nested;   // a message part's message, by its place in tmail_mime's messages
+};
+
+struct tmail_mime_parts {
+    struct allocator *a;
+    struct tmail_mime_part *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_sizes {
+    struct allocator *a;
+    size_t *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_mime_message {
+    str raw; // its bytes: the caller's, or a decoded part's (tmail_mime's own)
+    struct tmail_mime_parts parts;
+    struct tmail_sizes text_body;
+    struct tmail_sizes html_body;
+    struct tmail_sizes attachments;
+};
+
+struct tmail_mime_messages {
+    struct allocator *a;
+    struct tmail_mime_message *items;
+    size_t len;
+    size_t cap;
+};
+
+// A message and the messages inside it.
+struct tmail_mime {
+    struct allocator *a;
+    size_t top; // the message read, by its place in messages
+    struct tmail_mime_messages messages;
+    struct tmail_bufs owned; // the bytes of messages that were encoded inside another
+};
+
+// Reads raw (which must outlive out) as mail-parser's parse, or parse_headers when headers_only;
+// false (out owning nothing) when it isn't a message at all.
+bool tmail_mime_parse(str raw, bool headers_only, struct tmail_mime *out, struct allocator *a);
+void tmail_mime_drop(struct tmail_mime *m);
+// A part's bytes (mail-parser's contents): a message part's are its message's, headers and all.
+str tmail_mime_contents(const struct tmail_mime *doc, const struct tmail_mime_part *part);
+// A part as text (text_contents): text and HTML, and other parts whose bytes are UTF-8.
+bool tmail_mime_text_contents(const struct tmail_mime *doc, const struct tmail_mime_part *part, str *out);
+
+// A part's last header of that name (mail-parser's header lookup), or nullptr. name is lower case.
+const struct tmail_mime_header *tmail_mime_header(const struct tmail_mime_part *part, str raw, str name);
+// The header's value as written, folding and all (mail-parser's header_raw).
+str tmail_mime_header_raw(const struct tmail_mime_header *h, str raw);
+
+// Unstructured text (Subject), RFC 2047 words decoded; false when it's empty.
+bool tmail_mime_text(const struct tmail_mime_header *h, str raw, struct buf *out);
+
+struct tmail_mime_addr {
+    struct buf name;
+    struct buf address;
+    bool has_name;
+    bool has_address;
+};
+
+struct tmail_mime_addrs {
+    struct allocator *a;
+    struct tmail_mime_addr *items;
+    size_t len;
+    size_t cap;
+};
+
+// Address lists (From, To, List-Unsubscribe), groups flattened; out must own nothing.
+void tmail_mime_addresses(const struct tmail_mime_header *h, str raw, struct tmail_mime_addrs *out,
+                          struct allocator *a);
+void tmail_mime_addrs_drop(struct tmail_mime_addrs *list);
+// Message ids (Message-ID, In-Reply-To, References) as written between brackets; appended.
+void tmail_mime_ids(const struct tmail_mime_header *h, str raw, struct tmail_bufs *out, struct allocator *a);
+// The Date as Unix seconds; false when it doesn't read as one.
+bool tmail_mime_date(const struct tmail_mime_header *h, str raw, int64_t *out);
+
+struct tmail_mime_attr {
+    struct buf name;
+    struct buf value;
+};
+
+struct tmail_mime_attrs {
+    struct allocator *a;
+    struct tmail_mime_attr *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_mime_ctype {
+    struct buf type; // lower case, as are attribute names
+    struct buf subtype;
+    bool has_subtype;
+    struct tmail_mime_attrs attrs;
+};
+
+// Content-Type or Content-Disposition; false (out owning nothing) when it doesn't read as one.
+bool tmail_mime_content_type(const struct tmail_mime_header *h, str raw, struct tmail_mime_ctype *out,
+                             struct allocator *a);
+void tmail_mime_ctype_drop(struct tmail_mime_ctype *ct);
+// An attribute's value (mail-parser's first of that name), or false.
+bool tmail_mime_attr(const struct tmail_mime_ctype *ct, str name, str *value);
+
+// Bytes as UTF-8, each invalid sequence one U+FFFD (Rust's from_utf8_lossy); appended.
+void tmail_utf8_lossy(str bytes, struct buf *out);
+// Bytes in the named charset as UTF-8 (mail-parser's charset_decoder, then lossy UTF-8); appended.
+void tmail_mime_charset(str charset, bool has_charset, str bytes, struct buf *out);
+
+// --- Messages read for the list and the reader (mail.c) -------------------------------------------
+//
+// Everything here is from a message's sender, so all of it is cleaned (tmail_clean) and capped
+// before it's shown or stored.
+
+#define TMAIL_MAX_SUBJECT 400
+#define TMAIL_MAX_NAME 120
+// The longest address SMTP carries (RFC 5321's path less its brackets).
+#define TMAIL_MAX_ADDRESS 254
+#define TMAIL_MAX_ADDRESSES 2000
+// The most HTML laid out, and plain text shown, in characters: past it the rest is cut, and said so.
+#define TMAIL_MAX_HTML (2 << 20)
+#define TMAIL_MAX_TEXT (4 << 20)
+// The deepest nesting of HTML laid out as such; deeper is shown as its text alone.
+#define TMAIL_MAX_HTML_DEPTH 2000
+// The longest link, and the most a message's text numbers.
+#define TMAIL_MAX_LINK 4096
+#define TMAIL_MAX_LINKS 1000
+// List-Unsubscribe-Post's one click (RFC 8058).
+#define TMAIL_ONE_CLICK "List-Unsubscribe=One-Click"
+
+// A name and an address, as in From or To.
+struct tmail_addr {
+    struct buf name;
+    struct buf addr;
+};
+
+struct tmail_addrs {
+    struct allocator *a;
+    struct tmail_addr *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_addrs_drop(struct tmail_addrs *list);
+// "Name <addr>", or the address alone; a name with a comma, @, brackets or the like is quoted, so it
+// reads back as one name ("Doe, John" <john@x.y>). Appended.
+void tmail_addr_display(const struct tmail_addr *x, struct buf *out);
+// The name, else the address: what the list shows.
+str tmail_addr_short(const struct tmail_addr *x);
+
+// What the list needs of a message, from its headers.
+struct tmail_summary {
+    struct buf message_id; // without the angle brackets
+    struct buf in_reply_to;
+    struct buf references; // ids, separated by spaces, oldest first
+    int64_t date;          // Unix seconds; 0 if the message has no date
+    struct tmail_addr from;
+    struct buf to; // "Name <addr>, …" lists
+    struct buf cc;
+    struct buf subject;
+    bool attachments; // the message is multipart/mixed: it likely has attachments
+};
+void tmail_summary_init(struct tmail_summary *s, struct allocator *a);
+void tmail_summary_drop(struct tmail_summary *s);
+// The summary of a message from its headers (or the whole message); an empty one when it isn't a
+// message. out is initialized here.
+void tmail_summarize(str raw, struct tmail_summary *out, struct allocator *a);
+
+struct tmail_attachment {
+    uint32_t index;  // its place among the message's attachments (mail-parser's)
+    struct buf name; // a file name safe to save under
+    struct buf mime;
+    size_t size;
+};
+
+struct tmail_attachments {
+    struct allocator *a;
+    struct tmail_attachment *items;
+    size_t len;
+    size_t cap;
+};
+
+// A whole message, parsed.
+struct tmail_parsed {
+    struct tmail_summary summary;
+    struct tmail_addrs from;
+    struct tmail_addrs reply_to;
+    struct tmail_addrs to;
+    struct tmail_addrs cc;
+    struct buf text; // the plain-text bodies, joined
+    bool has_text;
+    bool flowed; // the text is format=flowed
+    struct buf html;
+    bool has_html;
+    struct tmail_attachments attachments;
+    struct buf unsubscribe; // List-Unsubscribe's first https or mailto link
+    bool has_unsubscribe;
+};
+void tmail_parsed_init(struct tmail_parsed *p, struct allocator *a);
+void tmail_parsed_drop(struct tmail_parsed *p);
+// Parses a whole message; false when it isn't one at all. out is initialized here either way.
+bool tmail_parse(str raw, struct tmail_parsed *out, struct allocator *a);
+
+// How a message says it can be unsubscribed from: List-Unsubscribe's first https and mailto links
+// (RFC 2369), and whether List-Unsubscribe-Post offers one click (RFC 8058). Only the head is read.
+struct tmail_unsubscribe {
+    struct buf https;
+    bool has_https;
+    struct buf mailto;
+    bool has_mailto;
+    bool one_click;
+};
+// out is initialized here.
+void tmail_unsubscribe_of(str raw, struct tmail_unsubscribe *out, struct allocator *a);
+void tmail_unsubscribe_drop(struct tmail_unsubscribe *u);
+
+// The bytes of attachment index and its safe file name, appended; false when there's none.
+bool tmail_attachment(str raw, uint32_t index, struct buf *name, struct buf *data);
+// A file name from a sender made safe to save under: no folders, no control or bidi characters, no
+// leading dot or trailing dot and space, nothing Windows reserves, at most 120 characters with the
+// extension kept. Appended.
+void tmail_safe_file_name(str name, struct buf *out);
+// A message id tuimail keeps and sends back: no spaces, brackets or control characters.
+bool tmail_valid_id(str id);
+
+// How a piece of a line is drawn.
+enum tmail_role_kind : uint8_t {
+    tmail_role_text,
+    tmail_role_quote, // n: 1 for >, 2 for > >…
+    tmail_role_link,  // n: the link's number, into the body's links
+    tmail_role_bold,
+    tmail_role_italic,
+    tmail_role_code,
+    tmail_role_note, // what tuimail adds: "[image: …]", "(no text)"
+};
+
+struct tmail_role {
+    enum tmail_role_kind kind;
+    size_t n;
+};
+bool tmail_role_eq(struct tmail_role x, struct tmail_role y);
+
+struct tmail_seg {
+    struct buf text;
+    struct tmail_role role;
+};
+
+// One line: its pieces.
+struct tmail_segs {
+    struct allocator *a;
+    struct tmail_seg *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_body_lines {
+    struct allocator *a;
+    struct tmail_segs *items;
+    size_t len;
+    size_t cap;
+};
+
+// A message's text, laid out for a width.
+struct tmail_body {
+    struct allocator *a;
+    struct tmail_body_lines lines;
+    struct tmail_bufs links; // in order, each once: o lists them
+    bool from_html;
+};
+void tmail_body_init(struct tmail_body *b, struct allocator *a);
+void tmail_body_drop(struct tmail_body *b);
+// Line i's text, plain; appended.
+void tmail_body_line(const struct tmail_body *b, size_t i, struct buf *out);
+// What link n says in the message ("Try it"), appended: nothing when it says nothing or looks like
+// an address, since the list shows the real one beside it and a link's text can claim any site.
+void tmail_body_link_text(const struct tmail_body *b, size_t n, struct buf *out);
+
+// The message's text laid out width columns wide: the plain part, or the HTML laid out when there's
+// no plain one or prefer_plain is off. out is initialized here.
+void tmail_render(const struct tmail_parsed *p, size_t width, bool prefer_plain, struct tmail_body *out,
+                  struct allocator *a);
+// Plain text: lines wrapped to width, quoted lines marked by depth, links found and numbered.
+void tmail_render_text(str source, size_t width, bool flowed, struct tmail_body *out, struct allocator *a);
+// HTML laid out (tmail_html_rich): links numbered, bold and italics kept, pictures as their alt text.
+void tmail_render_html(str html, size_t width, struct tmail_body *out, struct allocator *a);
+// Where the first http, https or mailto URL in text starts and ends; false when there's none.
+bool tmail_find_url(str text, size_t *start, size_t *end);
+// A link tuimail will offer to open: http, https or mailto, no spaces or control characters.
+bool tmail_usable_link(str url);
+// Whether HTML nests deeper than TMAIL_MAX_HTML_DEPTH, counted as a parser nests its tags.
+bool tmail_too_deep(str html);
+// The message's text as plain lines, for quoting in a reply or a forward; appended.
+void tmail_plain_text(const struct tmail_parsed *p, struct buf *out);
+// text quoted for a reply: each line after "> "; appended.
+void tmail_quote(str text, struct buf *out);
+// A date for the list: the time today, "Mon 14:02" this week, "3 Oct" this year, else 2025-10-03;
+// in local time, nothing for no date. Appended.
+void tmail_short_date(int64_t timestamp, int64_t now, struct buf *out);
+// A date in full, for a message's header: "Sat 11 Oct 2026 10:42"; appended.
+void tmail_long_date(int64_t timestamp, struct buf *out);
+// A size as people say it: 980 B, 12 KB, 3.4 MB; appended.
+void tmail_size_said(size_t bytes, struct buf *out);
+
 // --- Base64 (base64.c) --------------------------------------------------------------------------
 
 // Standard (RFC 4648 §4, with padding) or URL-safe without padding (§5, as OAuth's PKCE).
