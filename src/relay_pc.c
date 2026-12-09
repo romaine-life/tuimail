@@ -841,9 +841,35 @@ void tmail_session_link_read_archived(struct tmail_session_link *l, int64_t mess
     link_slot_finish(&slot);
 }
 
-enum status tmail_home_tokens(struct tmail_token_source *out, struct tmail_err *err) {
-    *out = (struct tmail_token_source){0};
-    tmail_fail(err, TMAIL_CLASS(other),
-               "tuimail's C build doesn't run romaine-auth (ORD-166), so it can't get a token for the session");
-    return status_failed;
+const struct tmail_home_asker tmail_home_auth_client = {.ask = authclient_home_token};
+
+STATUS static enum status home_token(void *self, struct netclient_cancel *cancel, struct buf *out,
+                                     struct tmail_err *err) {
+    const struct tmail_home_asker *asker = self;
+    struct netclient_cancel *within = cancel != nullptr ? netclient_cancel_child_with_timeout(cancel, TMAIL_TOKEN_FOR_MS)
+                                                        : netclient_cancel_with_timeout(TMAIL_TOKEN_FOR_MS);
+    struct authclient_credentials creds;
+    struct authclient_error e;
+    enum status s = asker->ask(within, STR("tuimail"), &creds, &e);
+    if (s == status_ok && creds.token.len == 0) {
+        tmail_fail(err, TMAIL_CLASS(other), "the home token is empty");
+        s = status_failed;
+    } else if (s == status_ok) {
+        buf_put(out, buf_str(&creds.token));
+    } else if (netclient_cancel_ended(within) == netclient_ended_deadline &&
+               (cancel == nullptr || netclient_cancel_ended(cancel) == netclient_ended_not)) {
+        tmail_fail(err, TMAIL_CLASS(timeout), "getting the home token took too long");
+    } else {
+        str text = authclient_error_text(&e);
+        tmail_fail(err, TMAIL_CLASS(other), "%.*s", (int)text.len, text.ptr);
+    }
+    tmail_secret_drop(&creds.token);
+    authclient_credentials_drop(&creds);
+    netclient_cancel_unref(within);
+    return s;
+}
+
+struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker) {
+    // The source holds asker only: the caller's lasts as long as the link (a static one on a PC).
+    return (struct tmail_token_source){.self = (void *)asker, .get = home_token};
 }

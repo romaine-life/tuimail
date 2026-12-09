@@ -1,5 +1,7 @@
 # The components tuimail builds with (pipeline-templates suites/c/uses.mjs, ORD-154): one owner/repo a line.
 ix/base
+# The session's token on a home PC: the machine's own sign-in to OpenBao (authclient_home_token).
+ix/auth-client
 # The release tag, for the log's start line and --version.
 ix/buildinfo
 # accounts.toml, settings.toml and the themes, read and written with ix/decl.
