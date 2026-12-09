@@ -320,6 +320,10 @@ struct tmail_io tmail_conn_io(struct tmail_conn *c) {
     return (struct tmail_io){.self = c, .read = net_conn_read, .write = net_conn_write};
 }
 
+void tmail_conn_shutdown(struct tmail_conn *c) {
+    platform_stream_shutdown(c->stream);
+}
+
 void tmail_conn_close(struct tmail_conn *c) {
     if (c == nullptr) {
         return;
