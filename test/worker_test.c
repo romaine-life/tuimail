@@ -307,7 +307,10 @@ int main(void) {
     one_download_answers_every_read_waiting_for_it();
     login_failures_are_told_apart();
     a_download_that_fails_is_answered_as_that_download();
-    a_refused_login_reaches_the_log_as_a_number_and_a_class();
     CHECK(alloc_live() == before);
+    // The worker runs on a detached thread, whose record platform frees only after the worker has
+    // said it ended, so a count here could catch it on its way out. Base's report at exit, which
+    // waits for platform's threads first, checks this test for leaks.
+    a_refused_login_reaches_the_log_as_a_number_and_a_class();
     return check_end("worker_test");
 }
