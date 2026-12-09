@@ -11,6 +11,7 @@
 
 #include "base.h"
 #include "decl.h"
+#include "netclient.h"
 
 // --- Lists of pieces ------------------------------------------------------------------------------
 
@@ -128,6 +129,8 @@ struct tmail_err {
 // A failure another component reported in e, classed as other.
 void tmail_fail_from(struct tmail_err *err, struct tmail_class class, const struct error *e);
 str tmail_err_text(const struct tmail_err *err);
+// Puts context before err's text, "context: text", as anyhow's context shows; the class stays.
+void tmail_err_context(struct tmail_err *err, str context);
 
 // The IMAP response code (RFC 5530's and the like) in a server's words, when it is a known one;
 // empty otherwise. Compared, never copied: what's logged is one of these, never the words.
@@ -353,5 +356,111 @@ struct tmail_oauth_client {
 bool tmail_oauth_client_for(const struct tmail_account *account, struct tmail_oauth_client *out);
 // Whether the account signs in with OAuth2 here (not through a password_command's token).
 bool tmail_oauth_built_in(const struct tmail_account *account);
+
+// --- Connections to mail servers (net.c) -----------------------------------------------------------
+//
+// TCP, then TLS (ix/netclient's stream on mbedTLS, checked against what the OS trusts and an
+// account's own certificate), from the start or after STARTTLS. Nothing private is sent before TLS
+// is up, except to a server on this computer when an account says security = "none". Every wait
+// has a limit and every line a cap: a server can't make tuimail wait or hold more.
+
+// How long a connection, or the TLS handshake, may take.
+#define TMAIL_CONNECT_MS 20'000u
+
+// Something bytes are read from and written to: a connection, or a test's stand-in.
+struct tmail_io {
+    void *self;
+    // Up to cap bytes within ms (0: no limit); *got == 0 at the end.
+    STATUS enum status (*read)(void *self, void *buffer, size_t cap, uint64_t ms, size_t *got, struct tmail_err *err);
+    // All of bytes within ms (0: no limit).
+    STATUS enum status (*write)(void *self, str bytes, uint64_t ms, struct tmail_err *err);
+};
+
+// An io read through a buffer (tokio's BufReader, 8 KiB).
+struct tmail_reader {
+    struct tmail_io io;
+    char *buf;
+    size_t at;  // the next unread byte
+    size_t len; // bytes held
+};
+void tmail_reader_init(struct tmail_reader *r, struct tmail_io io);
+void tmail_reader_drop(struct tmail_reader *r);
+// Whether bytes read are waiting in the buffer: what came along with an answer.
+bool tmail_reader_buffered(const struct tmail_reader *r);
+// Writes all of bytes, within ms.
+STATUS enum status tmail_reader_write(struct tmail_reader *r, str bytes, uint64_t ms, struct tmail_err *err);
+// Why a line wasn't read.
+enum tmail_line_failure : uint8_t {
+    tmail_line_timed_out, // the time ran out first (err's class timeout; its text the caller's to word)
+    tmail_line_too_long,  // "the server sent a line too long"
+    tmail_line_closed,    // "the server closed the connection"
+    tmail_line_other,     // reading failed otherwise, in err
+};
+// One line ending in \n (CRLF or LF), at most max bytes with its line break, appended to line
+// without it; the whole line within ms (0: no limit). A longer line or the connection ending first
+// fails: a server can't make tuimail hold more.
+STATUS enum status tmail_read_line(struct tmail_reader *r, size_t max, uint64_t ms, struct buf *line,
+                                   enum tmail_line_failure *why, struct tmail_err *err);
+
+// A username and password (or token) that can go in a login command: nothing that ends a line, a
+// string (NUL) or one of XOAUTH2's fields (\x01).
+STATUS enum status tmail_check_login(str user, str secret, struct tmail_err *err);
+
+// Where to connect and how to check the server. trust is the caller's (tmail_tls_trust).
+struct tmail_endpoint {
+    str host;
+    uint16_t port;
+    enum tmail_security security;
+    const struct netclient_tls_trust *trust;
+};
+// host:port as shown in messages, appended.
+void tmail_endpoint_shown(const struct tmail_endpoint *e, struct buf *out);
+
+// The TLS settings for an account: the system's trusted certificates, and if certificate names a PEM
+// file (empty for none), the certificates in it too, also accepted as the server's own when it's the
+// very one presented (pinned), for servers like Proton Mail Bridge that make their own. Freed with
+// netclient_tls_trust_free.
+STATUS enum status tmail_tls_trust(str certificate, struct netclient_tls_trust **out, struct tmail_err *err);
+
+// A connection, encrypted or (only to this computer) not.
+struct tmail_conn;
+// Opens the TCP connection, and for tmail_security_tls the TLS session on it. STARTTLS endpoints
+// come back plain: the protocol asks for TLS first (tmail_start_tls).
+STATUS enum status tmail_connect(const struct tmail_endpoint *e, struct tmail_conn **out, struct tmail_err *err);
+// TLS over the plain connection c, the server checked as e->host; refused on one already encrypted.
+STATUS enum status tmail_start_tls(struct tmail_conn *c, const struct tmail_endpoint *e, struct tmail_err *err);
+// The connection as an io, borrowed while it lives.
+struct tmail_io tmail_conn_io(struct tmail_conn *c);
+void tmail_conn_close(struct tmail_conn *c);
+
+// --- HTTP/1.1 over a connection (http.c) -----------------------------------------------------------
+//
+// POSTs of a form over a connection made by tmail_connect (TLS, the system's roots): sign-in's
+// token requests and one-click unsubscribes; and GETs, the session's fetch of OpenBao's published
+// keys. One request a connection, closed after, nothing followed (no redirects); the time limit is
+// the caller's, and what's read is capped.
+
+// The most of an answer read.
+#define TMAIL_HTTP_MAX_RESPONSE (256u << 10)
+// The most of an answer's head read, when only its status is wanted.
+#define TMAIL_HTTP_MAX_HEAD (16u << 10)
+
+// GETs path and reads the answer: its status, and its body appended to body, at most
+// TMAIL_HTTP_MAX_RESPONSE; every read within ms.
+STATUS enum status tmail_http_get(struct tmail_io io, str host, str path, str accept, uint64_t ms, uint16_t *status,
+                                  struct buf *body, struct tmail_err *err);
+// POSTs a form and reads the answer, as tmail_http_get.
+STATUS enum status tmail_http_post_form(struct tmail_io io, str host, str path, str accept, str form, uint64_t ms,
+                                        uint16_t *status, struct buf *body, struct tmail_err *err);
+// POSTs a form and reads only the answer's head, at most TMAIL_HTTP_MAX_HEAD: its status is all
+// that's wanted.
+STATUS enum status tmail_http_post_for_status(struct tmail_io io, str host, str path, str form, uint64_t ms,
+                                              uint16_t *status, struct tmail_err *err);
+// An HTTP/1.1 answer's status and body (by its length, its chunks, or all that came), the body
+// appended.
+STATUS enum status tmail_http_parse_response(str answer, uint16_t *status, struct buf *body, struct tmail_err *err);
+// A form's POST, head and body, appended to out; refused when host, path or accept could end a line.
+STATUS enum status tmail_http_request(str host, str path, str accept, str form, struct buf *out,
+                                      struct tmail_err *err);
 
 #endif

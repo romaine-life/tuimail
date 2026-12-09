@@ -6,6 +6,8 @@ ix/buildinfo
 ix/decl
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
 ix/logline
+# TLS to mail servers and HTTP's token requests (netclient_tls: mbedTLS, the system's certificates).
+ix/netclient
 ix/platform
 # tuimail.db, on the world's SQLite with its memory from ix/base's heap.
 ix/sqlite-world

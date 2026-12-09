@@ -1165,4 +1165,127 @@ STATUS enum status tmail_settings_save_one(str path, str key, struct decl_toml_v
 // settings.toml in data_dir, appended to out.
 void tmail_settings_path(str data_dir, struct buf *out);
 
+// --- POP3 (pop3.c) ---------------------------------------------------------------------------------
+//
+// pop3.rs: a POP3 session over a connection (net.c) or a test's io, every answer read with a time
+// limit and capped.
+
+// The most messages a POP3 listing may name.
+#define TMAIL_POP3_MAX_IDS 100'000u
+
+// What a failed call was, beyond its class: what the worker must tell apart.
+enum tmail_pop3_failure : uint8_t {
+    tmail_pop3_failed,      // anything else
+    tmail_pop3_too_big,     // "the message is too big": read to its end, the session still in step
+    tmail_pop3_bad_message, // "a message has a line too long to read": the session must end
+};
+
+struct tmail_pop3 {
+    struct tmail_reader reader;
+    struct tmail_bufs capabilities; // what CAPA said, upper case
+    struct tmail_conn *conn;        // the connection, when tmail_pop3_connect made it
+    enum tmail_pop3_failure failure;
+};
+
+// A session on io (borrowed while it lives).
+void tmail_pop3_init(struct tmail_pop3 *p, struct tmail_io io);
+// Ends it without a word to the server, closing its connection if it has one.
+void tmail_pop3_drop(struct tmail_pop3 *p);
+// The server's first line, which must be +OK. A -ERR is "the POP3 server said: ..." (class
+// server_refused); anything else "the server isn't speaking POP3" (protocol).
+STATUS enum status tmail_pop3_greeting(struct tmail_pop3 *p, struct tmail_err *err);
+// CAPA, remembered; servers that don't know it have none.
+STATUS enum status tmail_pop3_capa(struct tmail_pop3 *p, struct tmail_err *err);
+// Logs in with a password or, for tmail_auth_oauth2, a token. A -ERR is "the server refused the
+// login: ..." (class login_refused), unless the server says it can't let anyone in now ([IN-USE],
+// [LOGIN-DELAY], [SYS/...]): then it stays server_refused, and the password isn't forgotten.
+STATUS enum status tmail_pop3_login(struct tmail_pop3 *p, str user, str secret, enum tmail_auth auth,
+                                    struct tmail_err *err);
+
+struct tmail_pop3_id {
+    uint32_t n;
+    struct buf id;
+};
+struct tmail_pop3_ids {
+    struct allocator *a;
+    struct tmail_pop3_id *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_pop3_ids_drop(struct tmail_pop3_ids *ids);
+// Each message's number and unique id (UIDL), appended: an id that isn't one RFC 1939 allows, or a
+// number or id already listed, is left out; more than TMAIL_POP3_MAX_IDS fails.
+STATUS enum status tmail_pop3_uidl(struct tmail_pop3 *p, struct tmail_pop3_ids *out, struct tmail_err *err);
+
+struct tmail_pop3_size {
+    uint32_t n;
+    uint64_t size;
+};
+struct tmail_pop3_sizes {
+    struct allocator *a;
+    struct tmail_pop3_size *items;
+    size_t len;
+    size_t cap;
+};
+// Each message's number and size (LIST), appended.
+STATUS enum status tmail_pop3_list(struct tmail_pop3 *p, struct tmail_pop3_sizes *out, struct tmail_err *err);
+// Message n, whole, at most max bytes, its dot-stuffing taken out and its lines ending in CRLF,
+// appended to out. One over max is read to its end and fails as tmail_pop3_too_big.
+STATUS enum status tmail_pop3_retr(struct tmail_pop3 *p, uint32_t n, size_t max, struct buf *out,
+                                   struct tmail_err *err);
+// Asks for TLS (STLS); the caller then starts it on the connection. Anything the server sent along
+// with its answer is refused: it can't be injected before TLS.
+STATUS enum status tmail_pop3_stls(struct tmail_pop3 *p, struct tmail_err *err);
+// Marks message n to be deleted when the session ends (tmail_pop3_quit).
+STATUS enum status tmail_pop3_dele(struct tmail_pop3 *p, uint32_t n, struct tmail_err *err);
+// Ends the session: messages marked with DELE go now. The session is still dropped after.
+STATUS enum status tmail_pop3_quit(struct tmail_pop3 *p, struct tmail_err *err);
+// Connects, starts TLS (STLS if asked), reads the capabilities and logs in: a session owning its
+// connection. On failure *p owns nothing.
+STATUS enum status tmail_pop3_connect(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
+                                      struct tmail_pop3 *p, struct tmail_err *err);
+
+// --- SMTP (smtp.c) ---------------------------------------------------------------------------------
+//
+// smtp.rs: sending, over a connection (net.c) or a test's io. EHLO says [127.0.0.1], so no host
+// name goes in Received headers; a login only where EHLO offers AUTH.
+
+struct tmail_smtp {
+    struct tmail_reader reader;
+    struct tmail_bufs extensions; // what EHLO said after its first line, upper case
+    struct tmail_conn *conn;      // the connection, when tmail_smtp_open made it
+};
+
+void tmail_smtp_init(struct tmail_smtp *s, struct tmail_io io);
+void tmail_smtp_drop(struct tmail_smtp *s);
+// The server's greeting, which must be 220.
+STATUS enum status tmail_smtp_greeting(struct tmail_smtp *s, struct tmail_err *err);
+// EHLO [127.0.0.1], its extensions remembered.
+STATUS enum status tmail_smtp_ehlo(struct tmail_smtp *s, struct tmail_err *err);
+// Logs in: XOAUTH2 for a token, else PLAIN if offered or LOGIN isn't, else LOGIN. A refusal is "the
+// server refused the login: ..." (login_refused), but a 4xx "the server can't log in now: ..."
+// (smtp, its code): the password isn't wrong.
+STATUS enum status tmail_smtp_login(struct tmail_smtp *s, str user, str secret, enum tmail_auth auth,
+                                    struct tmail_err *err);
+// Sends message from from to every address in to; each must be an address, and the server must
+// take every one.
+STATUS enum status tmail_smtp_send_mail(struct tmail_smtp *s, str from, const str *to, size_t to_len, str message,
+                                        struct tmail_err *err);
+// QUIT, its answer not waited on past its time limit nor checked.
+STATUS enum status tmail_smtp_quit(struct tmail_smtp *s, struct tmail_err *err);
+// message with every line ending in CRLF, a dot doubled where one starts a line, and the ending
+// ".\r\n", appended to out.
+void tmail_smtp_dot_stuffed(str message, struct buf *out);
+// Connects, greets, starts TLS if asked, and logs in if the server offers AUTH: a session owning its
+// connection. On failure *s owns nothing.
+STATUS enum status tmail_smtp_open(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
+                                   struct tmail_smtp *s, struct tmail_err *err);
+// Opens a session and quits it: the add-account form's check.
+STATUS enum status tmail_smtp_check(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
+                                    struct tmail_err *err);
+// Opens a session, sends, and quits; once the server has taken the message a failed QUIT is
+// ignored, or the user would send it again.
+STATUS enum status tmail_smtp_send(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
+                                   str from, const str *to, size_t to_len, str message, struct tmail_err *err);
+
 #endif
