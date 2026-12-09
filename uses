@@ -1,0 +1,18 @@
+# The components tuimail builds with (pipeline-templates suites/c/uses.mjs, ORD-154): one owner/repo a line.
+ix/base
+# The release tag, for the log's start line and --version.
+ix/buildinfo
+# accounts.toml, settings.toml and the themes, read and written with ix/decl.
+ix/decl
+# ix/platform's header includes ix/logline's; tuimail.log is a logline log.
+ix/logline
+ix/platform
+# Unicode's letters, digits and lower case, for tags.
+ix/pcre2-world
+# Colours, widths and the drawing.
+ix/tui
+ix/uniseg
+# Outside code, by its name on the world's list (ix/ix release/outside.pin).
+pcre2
+tomlc17
+yyjson
