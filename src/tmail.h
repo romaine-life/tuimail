@@ -6,6 +6,7 @@
 #include "tuimail.h"
 
 #include "decl.h"
+#include "sqlite_world.h"
 #include "tui.h"
 
 // --- Sizes (size.c) -----------------------------------------------------------------------------
@@ -604,6 +605,365 @@ void tmail_forward(const struct tmail_parsed *parsed, str raw, const struct tmai
                    struct tmail_draft *out, struct allocator *a);
 // A draft saved earlier, to write on: its fields, text and attachments.
 void tmail_from_saved(const struct tmail_parsed *parsed, str raw, struct tmail_draft *out, struct allocator *a);
+
+// --- The cache (store.c): tuimail.db -------------------------------------------------------------
+//
+// What tuimail keeps between runs, in tuimail.db (SQLite) in the data folder: each account's
+// folders, the headers of their messages, the messages opened (so they read offline), for POP3
+// accounts the mail itself, the addresses written to, and the changes made, to undo. It never leaves
+// this computer. Its tables and columns are the Rust's, so either opens the other's cache. Every
+// failure is classed as the store's, with SQLite's extended result code when it has one. Lists
+// given to fill are emptied first, and take a when they have no allocator yet.
+
+// Messages bigger than this aren't kept: they're fetched again to read.
+#define TMAIL_MAX_KEPT_BODY ((size_t)25 << 20U)
+// Changes are kept this long (seconds), and at most TMAIL_MAX_CHANGES.
+#define TMAIL_KEEP_CHANGES_FOR ((int64_t)30 * 24 * 3600)
+#define TMAIL_MAX_CHANGES 1000
+
+// What a folder is for, from the server's SPECIAL-USE attributes or its name; in the sidebar's
+// order. none is the Rust's None.
+enum tmail_folder_role : uint8_t {
+    tmail_folder_inbox,
+    tmail_folder_drafts,
+    tmail_folder_sent,
+    tmail_folder_archive,
+    tmail_folder_all,
+    tmail_folder_flagged,
+    tmail_folder_junk,
+    tmail_folder_trash,
+    tmail_folder_none,
+};
+// "inbox", "drafts" ...; empty for none.
+str tmail_folder_role_name(enum tmail_folder_role role);
+// A role from its name; none for any other.
+enum tmail_folder_role tmail_folder_role_parse(str name);
+
+struct tmail_folder {
+    struct buf name;      // the name on the server (modified UTF-7 for IMAP), used in commands
+    struct buf shown;     // the name as shown
+    struct buf delimiter; // when has_delimiter
+    bool has_delimiter;
+    enum tmail_folder_role role;
+    bool selectable;
+    uint32_t unread;
+    uint32_t total;
+};
+struct tmail_folders {
+    struct allocator *a;
+    struct tmail_folder *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_folder_init(struct tmail_folder *f, struct allocator *a);
+void tmail_folder_drop(struct tmail_folder *f);
+void tmail_folders_drop(struct tmail_folders *list);
+// Folders in the order the sidebar shows them: the inbox, then folders with a role in the role's
+// order, then the rest by name (lower case); folders alike keep their order.
+void tmail_sort_folders(struct tmail_folder *folders, size_t n);
+
+// What's kept of a folder's state on the server, for the next sync: every message with a UID from
+// low to high is in the cache.
+struct tmail_known {
+    uint32_t uidvalidity;
+    uint32_t low;
+    uint32_t high;
+};
+
+struct tmail_flags {
+    struct tmail_bufs tags; // sorted
+    bool seen;
+    bool flagged;
+    bool answered;
+    bool draft;
+};
+void tmail_flags_drop(struct tmail_flags *f);
+
+// A message's headers as fetched, to store.
+struct tmail_header {
+    struct tmail_summary summary;
+    struct tmail_flags flags;
+    uint32_t uid;
+    uint32_t size;
+};
+void tmail_header_init(struct tmail_header *h, struct allocator *a);
+void tmail_header_drop(struct tmail_header *h);
+
+// A message in the list.
+struct tmail_message {
+    struct buf folder;
+    struct tmail_summary summary;
+    struct tmail_flags flags;
+    struct buf preview; // the start of its text, once it's been downloaded
+    uint32_t uid;
+    uint32_t size;
+};
+struct tmail_messages {
+    struct allocator *a;
+    struct tmail_message *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_message_drop(struct tmail_message *m);
+void tmail_messages_drop(struct tmail_messages *list);
+
+// New flags for a message cached.
+struct tmail_uid_flags {
+    uint32_t uid;
+    struct tmail_flags flags;
+};
+
+struct tmail_u32s {
+    struct allocator *a;
+    uint32_t *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_u32s_drop(struct tmail_u32s *list);
+
+// A message moved between folders kept here: its UID before and after.
+struct tmail_moved {
+    uint32_t from;
+    uint32_t to;
+};
+struct tmail_moves {
+    struct allocator *a;
+    struct tmail_moved *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_moves_drop(struct tmail_moves *list);
+
+// Deletes for good still to make in one folder under one UIDVALIDITY.
+struct tmail_pending_delete {
+    struct buf folder;
+    uint32_t uidvalidity;
+    struct tmail_u32s uids;
+};
+struct tmail_pending_deletes {
+    struct allocator *a;
+    struct tmail_pending_delete *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_pending_deletes_drop(struct tmail_pending_deletes *list);
+
+// What a change did.
+enum tmail_what : uint8_t {
+    tmail_what_seen,    // marked read (on) or unread
+    tmail_what_flagged, // starred (on) or not
+    tmail_what_tag,     // a tag put on (on) or taken off
+    tmail_what_move,    // moved: each message says where to
+};
+
+// A message a change changed.
+struct tmail_changed {
+    struct buf account;
+    struct buf folder;
+    uint32_t uidvalidity; // what uid meant when it was changed
+    uint32_t uid;
+    struct buf message_id; // how a moved message is found again
+    bool had;              // it had the flag or tag before
+    // Moves: the folder it went to, and its UID there if known (folders kept here: never given to
+    // another message there).
+    struct buf moved_to;
+    uint32_t new_uid;
+    // Moves on the server: the folder's UIDVALIDITY and UIDNEXT just before (its UID there is at
+    // least that), once the server has made the move (0 until then), and its size, to know it again.
+    uint32_t moved_uidvalidity;
+    uint32_t moved_floor;
+    uint32_t size;
+};
+struct tmail_changed_list {
+    struct allocator *a;
+    struct tmail_changed *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_changed_init(struct tmail_changed *c, struct allocator *a);
+void tmail_changed_drop(struct tmail_changed *c);
+
+// A change made to mail (a star, read or unread, a tag, a move), kept so it can be listed and
+// undone.
+struct tmail_change {
+    int64_t id;     // 0 until it's kept
+    int64_t at;     // Unix seconds
+    struct buf who; // who made it: empty for you, else the program's name
+    enum tmail_what what;
+    bool on;
+    struct buf tag; // tmail_what_tag's
+    struct tmail_changed_list messages;
+    bool undone;
+};
+struct tmail_changes {
+    struct allocator *a;
+    struct tmail_change *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_change_init(struct tmail_change *c, struct allocator *a);
+void tmail_change_drop(struct tmail_change *c);
+void tmail_changes_drop(struct tmail_changes *list);
+
+// What tmail_store_find keeps of what it finds, besides its words.
+struct tmail_narrow {
+    int64_t until; // only messages dated at or before this (Unix seconds), when has_until
+    bool has_until;
+    bool unread_only;
+    bool starred_only;
+};
+
+struct tmail_store {
+    sqlite3 *db;
+};
+
+// The cache at path, made if missing (readable by its owner alone), not through a link, its
+// tables made or brought up to date, and changes past TMAIL_KEEP_CHANGES_FOR dropped.
+STATUS enum status tmail_store_open(str path, struct tmail_store *out, struct tmail_err *err);
+// A cache that lives only in memory: the demo's, and tests'.
+void tmail_store_in_memory(struct tmail_store *out);
+void tmail_store_close(struct tmail_store *s);
+// The tables, as SQL; and what a cache made by an older tuimail lacks, added (for tests).
+extern const char tmail_store_schema[];
+STATUS enum status tmail_store_migrate(struct tmail_store *s, struct tmail_err *err);
+
+// Folders.
+STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struct tmail_folders *out,
+                                       struct allocator *a, struct tmail_err *err);
+// Replaces the account's folder list; folders gone from the server go, with their messages.
+STATUS enum status tmail_store_set_folders(struct tmail_store *s, str account, const struct tmail_folder *folders,
+                                           size_t n, struct tmail_err *err);
+STATUS enum status tmail_store_set_counts(struct tmail_store *s, str account, str folder, uint32_t unread,
+                                          uint32_t total, struct tmail_err *err);
+// A folder's unread and total messages from what's cached.
+STATUS enum status tmail_store_count(struct tmail_store *s, str account, str folder, uint32_t *unread,
+                                     uint32_t *total, struct tmail_err *err);
+// Zeros for a folder not kept.
+STATUS enum status tmail_store_known(struct tmail_store *s, str account, str folder, struct tmail_known *out,
+                                     struct tmail_err *err);
+STATUS enum status tmail_store_set_known(struct tmail_store *s, str account, str folder, struct tmail_known known,
+                                         struct tmail_err *err);
+// Forgets a folder's messages: its UIDs mean other messages now.
+STATUS enum status tmail_store_reset_folder(struct tmail_store *s, str account, str folder, struct tmail_err *err);
+
+// Messages. A folder's, newest first.
+STATUS enum status tmail_store_messages(struct tmail_store *s, str account, str folder, size_t limit,
+                                        struct tmail_messages *out, struct allocator *a, struct tmail_err *err);
+// One message; *found false when it isn't cached (out then owns nothing).
+STATUS enum status tmail_store_message(struct tmail_store *s, str account, str folder, uint32_t uid,
+                                       struct tmail_message *out, bool *found, struct allocator *a,
+                                       struct tmail_err *err);
+// The account's messages whose sender, recipients, subject or text contain every word of query
+// (and that have the tag of every tag: word), newest first; in *folder only if given.
+STATUS enum status tmail_store_search(struct tmail_store *s, str account, const str *folder, str query, size_t limit,
+                                      struct tmail_messages *out, struct allocator *a, struct tmail_err *err);
+// The account's messages, newest first, in *folder only if given: with a query, those search
+// finds (none if it has no words), else all of them; and only those narrow lets through.
+STATUS enum status tmail_store_find(struct tmail_store *s, str account, const str *folder, const str *query,
+                                    struct tmail_narrow narrow, size_t limit, struct tmail_messages *out,
+                                    struct allocator *a, struct tmail_err *err);
+// Adds fetched headers, or updates the flags of those already there.
+STATUS enum status tmail_store_add_headers(struct tmail_store *s, str account, str folder,
+                                           const struct tmail_header *headers, size_t n, struct tmail_err *err);
+// Sets the flags of messages already cached.
+STATUS enum status tmail_store_set_flags(struct tmail_store *s, str account, str folder,
+                                         const struct tmail_uid_flags *flags, size_t n, struct tmail_err *err);
+// Every tag on a cached message of these accounts, sorted, at most 500: the ones to offer.
+STATUS enum status tmail_store_all_tags(struct tmail_store *s, const str *accounts, size_t n,
+                                        struct tmail_bufs *out, struct allocator *a, struct tmail_err *err);
+// The UIDs cached in folder from low to high.
+STATUS enum status tmail_store_uids(struct tmail_store *s, str account, str folder, uint32_t low, uint32_t high,
+                                    struct tmail_u32s *out, struct allocator *a, struct tmail_err *err);
+STATUS enum status tmail_store_remove(struct tmail_store *s, str account, str folder, const uint32_t *uids,
+                                      size_t n, struct tmail_err *err);
+// A message kept, appended to out; *found false when it isn't.
+STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
+                                    bool *found, struct tmail_err *err);
+// Keeps a downloaded message, unless it's bigger than TMAIL_MAX_KEPT_BODY (then it's downloaded
+// again to read). Its preview comes later (tmail_store_set_preview): making one may lay out HTML.
+STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
+                                         struct tmail_err *err);
+// The start of a message's text, for the list.
+STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, str folder, uint32_t uid,
+                                           str preview, struct tmail_err *err);
+
+// Folders kept here: POP3 mail, and its Sent, Drafts and Trash. Adds a whole message to one, under
+// the next UID, never one the folder gave before; pop_id, if given, is remembered first.
+STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str folder, str raw,
+                                         const struct tmail_flags *flags, const str *pop_id, uint32_t *uid,
+                                         struct tmail_err *err);
+// Moves messages between folders kept here; the UIDs of those moved, before and after.
+STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, str from, const uint32_t *uids,
+                                          size_t n, str to, struct tmail_moves *out, struct allocator *a,
+                                          struct tmail_err *err);
+// The POP3 ids of every message ever downloaded or skipped for the account.
+STATUS enum status tmail_store_pop_seen(struct tmail_store *s, str account, struct tmail_bufs *out,
+                                        struct allocator *a, struct tmail_err *err);
+// Deletes for good on their way to the server, and those it has made.
+STATUS enum status tmail_store_add_pending_deletes(struct tmail_store *s, str account, str folder,
+                                                   uint32_t uidvalidity, const uint32_t *uids, size_t n,
+                                                   struct tmail_err *err);
+STATUS enum status tmail_store_done_deletes(struct tmail_store *s, str account, str folder, const uint32_t *uids,
+                                            size_t n, struct tmail_err *err);
+// The deletes still to make, by folder and UIDVALIDITY.
+STATUS enum status tmail_store_pending_deletes(struct tmail_store *s, str account,
+                                               struct tmail_pending_deletes *out, struct allocator *a,
+                                               struct tmail_err *err);
+// Remembers a POP3 id that wasn't downloaded; for many, in one write.
+STATUS enum status tmail_store_pop_skip(struct tmail_store *s, str account, str pop_id, struct tmail_err *err);
+STATUS enum status tmail_store_pop_skip_all(struct tmail_store *s, str account, const struct buf *pop_ids, size_t n,
+                                            struct tmail_err *err);
+// Marks these messages' POP3 ids to be deleted from the server at the next check; and lists them.
+STATUS enum status tmail_store_mark_pop_removal(struct tmail_store *s, str account, str folder,
+                                                const uint32_t *uids, size_t n, struct tmail_err *err);
+STATUS enum status tmail_store_pop_removals(struct tmail_store *s, str account, struct tmail_bufs *out,
+                                            struct allocator *a, struct tmail_err *err);
+// Forgets POP3 ids the server no longer has (those not in keep).
+STATUS enum status tmail_store_pop_forget(struct tmail_store *s, str account, const struct buf *keep, size_t n,
+                                          struct tmail_err *err);
+// Whether the account's mail has been checked before (an older cache counts if it remembers an
+// id); and that it has.
+STATUS enum status tmail_store_pop_checked(struct tmail_store *s, str account, bool *out, struct tmail_err *err);
+STATUS enum status tmail_store_set_pop_checked(struct tmail_store *s, str account, struct tmail_err *err);
+
+// Addresses, for completing To, Cc and Bcc. Remembers addresses written to (used) or seen; a name
+// seen never replaces one known, nor does a name sent to an address already written to.
+STATUS enum status tmail_store_remember(struct tmail_store *s, const struct tmail_addr *addrs, size_t n, bool used,
+                                        int64_t now, struct tmail_err *err);
+// Known addresses starting with prefix (or whose name has a word starting with it), the most
+// written to first.
+STATUS enum status tmail_store_complete(struct tmail_store *s, str prefix, size_t limit, struct tmail_addrs *out,
+                                        struct allocator *a, struct tmail_err *err);
+
+// Changes. Keeps one; its id. Those older than TMAIL_KEEP_CHANGES_FOR (from now), or past the
+// newest TMAIL_MAX_CHANGES, go.
+STATUS enum status tmail_store_add_change(struct tmail_store *s, const struct tmail_change *change, int64_t now,
+                                          int64_t *id, struct tmail_err *err);
+// The newest first, at most limit, none older than TMAIL_KEEP_CHANGES_FOR.
+STATUS enum status tmail_store_changes(struct tmail_store *s, size_t limit, struct tmail_changes *out,
+                                       struct allocator *a, struct tmail_err *err);
+// The change with this id, if it's still kept (out then owns nothing when it isn't).
+STATUS enum status tmail_store_change(struct tmail_store *s, int64_t id, struct tmail_change *out, bool *found,
+                                      struct allocator *a, struct tmail_err *err);
+// Where the server put messages a change moved: to's UIDVALIDITY and its UIDNEXT just before.
+STATUS enum status tmail_store_set_moved(struct tmail_store *s, str account, str folder, uint32_t uidvalidity,
+                                         const uint32_t *uids, size_t n, str to, uint32_t to_uidvalidity,
+                                         uint32_t floor, struct tmail_err *err);
+// Messages deleted for good: their Message-IDs go from the changes kept about them.
+STATUS enum status tmail_store_forget_changed(struct tmail_store *s, str account, str folder, const uint32_t *uids,
+                                              size_t n, struct tmail_err *err);
+STATUS enum status tmail_store_set_undone(struct tmail_store *s, int64_t id, struct tmail_err *err);
+// A cached message in folder with this Message-ID, the newest if several.
+STATUS enum status tmail_store_message_with_id(struct tmail_store *s, str account, str folder, str message_id,
+                                               struct tmail_message *out, bool *found, struct allocator *a,
+                                               struct tmail_err *err);
+// Forgets everything about an account: it was removed.
+STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account, struct tmail_err *err);
+
+// The start of a message's text for the list: one line, signature and quotes left out; appended.
+void tmail_preview(str text, struct buf *out);
+// The preview of a whole message, appended (lays out HTML: not on a small stack).
+void tmail_preview_of(str raw, struct buf *out);
 
 // --- Base64 (base64.c) --------------------------------------------------------------------------
 
