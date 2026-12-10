@@ -1,4 +1,4 @@
-// app.rs's tests of agents' reads (chunk 11a), changes (11b) and reading messages (11c) carried over: an app on the demo's first account and
+// app.rs's tests of agents' reads (chunk 11a), changes (11b), reading messages (11c) and unsubscribing (11d) carried over: an app on the demo's first account and
 // mail, in memory, connecting nowhere, asked as `tuimail mcp` would ask it.
 #include "../src/app.h"
 
@@ -652,6 +652,345 @@ static void the_archive_is_the_sessions(void) {
     tmail_app_drop(&app);
 }
 
+// --- Unsubscribing (chunk 11d) -----------------------------------------------------------------------
+
+// A list's message in the first account's inbox, its text kept here or not; its id for agents in id.
+static void list_mail(struct tmail_app *app, uint32_t uid, const char *headers, bool cached, struct buf *id) {
+    str account = buf_str(&app->accounts.items[0].id);
+    struct buf raw;
+    buf_init(&raw, alloc_heap());
+    buf_format(&raw,
+               "From: news@shop.example\r\nSubject: Sale %u\r\nMessage-ID: <%u@shop.example>\r\n%s\r\nBuy now\r\n", uid,
+               uid, headers);
+    struct tmail_header header;
+    tmail_header_init(&header, alloc_heap());
+    tmail_summarize(buf_str(&raw), &header.summary, alloc_heap());
+    header.uid = uid;
+    header.size = (uint32_t)raw.len;
+    struct tmail_err err;
+    CHECK(tmail_store_add_headers(&app->store, account, STR("INBOX"), &header, 1, &err) == status_ok);
+    tmail_summary_drop(&header.summary);
+    if (cached) {
+        CHECK(tmail_store_save_body(&app->store, account, STR("INBOX"), uid, buf_str(&raw), &err) == status_ok);
+    }
+    buf_clear(id);
+    tmail_app_agent_id(app, 0, STR("INBOX"), uid, id);
+    buf_drop(&raw);
+}
+
+static const char *const by_mail =
+    "List-Unsubscribe: <mailto:leave@lists.example?subject=Stop%20it>, <https://lists.example/u?id=1>\r\n";
+
+// The unsubscribe call for these ids, written as `tuimail mcp` writes it.
+static void unsubscribe_call(struct buf *out, const struct buf *ids, size_t n) {
+    buf_clear(out);
+    buf_put(out, STR("{\"client\":\"Claude Code\",\"call\":{\"tool\":\"unsubscribe\",\"ids\":["));
+    for (size_t k = 0; k < n; k++) {
+        buf_format(out, "%s\"%.*s\"", k > 0 ? "," : "", (int)ids[k].len, ids[k].ptr);
+    }
+    buf_put(out, STR("]}}"));
+    buf_put_byte(out, 0);
+}
+
+static void u_shows_where_a_web_page_goes_first(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.focus = tmail_focus_list;
+    app.selected = 0;
+    tmail_app_open_selected(&app, true);
+    for (int waited = 0; waited < 100 && (app.reader == nullptr || !app.reader->has_parsed); waited++) {
+        (void)tmail_app_wait_event(&app, 100);
+    }
+    CHECK(app.reader != nullptr && app.reader->has_parsed);
+    struct tmail_parsed *p = &app.reader->parsed;
+    buf_clear(&p->unsubscribe);
+    buf_put(&p->unsubscribe, STR("https://lists.example.org/u?id=42"));
+    p->has_unsubscribe = true;
+    app.focus = tmail_focus_reader;
+    press(&app, 'U');
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_open_link && !app.confirm->asked);
+    struct buf shown;
+    buf_init(&shown, alloc_heap());
+    screen(&app, 120, 40, &shown);
+    CHECK(shows(&shown, "lists.example.org/u?id=42"));
+    CHECK(shows(&shown, "Unsubscribe?"));
+    // Anything but y opens nothing.
+    app.has_status = false;
+    after_grace(&app);
+    press(&app, 'n');
+    CHECK(app.confirm == nullptr && !app.has_status);
+    // y: the demo says what it would open.
+    press(&app, 'U');
+    after_grace(&app);
+    press(&app, 'y');
+    CHECK(status_is(&app, "Would open https://lists.example.org/u?id=42"));
+    // An address gets mail to write: the composer's, not here yet.
+    buf_clear(&p->unsubscribe);
+    buf_put(&p->unsubscribe, STR("mailto:leave@lists.example"));
+    press(&app, 'U');
+    CHECK(app.confirm == nullptr && status_is(&app, "Writing mail isn't something this tuimail does yet"));
+    p->has_unsubscribe = false;
+    press(&app, 'U');
+    CHECK(status_is(&app, "This message doesn't say how to unsubscribe"));
+    buf_drop(&shown);
+    tmail_app_drop(&app);
+}
+
+static void an_agents_unsubscribe_waits_for_y_then_mails_the_lists_one_address_only(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    list_mail(&app, 78001, by_mail, true, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    unsubscribe_call(&request, &id, 1);
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    bool ok = false;
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(!tmail_agent_reply_answered(reply, &ok, &answer)); // it waits
+    struct buf shown;
+    buf_init(&shown, alloc_heap());
+    screen(&app, 160, 30, &shown);
+    CHECK(shows(&shown, "wants to unsubscribe"));
+    CHECK(shows(&shown, "you from the mailing lists of 1 message:"));
+    CHECK(shows(&shown, "news@shop.example · Sale 78001"));
+    CHECK(shows(&shown, "This can't be undone"));
+    after_grace(&app);
+    press(&app, 'y');
+    // The message as it's sent: to the list's address and no one else.
+    struct tmail_app_event *e = nullptr;
+    CHECK(platform_queue_try_recv(app.events, (void *)&e));
+    CHECK(e->kind == tmail_app_unsubscribed && e->mailed && e->ok);
+    struct tmail_parsed mail;
+    CHECK(tmail_parse(buf_str(&e->raw), &mail, alloc_heap()));
+    CHECK(mail.to.len == 1 && str_eq(buf_str(&mail.to.items[0].addr), STR("leave@lists.example")));
+    CHECK(mail.cc.len == 0);
+    CHECK(str_eq(buf_str(&mail.summary.subject), STR("Stop it")));
+    struct buf text;
+    buf_init(&text, alloc_heap());
+    tmail_plain_text(&mail, &text);
+    CHECK(str_eq(tmail_trim(buf_str(&text)), STR("unsubscribe")));
+    buf_drop(&text);
+    tmail_parsed_drop(&mail);
+    tmail_app_on_event(&app, e);
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && ok);
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *result = yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(doc), "results"), 0);
+    CHECK(string_is(yyjson_obj_get(result, "way"), "email"));
+    CHECK(string_is(yyjson_obj_get(result, "site"), "lists.example"));
+    CHECK(yyjson_get_bool(yyjson_obj_get(result, "done")));
+    yyjson_doc_free(doc);
+    CHECK(!shows(&answer, "leave@"));
+    // Keys sorted, as serde_json writes a map.
+    CHECK(str_starts_with(buf_str(&answer), STR("{\"results\":[{\"done\":true,\"id\":")));
+    // A copy in Sent; nothing kept as a change to undo.
+    const struct tmail_folder *sent = tmail_app_folder_for(&app.accounts.items[0], tmail_folder_sent);
+    CHECK(sent != nullptr);
+    struct tmail_messages kept = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_messages(&app.store, buf_str(&app.accounts.items[0].id), buf_str(&sent->name), 100, &kept,
+                               alloc_heap(), &err) == status_ok);
+    bool copied = false;
+    for (size_t k = 0; k < kept.len; k++) {
+        copied |= str_eq(buf_str(&kept.items[k].summary.subject), STR("Stop it"));
+    }
+    CHECK(copied);
+    tmail_messages_drop(&kept);
+    struct tmail_changes changes = {0};
+    CHECK(tmail_store_changes(&app.store, 10, &changes, alloc_heap(), &err) == status_ok);
+    for (size_t k = 0; k < changes.len; k++) {
+        CHECK(changes.items[k].who.len == 0);
+    }
+    tmail_changes_drop(&changes);
+    CHECK(status_is(&app, "Claude Code: unsubscribed from the lists of 1 of 1 message"));
+    tmail_agent_reply_unref(reply);
+    buf_drop(&shown);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+static void an_agents_unsubscribe_answers_each_message_its_way(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.confirm_agents = false;
+    const char *one_click =
+        "List-Unsubscribe: <https://lists.example/u?id=1>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n";
+    const char *page = "List-Unsubscribe: <https://shop.example/prefs?u=9>\r\n";
+    struct buf ids[4];
+    for (size_t k = 0; k < 4; k++) {
+        buf_init(&ids[k], alloc_heap());
+    }
+    list_mail(&app, 78011, one_click, true, &ids[0]);
+    list_mail(&app, 78012, page, true, &ids[1]);
+    list_mail(&app, 78013, "", true, &ids[2]);
+    list_mail(&app, 78014, page, false, &ids[3]);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    unsubscribe_call(&request, ids, 4);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(&app, request.ptr, &answer));
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *results = yyjson_obj_get(yyjson_doc_get_root(doc), "results");
+    const char *ways[] = {"one-click", "needs the user", "none", nullptr};
+    for (size_t k = 0; k < 4; k++) {
+        yyjson_val *r = yyjson_arr_get(results, k);
+        yyjson_val *way = yyjson_obj_get(r, "way");
+        CHECK(ways[k] == nullptr ? way == nullptr : string_is(way, ways[k]));
+        CHECK(yyjson_is_str(yyjson_obj_get(r, "outcome")));
+    }
+    CHECK(string_is(yyjson_obj_get(yyjson_arr_get(results, 0), "site"), "lists.example"));
+    // The demo connects nowhere.
+    CHECK(!yyjson_get_bool(yyjson_obj_get(yyjson_arr_get(results, 0), "done")));
+    CHECK(string_is(yyjson_obj_get(yyjson_arr_get(results, 1), "site"), "shop.example"));
+    CHECK(yyjson_is_null(yyjson_obj_get(yyjson_arr_get(results, 2), "site")));
+    yyjson_doc_free(doc);
+    CHECK(!shows(&answer, "https://"));
+    // The page is the user's, asked as U asks, saying who asked.
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_open_link && app.confirm->asked);
+    CHECK(str_eq(buf_str(&app.confirm->url), STR("https://shop.example/prefs?u=9")));
+    CHECK(str_eq(buf_str(&app.confirm->asked_by), STR("Claude Code")));
+    struct buf shown;
+    buf_init(&shown, alloc_heap());
+    screen(&app, 160, 30, &shown);
+    CHECK(shows(&shown, "asked to unsubscribe"));
+    // A key in its grace answers nothing: it came up on its own.
+    press(&app, 'y');
+    CHECK(app.confirm != nullptr);
+    // Another, with that question up: only said.
+    list_mail(&app, 78015, page, true, &ids[0]);
+    unsubscribe_call(&request, ids, 1);
+    CHECK(agent_now(&app, request.ptr, &answer));
+    CHECK(shows(&answer, "only the user opens"));
+    buf_drop(&shown);
+    buf_drop(&answer);
+    buf_drop(&request);
+    for (size_t k = 0; k < 4; k++) {
+        buf_drop(&ids[k]);
+    }
+    tmail_app_drop(&app);
+}
+
+static void an_agents_unsubscribe_downloads_its_message_once_then_goes_on(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    app.settings.confirm_agents = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    list_mail(&app, 78021, by_mail, false, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    unsubscribe_call(&request, &id, 1);
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    bool ok = true;
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(!tmail_agent_reply_answered(reply, &ok, &answer)); // it waits for the message
+    CHECK(asked.bodies == 1);
+    struct buf body;
+    buf_init(&body, alloc_heap());
+    buf_format(&body, "From: news@shop.example\r\nSubject: Sale\r\n%s\r\nBuy now\r\n", by_mail);
+    tmail_app_agent_downloaded(&app, 0, STR("INBOX"), 78021, tmail_answer_found, buf_str(&body));
+    // No worker here to send it with: said, and nothing else tried.
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && ok);
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *result = yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(doc), "results"), 0);
+    CHECK(string_is(yyjson_obj_get(result, "way"), "email"));
+    CHECK(!yyjson_get_bool(yyjson_obj_get(result, "done")));
+    CHECK(strstr(yyjson_get_str(yyjson_obj_get(result, "outcome")), "can't send") != nullptr);
+    yyjson_doc_free(doc);
+    CHECK(app.agent_unsubscribes.len == 0);
+    tmail_agent_reply_unref(reply);
+    buf_drop(&body);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+static void an_agents_unsubscribe_isnt_waited_on_for_ever(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    app.settings.confirm_agents = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    list_mail(&app, 78041, by_mail, false, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    unsubscribe_call(&request, &id, 1);
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    CHECK(app.agent_unsubscribes.len == 1);
+    app.agent_unsubscribes.items[0].at = platform_timer_ms() - TMAIL_AGENT_READ_WAIT_MS;
+    tmail_app_on_tick(&app);
+    bool ok = false;
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && ok);
+    CHECK(shows(&answer, "The message didn't download in time: tuimail may be offline"));
+    CHECK(app.agent_unsubscribes.len == 0);
+    tmail_agent_reply_unref(reply);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+static void agents_unsubscribe_within_their_limits(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.confirm_agents = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    list_mail(&app, 78031, by_mail, true, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    unsubscribe_call(&request, &id, 0);
+    refused(&app, request.ptr, "No message ids");
+    struct buf many[TMAIL_AGENT_MAX_IDS + 1];
+    for (size_t k = 0; k <= TMAIL_AGENT_MAX_IDS; k++) {
+        many[k] = id;
+    }
+    unsubscribe_call(&request, many, TMAIL_AGENT_MAX_IDS + 1);
+    refused(&app, request.ptr, "At most");
+    refused(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"unsubscribe\",\"ids\":[\"bm9wZQ\"]}}",
+            "isn't a message tuimail has");
+    // An hour's worth is the most.
+    for (size_t k = 0; k < TMAIL_AGENT_UNSUBSCRIBES_PER_HOUR; k++) {
+        *DECL_PUSH(app.agent_unsubscribed, app.a) = (struct tmail_agent_spent){.at = platform_timer_ms(), .count = 1};
+    }
+    unsubscribe_call(&request, &id, 1);
+    refused(&app, request.ptr, "in the last hour");
+    // Older than an hour: counts no more. Not counted as changes.
+    app.agent_unsubscribed.len = 0;
+    *DECL_PUSH(app.agent_spent, app.a) = (struct tmail_agent_spent){
+        .at = platform_timer_ms(), .count = tmail_settings_agent_changes_per_hour(&app.settings)};
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    bool ok = false;
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(answer_of(&app, reply, &ok, &answer) && ok);
+    CHECK(app.agent_unsubscribed.len == 1);
+    tmail_agent_reply_unref(reply);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
 static void agents_page_through_a_search_with_next(void) {
     struct tmail_app app;
     app_new_at(&app, nullptr);
@@ -1006,6 +1345,12 @@ int main(void) {
     agents_reads_download_a_message_once_and_within_limits();
     an_agents_read_waits_a_minute_at_most();
     the_archive_is_the_sessions();
+    u_shows_where_a_web_page_goes_first();
+    an_agents_unsubscribe_waits_for_y_then_mails_the_lists_one_address_only();
+    an_agents_unsubscribe_answers_each_message_its_way();
+    an_agents_unsubscribe_downloads_its_message_once_then_goes_on();
+    an_agents_unsubscribe_isnt_waited_on_for_ever();
+    agents_unsubscribe_within_their_limits();
     agents_turned_off_elsewhere_are_off_here();
     CHECK(alloc_live() == before);
     return check_end("app_agents");

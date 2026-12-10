@@ -420,6 +420,8 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
         step_message(app, 1);
     } else if (is_char(key, 'K') || is_char(key, 'p')) {
         step_message(app, -1);
+    } else if (is_char(key, 'U')) {
+        tmail_app_unsubscribe_here(app);
     } else if (is_char(key, 'H')) {
         bool now_plain = r->has_plain ? r->plain : app->settings.prefer_plain;
         r->plain = !now_plain;
@@ -632,7 +634,8 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
     uint64_t now = platform_timer_ms();
     struct tmail_confirm *c = app->confirm;
     // A question that comes up on its own (an agent's) waits longer.
-    bool early = now - app->confirm_at < (c->kind == tmail_confirm_agent ? TMAIL_AGENT_GRACE : TMAIL_CONFIRM_GRACE);
+    bool on_its_own = c->kind == tmail_confirm_agent || (c->kind == tmail_confirm_open_link && c->asked);
+    bool early = now - app->confirm_at < (on_its_own ? TMAIL_AGENT_GRACE : TMAIL_CONFIRM_GRACE);
     app->confirm = nullptr;
     bool yes = is_char(key, 'y') && !early;
     bool deleting = c->kind == tmail_confirm_delete || c->kind == tmail_confirm_delete_forever;
@@ -663,6 +666,9 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
         case tmail_confirm_agent:
             tmail_app_agent_answer(app, c->ask, true);
             break;
+        case tmail_confirm_open_link:
+            tmail_app_open_link(app, buf_str(&c->url));
+            break;
         }
     } else if (early) {
         app->confirm = c; // a key too soon answers nothing
@@ -677,6 +683,61 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
     if (deleting) {
         tmail_app_ask_next_delete(app);
     }
+}
+
+void tmail_app_unsubscribe_here(struct tmail_app *app) {
+    const struct tmail_app_reader *r = app->reader;
+    if (r == nullptr) {
+        return;
+    }
+    if (!r->has_parsed || !r->parsed.has_unsubscribe) {
+        tmail_app_info(app, STR("This message doesn't say how to unsubscribe"));
+        return;
+    }
+    str link = buf_str(&r->parsed.unsubscribe);
+    struct tmail_draft draft;
+    if (tmail_mailto_draft(link, &draft, app->a)) {
+        // An address gets a message to write, in the composer: a later piece of chunk 11 (ORD-362).
+        tmail_draft_drop(&draft);
+        tmail_app_info(app, STR("Writing mail isn't something this tuimail does yet"));
+        return;
+    }
+    struct tmail_confirm c = {.kind = tmail_confirm_open_link};
+    buf_init(&c.folder, app->a);
+    buf_init(&c.url, app->a);
+    buf_init(&c.asked_by, app->a);
+    buf_put(&c.url, link);
+    tmail_app_ask(app, &c);
+}
+
+void tmail_app_open_link(struct tmail_app *app, str url) {
+    if (!tmail_usable_link(url)) {
+        tmail_app_error(app, STR("tuimail opens only http, https and mailto links"));
+        return;
+    }
+    struct tmail_draft draft;
+    if (tmail_mailto_draft(url, &draft, app->a)) {
+        // The composer: a later piece of chunk 11 (ORD-362).
+        tmail_draft_drop(&draft);
+        tmail_app_info(app, STR("Writing mail isn't something this tuimail does yet"));
+        return;
+    }
+    struct buf said;
+    buf_init(&said, app->a);
+    if (app->demo) {
+        tmail_one_line(url, 80, &said);
+        tmail_app_infof(app, "Would open %.*s", (int)said.len, said.ptr);
+    } else {
+        struct error e;
+        if (platform_open_outside(url, STR(""), STR(""), &e) == status_ok) {
+            tmail_link_host(url, &said);
+            tmail_app_infof(app, "Opened %.*s", (int)said.len, said.ptr);
+        } else {
+            str why = error_text(&e);
+            tmail_app_errorf(app, "Couldn't open it: %.*s", (int)why.len, why.ptr);
+        }
+    }
+    buf_drop(&said);
 }
 
 // --- Keys -----------------------------------------------------------------------------------------

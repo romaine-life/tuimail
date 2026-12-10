@@ -342,6 +342,16 @@ static struct tmail_worker *worker_ref(struct tmail_worker *w) {
     return w;
 }
 
+static void worker_unref(struct tmail_worker *w);
+
+struct tmail_worker *tmail_worker_ref(struct tmail_worker *w) {
+    return worker_ref(w);
+}
+
+void tmail_worker_unref(struct tmail_worker *w) {
+    worker_unref(w);
+}
+
 static void worker_unref(struct tmail_worker *w) {
     if (atomic_fetch_sub(&w->refs, 1) != 1) {
         return;
