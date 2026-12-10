@@ -570,6 +570,7 @@ static str ui_hints(const struct tmail_app *app) {
     if (app->prompt != nullptr) {
         switch (app->prompt->kind) {
         case tmail_prompt_search:
+        case tmail_prompt_archive_search:
             return STR("`Enter` search · `Esc` cancel · `Ctrl-u` clear");
         case tmail_prompt_tag:
             return STR("`Enter` tag · `Esc` cancel");
@@ -744,6 +745,9 @@ static void ui_prompt(struct tmail_ui *u, struct tui_rect area) {
     case tmail_prompt_search:
         buf_format(&label, " %.*s Search ", (int)app->icons.search.len, app->icons.search.ptr);
         break;
+    case tmail_prompt_archive_search:
+        buf_format(&label, " %.*s Search the archive ", (int)app->icons.search.len, app->icons.search.ptr);
+        break;
     case tmail_prompt_tag:
         buf_put(&label, STR(" New tag: one word, like work or receipts "));
         break;
@@ -779,6 +783,9 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
         break;
     case tmail_picker_changes:
         hint = STR(" `Enter` undo · `Esc` close ");
+        break;
+    case tmail_picker_archive:
+        hint = STR(" `Enter` read · `Esc` close ");
         break;
     case tmail_picker_links:
         hint = STR(" `Enter` open · `y` copy · `Esc` close ");

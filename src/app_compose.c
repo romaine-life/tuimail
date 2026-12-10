@@ -86,6 +86,7 @@ struct compose_job {
     enum tmail_pending_kind kind;
     struct buf raw;
     struct tmail_kept kept;
+    bool archived; // the archive's copy: in no folder here, so a reply to it marks nothing answered
 };
 
 static void compose_job_free(struct compose_job *j) {
@@ -116,7 +117,9 @@ static void compose_draft_run(void *arg) {
         case tmail_pending_reply_all:
             tmail_reply(&parsed, j->account, j->kind == tmail_pending_reply_all, &e->draft, a);
             e->compose_kind = tmail_compose_reply;
-            compose_kept_copy(&e->replying, &j->kept);
+            if (!j->archived) {
+                compose_kept_copy(&e->replying, &j->kept);
+            }
             break;
         case tmail_pending_forward:
             tmail_forward(&parsed, raw, j->account, &e->draft, a);
@@ -150,6 +153,9 @@ static void compose_draft_from(struct tmail_app *app, size_t i, str folder, uint
     buf_init(&j->raw, a);
     buf_put(&j->raw, raw);
     tmail_kept_set(&j->kept, i, folder, tmail_app_uidvalidity(app, i, folder), uid, a);
+    const struct tmail_app_reader *r = app->reader;
+    j->archived = r != nullptr && r->has_archived && r->account == i && r->uid == uid &&
+                  str_eq(buf_str(&r->folder), folder);
     if (!tmail_app_job_start(app, j->job, compose_draft_run, j)) {
         compose_job_free(j);
         tmail_app_error(app, STR("That message can't be read"));
