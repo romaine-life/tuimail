@@ -812,7 +812,16 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
         tmail_app_on_help_key(app, key);
         return;
     }
+    if (app->palette != nullptr) {
+        tmail_app_on_palette_key(app, key);
+        return;
+    }
     if (app->composer != nullptr) {
+        // `/` is text here: Ctrl-p opens the palette.
+        if (ctrl && is_char(key, 'p')) {
+            tmail_app_open_palette(app);
+            return;
+        }
         // Ctrl-c closes it as Esc does.
         tmail_app_on_composer_key(app, ctrl && is_char(key, 'c') ? tui_key_new(tui_key_code(tui_key_esc), 0) : key);
         return;
@@ -850,6 +859,10 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
         }
         if (is_char(key, 'c')) {
             tmail_app_compose_new(app);
+            return;
+        }
+        if (is_char(key, '/')) {
+            tmail_app_open_palette(app);
             return;
         }
         if (is_char(key, '?')) {
@@ -893,16 +906,53 @@ void tmail_app_on_key(struct tmail_app *app, struct tui_key_event key) {
 }
 
 void tmail_app_run_command(struct tmail_app *app, str name) {
-    // The palette's commands (palette::COMMANDS) are chunk 11's; search is the one here.
-    if (str_eq(name, STR("search"))) {
+    const struct tmail_command *command = tmail_command_find(name);
+    if (command == nullptr) {
+        return;
+    }
+    str why = tmail_command_unavailable(app, command);
+    if (why.len > 0) {
+        tmail_app_errorf(app, "“%.*s” can't run now: %.*s", (int)command->name.len, command->name.ptr, (int)why.len,
+                         why.ptr);
+        return;
+    }
+    switch (command->run) {
+    case tmail_command_search:
         tmail_app_prompt_close(app);
         app->prompt = tmail_app_prompt_new(app, tmail_prompt_search, 0, app->has_search ? buf_str(&app->search) : STR(""));
+        break;
+    case tmail_command_palette:
+        tmail_app_open_palette(app);
+        break;
+    case tmail_command_keys:
+        for (size_t i = 0; i < command->n; i++) {
+            handle_key(app, command->presses[i]);
+        }
+        break;
+    case tmail_command_search_archive:
+    case tmail_command_info:
+        // The archive's search and the info panel are the next PRs (ORD-362).
+        break;
     }
 }
 
 static void on_paste(struct tmail_app *app, str pasted) {
     if (app->confirm != nullptr) {
         tmail_app_info(app, STR("Answer the question first: y, or any other key"));
+        return;
+    }
+    // Keys read together are a paste: what's typed into the palette fast comes this way too.
+    if (app->palette != nullptr) {
+        struct buf line;
+        buf_init(&line, app->a);
+        tmail_one_line(pasted, TMAIL_MAX_PROMPT, &line);
+        str rest = buf_str(&line);
+        size_t at = 0;
+        while (at < rest.len && app->palette != nullptr) {
+            uint32_t ch = tmail_utf8_next(rest, &at);
+            tmail_app_on_palette_key(app, tui_key_new(tui_char(ch), 0));
+        }
+        buf_drop(&line);
         return;
     }
     pasted = tmail_first_chars(pasted, (size_t)4 << 20);
@@ -975,7 +1025,8 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
             on_terminal(app, &events[i]);
         }
     }
-    bool writing = app->confirm == nullptr && (app->prompt != nullptr || app->composer != nullptr);
+    bool writing = app->confirm == nullptr && (app->prompt != nullptr || app->composer != nullptr ||
+                                               (app->palette != nullptr && app->palette->kind == tmail_palette_open));
     if (!writing) {
         if (presses >= TMAIL_PASTED_KEYS) {
             tmail_app_info(app, STR("Pasted text goes where you write: press c, / or Tab first"));

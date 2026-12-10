@@ -825,6 +825,145 @@ static void an_app_that_ends_gives_a_waiting_sign_in_up(void) {
     CHECK(platform_timer_ms() - start < 10'000);
 }
 
+// --- The command palette (palette.rs's tests) ---------------------------------------------------------
+
+static void every_command_has_its_own_name_and_says_what_it_does(void) {
+    for (size_t i = 0; i < tmail_commands_len; i++) {
+        const struct tmail_command *command = &tmail_commands[i];
+        for (size_t j = 0; j < i; j++) {
+            CHECK(!str_eq(tmail_commands[j].name, command->name));
+        }
+        CHECK(command->what.len > 0);
+        // Only the palette's own have no key.
+        bool own = command->run == tmail_command_search || command->run == tmail_command_search_archive ||
+                   command->run == tmail_command_info;
+        CHECK((command->keys.len == 0) == own);
+        CHECK(command->run != tmail_command_keys || (command->n > 0 && command->n <= 2));
+    }
+}
+
+static size_t count_of(str text, str part) {
+    size_t n = 0;
+    for (size_t at = str_find(text, part); at < text.len; n++) {
+        size_t next = str_find(str_slice(text, at + 1, text.len - at - 1), part);
+        at = next < text.len - at - 1 ? at + 1 + next : text.len;
+    }
+    return n;
+}
+
+static void the_menu_has_every_command_and_says_why_one_cant_run(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.focus = tmail_focus_sidebar;
+    struct buf menu;
+    buf_init(&menu, alloc_heap());
+    tmail_palette_menu(&app, &menu);
+    size_t all = 0;
+    for (size_t i = 0; i < tmail_commands_len; i++) {
+        enum tmail_command_run run = tmail_commands[i].run;
+        all += run != tmail_command_palette && run != tmail_command_info ? 1 : 0;
+    }
+    CHECK(count_of(buf_str(&menu), STR("\"action\":")) == all);
+    CHECK(str_find(buf_str(&menu), STR("{\"name\":\"reply\",\"description\":\"r  ·  reply to the sender (not now: go "
+                                        "to the messages first)\",\"action\":\"reply\"}")) < menu.len);
+    // In each group what can run comes first.
+    CHECK(str_starts_with(buf_str(&menu),
+                          STR("[{\"name\":\"mail\",\"description\":\"\",\"children\":[{\"name\":\"search\",")));
+    buf_drop(&menu);
+    tmail_app_drop(&app);
+}
+
+static void a_command_does_what_its_key_does(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.focus = tmail_focus_list;
+    app.selected = 0;
+    bool before = app.items.items[0].message.flags.flagged;
+    tmail_app_run_command(&app, STR("star"));
+    CHECK(app.items.items[0].message.flags.flagged == !before);
+    press(&app, 's');
+    CHECK(app.items.items[0].message.flags.flagged == before);
+    // gg: two presses.
+    app.selected = 3;
+    tmail_app_run_command(&app, STR("first"));
+    CHECK(app.selected == 0);
+    tmail_app_run_command(&app, STR("write a message"));
+    CHECK(app.composer != nullptr);
+    tmail_app_run_command(&app, STR("reply"));
+    CHECK(app.status.error);
+    CHECK(status_is(&app, "“reply” can't run now: close the message you're writing first"));
+    tmail_app_drop(&app);
+}
+
+static void the_palette_opens_from_slash_and_from_ctrl_p_while_writing(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    press(&app, '/');
+    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_open);
+    tmail_app_on_key(&app, key_of(tui_key_esc));
+    CHECK(app.palette == nullptr); // Esc closes it
+    press(&app, '/');
+    press(&app, 'j');
+    // j didn't close it: it's typed into the search.
+    CHECK(app.palette != nullptr && str_eq(fzt_str(&app.palette->frame.prompt.query), STR("j")));
+    tmail_app_palette_close(&app);
+    tmail_app_run_command(&app, STR("write a message"));
+    CHECK(app.composer != nullptr);
+    press(&app, '/');
+    CHECK(app.palette == nullptr); // / is text while writing
+    tmail_app_on_key(&app, tui_key_new(tui_char('p'), TUI_KEY_CONTROL));
+    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_open);
+    tmail_app_on_key(&app, key_of(tui_key_esc));
+    CHECK(app.palette == nullptr);
+    CHECK(app.composer != nullptr); // Esc closed the palette, not the composer
+    tmail_app_drop(&app);
+}
+
+static void the_palette_finds_a_command_by_name_and_runs_it(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.focus = tmail_focus_list;
+    press(&app, '/');
+    type(&app, "write a message");
+    tmail_app_on_key(&app, key_of(tui_key_enter));
+    CHECK(app.palette == nullptr); // picking closes it
+    CHECK(app.composer != nullptr);
+    tmail_app_on_key(&app, key_of(tui_key_esc)); // nothing written: it closes
+    CHECK(app.composer == nullptr);
+    // A new size lays it out again.
+    press(&app, '/');
+    app.palette_width = 80;
+    app.palette_height = 4;
+    tmail_app_after_draw(&app);
+    CHECK(app.palette != nullptr && app.palette->width == 80 && app.palette->height == 4 &&
+          app.palette->frame.rows.len > 0);
+    tmail_app_drop(&app);
+}
+
+static bool fzt_said(struct tui_key_event key, const char *name, const char *ch) {
+    struct fzt_key_event k;
+    if (!tmail_fzt_key(key, &k)) {
+        return false;
+    }
+    bool same = str_eq(fzt_str(&k.key), str_from(name)) && str_eq(fzt_str(&k.ch), str_from(ch));
+    tmail_fzt_key_drop(&k);
+    return same;
+}
+
+static void keys_reach_fzt_as_it_names_them(void) {
+    CHECK(fzt_said(key_char('r'), "char", "r"));
+    CHECK(fzt_said(tui_key_new(tui_char('R'), TUI_KEY_SHIFT), "char", "R"));
+    CHECK(fzt_said(key_of(tui_key_enter), "enter", ""));
+    CHECK(fzt_said(tui_key_new(tui_char('c'), TUI_KEY_CONTROL), "esc", ""));
+    struct fzt_key_event k;
+    CHECK(!tmail_fzt_key(tui_key_new(tui_char('d'), TUI_KEY_CONTROL), &k));
+    CHECK(!tmail_fzt_key(tui_key_new(tui_fkey(1), 0), &k));
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -856,6 +995,12 @@ int main(void) {
     a_session_setting_that_cant_be_used_connects_nowhere();
     p_signs_an_account_in_and_a_finished_sign_in_logs_in();
     an_app_that_ends_gives_a_waiting_sign_in_up();
+    every_command_has_its_own_name_and_says_what_it_does();
+    the_menu_has_every_command_and_says_why_one_cant_run();
+    a_command_does_what_its_key_does();
+    the_palette_opens_from_slash_and_from_ctrl_p_while_writing();
+    the_palette_finds_a_command_by_name_and_runs_it();
+    keys_reach_fzt_as_it_names_them();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_test");
