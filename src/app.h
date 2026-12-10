@@ -1,0 +1,548 @@
+// The app (app.rs): the accounts and their workers, what the list, the reader and the sidebar show,
+// and what keys do to them. Everything here runs on the UI's thread; workers and the layouts made
+// in the background reach it as events on its queue (tmail_app_events), never by touching it.
+//
+// Chunk 10a (ORD-362): the state, the workers' events, the list, the reader, the sidebar, flags,
+// tags, moves and undo. The composer, the setup form, the palette, help, AI agents, signing in,
+// the session's archive, links and attachments, and notifications come in chunk 11; the drawing in
+// 10b.
+#ifndef TMAIL_APP_H
+#define TMAIL_APP_H
+
+#include "tmail.h"
+#include "tui_event.h"
+#include "tui_textarea.h"
+
+#include "platform/thread.h"
+
+// The longest prompt line.
+#define TMAIL_MAX_PROMPT 4096
+// Keys this close together are a paste from a terminal that doesn't bracket pastes.
+#define TMAIL_PASTED_KEYS 3
+// The most messages a list holds.
+#define TMAIL_MAX_LISTED 20'000
+// A message shown beside the list is marked read after this long (ms).
+#define TMAIL_PREVIEW_READ_AFTER 1500u
+// The message under the cursor shows beside the list once it rests this long (ms).
+#define TMAIL_PREVIEW_AFTER 250u
+// Older mail is asked for this close to the list's end.
+#define TMAIL_NEAR_END 30
+// How long the status line shows a note, and an error (ms).
+#define TMAIL_STATUS_FOR 6000u
+#define TMAIL_ERROR_FOR 12'000u
+// Flags changed here win over a check's for this long (ms).
+#define TMAIL_LOCAL_FLAGS_WIN 30'000u
+// A question takes no answer this soon after it opens (ms): a key meant for what was there.
+#define TMAIL_CONFIRM_GRACE 300u
+// An agent's question waits longer (ms).
+#define TMAIL_AGENT_GRACE 1500u
+// Every folder's counts are asked for every this many checks.
+#define TMAIL_FOLDERS_EVERY 4u
+
+// A message in a list: its account, folder and UID (the Rust's (usize, String, u32)).
+struct tmail_key {
+    size_t account;
+    struct buf folder;
+    uint32_t uid;
+};
+struct tmail_keys {
+    struct allocator *a;
+    struct tmail_key *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_keys_drop(struct tmail_keys *list);
+bool tmail_keys_has(const struct tmail_keys *list, size_t account, str folder, uint32_t uid);
+// Adds a copy, unless it's there.
+void tmail_keys_add(struct tmail_keys *list, size_t account, str folder, uint32_t uid, struct allocator *a);
+// Takes it out; false when it wasn't there.
+bool tmail_keys_take(struct tmail_keys *list, size_t account, str folder, uint32_t uid);
+void tmail_keys_clear(struct tmail_keys *list);
+
+// Messages and when something was done to them (the Rust's HashMap<key, Instant>).
+struct tmail_key_at {
+    struct tmail_key key;
+    uint64_t at; // platform_timer_ms
+};
+struct tmail_keys_at {
+    struct allocator *a;
+    struct tmail_key_at *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_keys_at_drop(struct tmail_keys_at *list);
+// When it was, if it's there.
+bool tmail_keys_at_find(const struct tmail_keys_at *list, size_t account, str folder, uint32_t uid, uint64_t *at);
+void tmail_keys_at_put(struct tmail_keys_at *list, size_t account, str folder, uint32_t uid, uint64_t at,
+                       struct allocator *a);
+// Keeps only those since cutoff.
+void tmail_keys_at_since(struct tmail_keys_at *list, uint64_t cutoff);
+
+enum tmail_focus : uint8_t {
+    tmail_focus_sidebar,
+    tmail_focus_list,
+    tmail_focus_reader,
+};
+
+// What the list shows: a folder, or every account's inbox together.
+struct tmail_app_place {
+    bool all_inboxes;
+    size_t account;
+    struct buf folder;
+};
+
+enum tmail_row_kind : uint8_t {
+    tmail_row_all_inboxes,
+    tmail_row_account,
+    tmail_row_folder, // account's folder (its index in the account's folders), nested depth deep
+    tmail_row_add,
+};
+struct tmail_row {
+    enum tmail_row_kind kind;
+    size_t account;
+    size_t folder;
+    size_t depth;
+};
+struct tmail_rows {
+    struct allocator *a;
+    struct tmail_row *items;
+    size_t len;
+    size_t cap;
+};
+
+// A message in the list, its account, and its place in its conversation (threads on).
+struct tmail_item {
+    size_t account;
+    struct tmail_message message;
+    struct buf tree; // the lines before it: ├─, └─ … (tmail_placed's)
+    bool same_subject;
+};
+struct tmail_items {
+    struct allocator *a;
+    struct tmail_item *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_item_drop(struct tmail_item *it);
+void tmail_items_drop(struct tmail_items *list);
+
+// An account, its worker and what the app knows of it.
+struct tmail_app_account {
+    struct tmail_account account;
+    struct buf id;
+    struct tmail_worker *worker; // nullptr: none (the demo, or it couldn't start)
+    struct tmail_app_sink *sink; // what its worker's events go through
+    struct tmail_state state;
+    struct tmail_folders folders;
+    bool expanded;
+    struct tmail_bufs syncing;     // folders a check is running for
+    struct tmail_bufs older_asked; // older mail was asked for in these
+    uint64_t last_check;           // when has_last_check
+    bool has_last_check;
+    uint32_t checks; // every folder's counts are asked for every TMAIL_FOLDERS_EVERY'th
+    bool popped_once; // POP3: the first check is done (mail before it isn't announced)
+    bool pop_again;   // POP3: a check was asked for while one ran
+    // The password prompt was put off (Esc): it isn't opened on its own again.
+    bool password_put_off;
+    size_t waiting; // changes not yet made on the server
+};
+struct tmail_app_accounts {
+    struct allocator *a;
+    struct tmail_app_account *items;
+    size_t len;
+    size_t cap;
+};
+// The folder for role, if the account has one.
+const struct tmail_folder *tmail_app_folder_for(const struct tmail_app_account *acc, enum tmail_folder_role role);
+// The inbox's name: INBOX when it has none.
+str tmail_app_inbox(const struct tmail_app_account *acc);
+bool tmail_app_is_pop(const struct tmail_app_account *acc);
+
+// The message being read.
+struct tmail_app_reader {
+    size_t account;
+    uint64_t pending; // a layout being made: its number, when has_pending
+    size_t scroll;
+    uint64_t opened_at;
+    struct buf folder;
+    struct buf raw;
+    struct buf error;
+    struct tmail_body body;
+    struct tmail_message message;
+    struct tmail_parsed parsed;
+    uint32_t uid;
+    uint16_t width; // what body was laid out for
+    bool has_raw;
+    bool has_parsed;
+    bool has_body;
+    bool has_pending;
+    bool has_error;
+    bool plain; // the plain part (true) or the HTML, chosen with H, when has_plain
+    bool has_plain;
+    bool marked_read;
+};
+
+enum tmail_prompt_kind : uint8_t {
+    tmail_prompt_search,
+    tmail_prompt_password, // for prompt's account
+    tmail_prompt_tag,      // a new tag for the app's tagging
+};
+struct tmail_app_sink;
+struct tmail_prompt {
+    enum tmail_prompt_kind kind;
+    size_t account;
+    struct tui_textarea input;
+};
+// The prompt's text, its lines joined; appended.
+void tmail_prompt_text(const struct tmail_prompt *p, struct buf *out);
+
+// Messages of one account and folder, with the UIDVALIDITY their UIDs were read under: what a
+// choice made later (a tag) is for.
+struct tmail_group {
+    size_t account;
+    struct buf folder;
+    struct tmail_u32s uids;
+    uint32_t uidvalidity;
+};
+struct tmail_groups {
+    struct allocator *a;
+    struct tmail_group *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_groups_drop(struct tmail_groups *list);
+
+enum tmail_picker_kind : uint8_t {
+    tmail_picker_move_to, // where to move uids of account's folder: targets, in the items' order
+    tmail_picker_changes, // changes to undo: ids, in the items' order
+    tmail_picker_tag,     // a tag for groups (tags, in the items' order), or (the last item) a new one
+};
+struct tmail_i64s {
+    struct allocator *a;
+    int64_t *items;
+    size_t len;
+    size_t cap;
+};
+struct tmail_picker {
+    enum tmail_picker_kind kind;
+    size_t account;
+    struct buf folder;
+    struct tmail_u32s uids;
+    uint32_t uidvalidity;
+    struct tmail_bufs targets;
+    struct tmail_i64s ids;
+    struct tmail_groups groups;
+    struct tmail_bufs tags;
+    struct buf title;
+    struct tmail_bufs items;
+    size_t selected;
+};
+void tmail_picker_drop(struct tmail_picker *p);
+
+enum tmail_confirm_kind : uint8_t {
+    tmail_confirm_delete_forever, // from Trash, or with no Trash
+    tmail_confirm_delete,         // to Trash, with confirm_delete on
+    tmail_confirm_quit,           // with waiting changes not yet on the server
+};
+struct tmail_confirm {
+    enum tmail_confirm_kind kind;
+    size_t account;
+    struct buf folder;
+    uint32_t uidvalidity;
+    struct tmail_u32s uids;
+    size_t waiting;
+};
+struct tmail_confirms {
+    struct allocator *a;
+    struct tmail_confirm *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_confirm_drop(struct tmail_confirm *c);
+
+struct tmail_status {
+    struct buf text;
+    bool error;
+    uint64_t at;
+};
+
+// New mail to announce (notify.rs's, chunk 11): who it's from and what about, for each one.
+struct tmail_announced {
+    size_t account;
+    struct tmail_bufs senders;
+    struct tmail_bufs subjects;
+};
+
+// What the app hears on its queue.
+enum tmail_app_event_kind : uint8_t {
+    tmail_app_worker,   // account (by id): event
+    tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
+    tmail_app_previews, // account (by id): folders, uids, previews
+    tmail_app_failed,   // error
+    tmail_app_quit,
+};
+struct tmail_app_event {
+    enum tmail_app_event_kind kind;
+    struct buf account;
+    struct tmail_event event;
+    bool taken; // event was handed on
+    uint64_t generation;
+    uint64_t job;
+    uint16_t width;
+    bool has_body;
+    struct tmail_parsed parsed;
+    struct tmail_body body;
+    struct tmail_bufs folders;
+    struct tmail_u32s uids;
+    struct tmail_bufs previews;
+    struct buf error;
+};
+void tmail_app_event_free(struct tmail_app_event *e);
+
+// What was asked of a worker, as tests see it.
+struct tmail_app_sent {
+    void *self;
+    void (*sent)(void *self, size_t account, const struct tmail_request *r);
+};
+
+// A thread making something in the background, by its number.
+struct tmail_job {
+    uint64_t id;
+    struct platform_thread *thread;
+};
+struct tmail_jobs {
+    struct allocator *a;
+    struct tmail_job *items;
+    size_t len;
+    size_t cap;
+};
+
+struct tmail_app {
+    struct allocator *a;
+    struct tmail_store store;
+    struct platform_queue *events; // of struct tmail_app_event *
+    struct tmail_session_link *link; // every account's worker goes through it, when there's one
+    size_t selected;
+    size_t list_scroll;
+    size_t sidebar_selected;
+    size_t sidebar_scroll;
+    struct tmail_app_reader *reader;
+    uint64_t renders;
+    uint64_t moved_at; // the cursor moved, when has_moved_at
+    struct tmail_prompt *prompt;
+    struct tmail_picker *picker;
+    struct tmail_confirm *confirm;
+    uint64_t confirm_at;
+    uint64_t next_job;
+    struct tmail_app_sent sent;
+    struct buf data_dir; // when has_data_dir
+    struct tmail_app_accounts accounts;
+    struct tmail_items items;
+    struct tmail_keys marked; // picked with Space
+    struct buf search;        // the search in effect, when has_search
+    struct tmail_groups tagging; // what a new tag being typed is for
+    struct tmail_confirms deletes_waiting; // d's questions still to ask
+    struct tmail_keys_at local_flags;   // flags changed here, and when
+    struct tmail_keys_at local_removed; // moved or deleted here, and when
+    struct tmail_jobs jobs; // layouts and previews made in the background
+    struct tmail_app_place place;
+    struct tmail_status status;
+    struct tmail_announced announced;   // new mail for notify (chunk 11)
+    struct tmail_colors colors;
+    struct tmail_change change;  // the change being made, kept once its key is done
+    struct tmail_settings settings;
+    struct tmail_icons icons;
+    uint16_t reader_width; // from the last frame
+    uint16_t reader_rows;
+    uint16_t list_rows;
+    bool has_data_dir;
+    bool keychain;
+    bool session_broken;             // the session setting can't be used: accounts connect nowhere
+    bool has_search;
+    enum tmail_focus focus;
+    bool wide;             // the message shows beside the list
+    bool has_moved_at;
+    bool has_change;
+    bool has_status;
+    bool pending_g;
+    bool quit;
+    bool demo;
+};
+
+// The app: settings and store are moved in; accounts are copied. With demo, nothing connects. A
+// session setting that can't be used is said, and every account then connects nowhere.
+void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_store *store,
+                    struct tmail_settings *settings, const struct tmail_account *accounts, size_t n, bool keychain,
+                    const str *data_dir, bool demo);
+// Stops the workers, waits for what runs in the background, frees everything.
+void tmail_app_drop(struct tmail_app *app);
+// Starts an account: its folders from the cache, its worker (password, if given, used first). Its
+// index.
+size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account, const str *password);
+
+void tmail_app_info(struct tmail_app *app, str text);
+void tmail_app_error(struct tmail_app *app, str text);
+[[gnu::format(printf, 2, 3)]] void tmail_app_infof(struct tmail_app *app, const char *format, ...);
+[[gnu::format(printf, 2, 3)]] void tmail_app_errorf(struct tmail_app *app, const char *format, ...);
+
+// Once a frame is drawn: lays the message out again for a new width.
+void tmail_app_after_draw(struct tmail_app *app);
+// Every so often: the status line's expiry, the message under a resting cursor, periodic checks.
+void tmail_app_on_tick(struct tmail_app *app);
+uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);
+// Looks for new mail in account i (every folder's counts when all).
+void tmail_app_check(struct tmail_app *app, size_t i, bool all);
+// Asks account i's worker for r (moved in).
+void tmail_app_send(struct tmail_app *app, size_t i, struct tmail_request *r);
+// The account with this id; false when none.
+bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out);
+
+// Handles one event (and frees it).
+void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e);
+// What account i's worker said (e is dropped).
+void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e);
+// Handles every event waiting now; and waits up to ms for one, then handles it and what follows.
+void tmail_app_drain(struct tmail_app *app);
+bool tmail_app_wait_event(struct tmail_app *app, uint64_t ms);
+
+// The account's name as the list and the sidebar show it: its address when its name is shared.
+void tmail_app_account_name(const struct tmail_app *app, size_t i, struct buf *out);
+// The folder's name as shown.
+void tmail_app_folder_name(const struct tmail_app *app, size_t i, str folder, struct buf *out);
+// Fills the list for the place, keeping the cursor on the same message.
+void tmail_app_reload(struct tmail_app *app);
+// Shows place (moved in).
+void tmail_app_open_place(struct tmail_app *app, struct tmail_app_place *place);
+const struct tmail_item *tmail_app_selected_item(const struct tmail_app *app);
+// Whether the message under the cursor shows beside the list.
+bool tmail_app_preview_shown(const struct tmail_app *app);
+void tmail_app_run_search(struct tmail_app *app, str query);
+// Sets a flag on messages, here and on the server.
+void tmail_app_set_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
+                        bool on);
+void tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n,
+                             str to);
+void tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n);
+// Asks c (moved in).
+void tmail_app_ask(struct tmail_app *app, struct tmail_confirm *c);
+// What a change did, as said: "3 messages marked read"; appended.
+void tmail_app_describe(const struct tmail_app *app, const struct tmail_change *change, struct buf *out);
+
+// Keys and the terminal.
+void tmail_app_on_key(struct tmail_app *app, struct tui_key_event key);
+// Events read at once: keys that came too fast to be typed are a paste.
+void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *events, size_t n);
+void tmail_app_run_command(struct tmail_app *app, str name);
+// The sidebar's rows; out is emptied first.
+void tmail_app_sidebar_rows(const struct tmail_app *app, struct tmail_rows *out);
+
+// The folders a POP3 account keeps here.
+void tmail_local_folders(struct tmail_folders *out, struct allocator *a);
+// A folder's name in the sidebar: the last part of its path, Inbox for the inbox. Appended.
+void tmail_folder_label(const struct tmail_folder *f, struct buf *out);
+// The folders the sidebar shows, in order: each one's index and depth. Parents that can't be
+// opened and have no name of their own ([Gmail]) are left out, their children one level up.
+struct tmail_folder_row {
+    size_t index;
+    size_t depth;
+};
+struct tmail_folder_rows {
+    struct allocator *a;
+    struct tmail_folder_row *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_folder_rows(const struct tmail_folder *folders, size_t n, struct tmail_folder_rows *out,
+                       struct allocator *a);
+// "1 message", "3 messages": n and what, plural past one. Appended.
+void tmail_plural(size_t n, str what, struct buf *out);
+
+// The demo's accounts and mail (demo.rs).
+void tmail_demo_accounts(struct tmail_accounts *out, struct allocator *a);
+void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *accounts, size_t n);
+
+// --- Between the app's files ------------------------------------------------------------------------
+
+void tmail_u32s_push(struct tmail_u32s *list, uint32_t v, struct allocator *a);
+bool tmail_u32s_has(const struct tmail_u32s *list, uint32_t v);
+bool tmail_bufs_has(const struct tmail_bufs *list, str s);
+// Takes the first that is s out, keeping the order.
+void tmail_bufs_take(struct tmail_bufs *list, str s);
+void tmail_i64s_drop(struct tmail_i64s *list);
+void tmail_rows_drop(struct tmail_rows *list);
+void tmail_folder_rows_drop(struct tmail_folder_rows *list);
+void tmail_app_flags_copy(struct tmail_flags *dst, const struct tmail_flags *src, struct allocator *a);
+void tmail_app_message_copy(struct tmail_message *dst, const struct tmail_message *src, struct allocator *a);
+// Logs a failed write to the cache (logfile.rs's stored): the app goes on without it.
+void tmail_app_stored(str op, enum status s, const struct tmail_err *err);
+
+// Lays raw out width wide in the background: a rendered event with generation follows.
+void tmail_app_start_render(struct tmail_app *app, uint64_t generation, uint16_t width, bool prefer_plain, str raw);
+// Makes the list's previews of these messages (folders, uids and raws in step) in the background.
+void tmail_app_make_previews(struct tmail_app *app, size_t i, const struct tmail_bufs *folders,
+                             const struct tmail_u32s *uids, const struct tmail_bufs *raws);
+
+struct tmail_prompt *tmail_app_prompt_new(struct tmail_app *app, enum tmail_prompt_kind kind, size_t account,
+                                          str text);
+void tmail_app_prompt_close(struct tmail_app *app);
+void tmail_app_picker_close(struct tmail_app *app);
+void tmail_app_confirm_close(struct tmail_app *app);
+void tmail_app_reader_close(struct tmail_app *app);
+void tmail_app_place_set(struct tmail_app *app, bool all_inboxes, size_t account, str folder);
+
+void tmail_app_pop_check(struct tmail_app *app, size_t i);
+void tmail_app_sync_folder(struct tmail_app *app, size_t i, str folder);
+// Something changed in folder on the server: checked again if it shows, listed if it's new.
+void tmail_app_folder_changed(struct tmail_app *app, size_t i, str folder);
+void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_synced *s);
+void tmail_app_on_popped(struct tmail_app *app, size_t i, const struct tmail_popped *popped);
+// Counts a folder kept here (POP3) again.
+void tmail_app_refresh_counts(struct tmail_app *app, size_t i, str folder);
+// Whether the list shows account i's folder.
+bool tmail_app_shows(const struct tmail_app *app, size_t i, str folder);
+// Deletes for good the server hadn't confirmed when tuimail last quit: asked for again.
+void tmail_app_redo_deletes(struct tmail_app *app, size_t i);
+// q or Ctrl-C: quits, asking first if changes haven't reached the server yet.
+void tmail_app_ask_quit(struct tmail_app *app);
+// What folder's UIDs mean: the UIDVALIDITY the cache knows; 0 for local folders and new ones.
+uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder);
+// Whether UIDs read in folder under uidvalidity still mean the same messages; if not, says so.
+bool tmail_app_still_means(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity);
+
+void tmail_app_sync_sidebar(struct tmail_app *app);
+// Lays the reader's message out again (in the background).
+void tmail_app_render(struct tmail_app *app);
+// Shows the selected message; enter: opened (focus on it, marked read at once).
+void tmail_app_open_selected(struct tmail_app *app, bool enter);
+void tmail_app_mark_reader_read(struct tmail_app *app);
+uint32_t tmail_app_unread_among(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n);
+// Messages moved or deleted: the folder's counts, and the account's waiting changes.
+void tmail_app_note_removed(struct tmail_app *app, size_t account, str folder, size_t n, uint32_t unread);
+void tmail_app_take_off_list(struct tmail_app *app, const struct tmail_key *keys, size_t n);
+
+#endif
+
+// app_list.c: the list's cursor, what keys act on, and the keys' changes.
+void tmail_app_account_tag(const struct tmail_app *app, size_t i, struct buf *out);
+void tmail_app_select(struct tmail_app *app, size_t i);
+bool tmail_app_role_of(const struct tmail_app *app, size_t account, str folder, enum tmail_folder_role *role);
+// What a key acts on: the reader's message, else those marked (sorted), else the one selected.
+void tmail_app_targets(const struct tmail_app *app, struct tmail_keys *out);
+// keys by account and folder, in the order each first comes.
+void tmail_app_grouped(const struct tmail_key *keys, size_t n, struct tmail_groups *out, struct allocator *a);
+// Keeps the change the last key made in the store; false when there was none (or it failed).
+bool tmail_app_keep_change(struct tmail_app *app, int64_t *id);
+void tmail_app_change_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
+                           bool on);
+void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag);
+void tmail_app_pick_tag(struct tmail_app *app);
+size_t tmail_app_change_tag(struct tmail_app *app, const struct tmail_groups *groups, str tag, bool on);
+void tmail_app_tag(struct tmail_app *app, const struct tmail_groups *groups, str tag, bool on);
+// Undoes change; false (said why) when it can't be.
+bool tmail_app_undo(struct tmail_app *app, const struct tmail_change *change);
+void tmail_app_undo_last(struct tmail_app *app);
+void tmail_app_pick_change(struct tmail_app *app);
+void tmail_app_ask_next_delete(struct tmail_app *app);
+void tmail_app_delete(struct tmail_app *app);
+void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role);
+void tmail_app_pick_folder(struct tmail_app *app);
