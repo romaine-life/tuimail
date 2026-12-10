@@ -8,6 +8,8 @@ ix/buildinfo
 ix/decl
 # The command palette: fzt's search over the commands, through its host session.
 ix/fzt
+# The save, checkpointed for a release or a crash (src/saved.c, ORD-707).
+ix/save
 # The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55).
 ix/language
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.

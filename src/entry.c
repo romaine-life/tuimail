@@ -293,6 +293,12 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     }
     struct tmail_app app;
     tmail_app_init(&app, a, &store, settings, accounts->items, accounts->len, keychain, &dir, false);
+    // Where the person was and what they were writing before a release or a crash (saved.c).
+    struct error unsaved;
+    if (tmail_saved_open(&app, STR(""), &unsaved) != status_ok) {
+        tmail_log_failed(STR("opening the save"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+        tmail_app_error(&app, STR("Another tuimail holds the save: where you are won't be kept"));
+    }
     // What can't be said before the app is up: the first of them, as an error.
     struct buf note;
     buf_init(&note, a);

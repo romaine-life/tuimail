@@ -774,6 +774,7 @@ struct tmail_app {
     bool has_title_unread;
     bool quit;
     bool demo;
+    struct tmail_saving *saving; // the save (saved.c); nullptr: none (the demo, the tests)
 };
 
 // The app: settings and store are moved in; accounts are copied. With demo, nothing connects. A
@@ -1186,6 +1187,32 @@ bool tmail_app_agent_folder(const struct tmail_app *app, size_t i, str name, str
 // Asks the server for the older mail of folders (account and folder; uid unused) an agent's
 // search came to the end of, or for the mail of one never opened here; whether any has more.
 bool tmail_app_fetch_older_for_agent(struct tmail_app *app, const struct tmail_keys *folders);
+
+// --- The save (saved.c, ORD-707) ----------------------------------------------------------------
+//
+// Where the person was and what they were writing, kept by ix/save for a release or a crash
+// (kb c-world-app-save-in-the-language), declared in gen/save/save.proto.
+
+// Its name in the world's saves folder.
+#define TMAIL_SAVE_APP "tuimail"
+
+struct tmail_saving;
+struct tmail_saved_save;
+
+// out from the app, all its own (strings, lists and submessages from a: lang_clear frees them).
+void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_saved_save *out);
+// Puts the app where s says, as far as what's here still holds it: an account or folder that is
+// gone is all inboxes, a message that is gone none, and a reply's message that is gone isn't
+// marked answered. Never fails.
+void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s);
+// Opens the save (in the saves folder, or at path when it isn't empty) and restores what it
+// holds; a save that can't be read is said and logged, and the app opens as it starts. Fails only
+// when the file can't be opened (another tuimail holds it): the app then keeps none.
+STATUS enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err);
+// A stopping spot: writes the save when it changed since the last one. A failure is said once.
+void tmail_saved_checkpoint(struct tmail_app *app);
+// A clean end: flushed and closed. With none open, nothing.
+void tmail_saved_close(struct tmail_app *app);
 
 #endif
 

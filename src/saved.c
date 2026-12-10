@@ -1,0 +1,491 @@
+// tuimail's save (ORD-707, ORD-692; kb c-world-app-save-in-the-language), declared in gen/save/:
+// where the person was and what they were writing, which nothing else keeps. The mail, the
+// folders, the accounts and the settings are in tuimail.db, accounts.toml and settings.toml, and a
+// start reads them again; what's here is the place, the focus, the list's cursor and marks, the
+// search, the sidebar, the message open in the reader and the message being written.
+//
+// ix/save keeps it in tuimail.save, a mapped file in the world's saves folder. The run's loop
+// checkpoints it after each turn (run.c), writing only when it changed, never on a timer; the
+// start reads it back before the first frame (entry.c). Nothing in it names this PC: an account is
+// its id, never its place in accounts.toml. A restore never fails: an account or folder that is
+// gone falls back to all inboxes, a message that is gone (or a folder made again on the server,
+// another UIDVALIDITY) to none, and a reply whose message is gone marks nothing answered once it's
+// sent. The log holds static words only (CLAUDE.md's Security), so a save's failure is logged by
+// what was being done, never by its text.
+#include "app.h"
+
+#include "decl.h"
+#include "save.h"
+
+#include "save/save.h"
+#include "save/save.inc"
+
+struct tmail_saving {
+    struct save_file file;
+    struct tmail_saved_save *last; // what was written last (nullptr: nothing yet), to write only a change
+    bool failed;             // a write failed, and was said
+};
+
+// --- Filling it from the app ----------------------------------------------------------------------
+
+static enum tmail_saved_focus saved_focus_saved(enum tmail_focus f) {
+    switch (f) {
+    case tmail_focus_sidebar:
+        return tmail_saved_focus_sidebar;
+    case tmail_focus_reader:
+        return tmail_saved_focus_reader;
+    case tmail_focus_list:
+        break;
+    }
+    return tmail_saved_focus_list;
+}
+
+static enum tmail_saved_compose_kind saved_kind_saved(enum tmail_compose_kind k) {
+    switch (k) {
+    case tmail_compose_reply:
+        return tmail_saved_compose_reply;
+    case tmail_compose_forward:
+        return tmail_saved_compose_forward;
+    case tmail_compose_draft:
+        return tmail_saved_compose_draft;
+    case tmail_compose_new:
+        break;
+    }
+    return tmail_saved_compose_new;
+}
+
+static enum tmail_saved_field saved_field_saved(enum tmail_field f) {
+    switch (f) {
+    case tmail_field_from:
+        return tmail_saved_field_from;
+    case tmail_field_to:
+        return tmail_saved_field_to;
+    case tmail_field_cc:
+        return tmail_saved_field_cc;
+    case tmail_field_bcc:
+        return tmail_saved_field_bcc;
+    case tmail_field_subject:
+        return tmail_saved_field_subject;
+    case tmail_field_files:
+        return tmail_saved_field_files;
+    case tmail_field_body:
+        break;
+    }
+    return tmail_saved_field_body;
+}
+
+static enum tmail_saved_row_kind saved_row_saved(enum tmail_row_kind k) {
+    switch (k) {
+    case tmail_row_account:
+        return tmail_saved_row_account;
+    case tmail_row_folder:
+        return tmail_saved_row_folder;
+    case tmail_row_add:
+        return tmail_saved_row_add;
+    case tmail_row_all_inboxes:
+        break;
+    }
+    return tmail_saved_row_all_inboxes;
+}
+
+static str saved_account_id(const struct tmail_app *app, size_t account) {
+    return buf_str(&app->accounts.items[account].id);
+}
+
+// m as account's message in folder, read under uidvalidity.
+static void saved_message_put(struct tmail_saved_message *m, const struct tmail_app *app, struct allocator *a, size_t account,
+                        str folder, uint32_t uidvalidity, uint32_t uid) {
+    m->account = lang_str_copy(a, saved_account_id(app, account));
+    m->folder = lang_str_copy(a, folder);
+    m->uidvalidity = uidvalidity;
+    m->uid = uid;
+}
+
+// A new message for account's message in folder, read under the folder's UIDVALIDITY now; nullptr
+// when the account isn't here.
+static struct tmail_saved_message *saved_message_new(struct tmail_app *app, struct allocator *a, size_t account, str folder,
+                                         uint32_t uid) {
+    if (account >= app->accounts.len) return nullptr;
+    struct tmail_saved_message *m = lang_new(a, &tmail_saved_message_desc);
+    saved_message_put(m, app, a, account, folder, tmail_app_uidvalidity(app, account, folder), uid);
+    return m;
+}
+
+static struct tmail_saved_message *saved_kept_new(struct tmail_app *app, struct allocator *a, const struct tmail_kept *k) {
+    if (!k->has || k->account >= app->accounts.len) return nullptr;
+    struct tmail_saved_message *m = lang_new(a, &tmail_saved_message_desc);
+    saved_message_put(m, app, a, k->account, buf_str(&k->folder), k->uidvalidity, k->uid);
+    return m;
+}
+
+static uint32_t saved_clamp32(size_t n) {
+    return n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+}
+
+static struct tmail_saved_composer *saved_composer_new(struct tmail_app *app, struct allocator *a) {
+    const struct tmail_composer *c = app->composer;
+    if (c == nullptr || c->account >= app->accounts.len) return nullptr;
+    struct tmail_saved_composer *out = lang_new(a, &tmail_saved_composer_desc);
+    struct tmail_draft d;
+    tmail_composer_draft(c, &d);
+    out->account = lang_str_copy(a, saved_account_id(app, c->account));
+    out->kind = saved_kind_saved(c->kind);
+    out->to = lang_str_copy(a, buf_str(&d.to));
+    out->cc = lang_str_copy(a, buf_str(&d.cc));
+    out->bcc = lang_str_copy(a, buf_str(&d.bcc));
+    out->subject = lang_str_copy(a, buf_str(&d.subject));
+    out->body = lang_str_copy(a, buf_str(&d.body));
+    tmail_draft_drop(&d);
+    out->field = saved_field_saved(c->field);
+    out->body_row = saved_clamp32(c->body.cursor.row);
+    out->body_col = saved_clamp32(c->body.cursor.col);
+    for (size_t i = 0; i < c->files.len; i++) {
+        const struct tmail_draft_file *f = &c->files.items[i];
+        struct tmail_saved_file *saved = lang_list_push(a, &tmail_saved_file_desc, &out->files);
+        saved->on_disk = f->on_disk;
+        saved->path = lang_str_copy(a, buf_str(&f->path));
+        saved->name = lang_str_copy(a, buf_str(&f->name));
+        saved->mime = lang_str_copy(a, buf_str(&f->mime));
+        saved->bytes = lang_str_copy(a, buf_str(&f->bytes));
+    }
+    out->attachment = c->attachment;
+    out->in_reply_to = lang_str_copy(a, buf_str(&c->in_reply_to));
+    out->references = lang_str_copy(a, buf_str(&c->references));
+    out->replying = saved_kept_new(app, a, &c->replying);
+    out->draft_of = saved_kept_new(app, a, &c->draft_of);
+    out->start = c->start;
+    out->sending = c->sending;
+    return out;
+}
+
+void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_saved_save *out) {
+    *out = (struct tmail_saved_save){0};
+    out->place = lang_new(a, &tmail_saved_place_desc);
+    out->place->all_inboxes = app->place.all_inboxes || app->place.account >= app->accounts.len;
+    if (!out->place->all_inboxes) {
+        out->place->account = lang_str_copy(a, saved_account_id(app, app->place.account));
+        out->place->folder = lang_str_copy(a, buf_str(&app->place.folder));
+    }
+    out->focus = saved_focus_saved(app->focus);
+    const struct tmail_item *it = tmail_app_selected_item(app);
+    if (it != nullptr) {
+        out->selected = saved_message_new(app, a, it->account, buf_str(&it->message.folder), it->message.uid);
+    }
+    out->list_scroll = app->list_scroll;
+    struct tmail_rows rows = {0};
+    tmail_app_sidebar_rows(app, &rows);
+    if (app->sidebar_selected < rows.len) {
+        const struct tmail_row *row = &rows.items[app->sidebar_selected];
+        out->sidebar = lang_new(a, &tmail_saved_row_desc);
+        out->sidebar->kind = saved_row_saved(row->kind);
+        if ((row->kind == tmail_row_account || row->kind == tmail_row_folder) && row->account < app->accounts.len) {
+            const struct tmail_app_account *acc = &app->accounts.items[row->account];
+            out->sidebar->account = lang_str_copy(a, buf_str(&acc->id));
+            if (row->kind == tmail_row_folder && row->folder < acc->folders.len) {
+                out->sidebar->folder = lang_str_copy(a, buf_str(&acc->folders.items[row->folder].name));
+            }
+        }
+    }
+    tmail_rows_drop(&rows);
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        if (!app->accounts.items[i].expanded) lang_strs_push(a, &out->collapsed, saved_account_id(app, i));
+    }
+    out->searching = app->has_search;
+    if (app->has_search) out->search = lang_str_copy(a, buf_str(&app->search));
+    for (size_t i = 0; i < app->marked.len; i++) {
+        const struct tmail_key *k = &app->marked.items[i];
+        if (k->account >= app->accounts.len) continue;
+        struct tmail_saved_message *m = lang_list_push(a, &tmail_saved_message_desc, &out->marked);
+        str folder = buf_str(&k->folder);
+        saved_message_put(m, app, a, k->account, folder, tmail_app_uidvalidity(app, k->account, folder), k->uid);
+    }
+    const struct tmail_app_reader *r = app->reader;
+    if (r != nullptr && !r->has_archived) {
+        struct tmail_saved_message *m = saved_message_new(app, a, r->account, buf_str(&r->folder), r->uid);
+        if (m != nullptr) {
+            out->reader = lang_new(a, &tmail_saved_reader_desc);
+            out->reader->message = m;
+            out->reader->scroll = r->scroll;
+            out->reader->chosen = r->has_plain;
+            out->reader->plain = r->has_plain && r->plain;
+        }
+    }
+    out->composer = saved_composer_new(app, a);
+}
+
+// --- Restoring it -----------------------------------------------------------------------------------
+
+static enum tmail_compose_kind saved_kind_restored(enum tmail_saved_compose_kind k) {
+    switch (k) {
+    case tmail_saved_compose_reply:
+        return tmail_compose_reply;
+    case tmail_saved_compose_forward:
+        return tmail_compose_forward;
+    case tmail_saved_compose_draft:
+        return tmail_compose_draft;
+    case tmail_saved_compose_new:
+        break;
+    }
+    return tmail_compose_new;
+}
+
+static enum tmail_field saved_field_restored(enum tmail_saved_field f) {
+    switch (f) {
+    case tmail_saved_field_from:
+        return tmail_field_from;
+    case tmail_saved_field_to:
+        return tmail_field_to;
+    case tmail_saved_field_cc:
+        return tmail_field_cc;
+    case tmail_saved_field_bcc:
+        return tmail_field_bcc;
+    case tmail_saved_field_subject:
+        return tmail_field_subject;
+    case tmail_saved_field_files:
+        return tmail_field_files;
+    case tmail_saved_field_body:
+        break;
+    }
+    return tmail_field_body;
+}
+
+// The account m is in, if it's here and m's UID still means its message there.
+static bool saved_message_here(struct tmail_app *app, const struct tmail_saved_message *m, size_t *account) {
+    if (m == nullptr || !tmail_app_account_index(app, m->account, account)) return false;
+    uint32_t now = tmail_app_uidvalidity(app, *account, m->folder);
+    return m->uidvalidity == 0 || now == 0 || now == m->uidvalidity;
+}
+
+// Where m is in the list, if it's listed.
+static bool saved_listed(struct tmail_app *app, const struct tmail_saved_message *m, size_t *at) {
+    size_t account = 0;
+    if (!saved_message_here(app, m, &account)) return false;
+    for (size_t i = 0; i < app->items.len; i++) {
+        const struct tmail_item *it = &app->items.items[i];
+        if (it->account == account && it->message.uid == m->uid && str_eq(buf_str(&it->message.folder), m->folder)) {
+            *at = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool saved_has_folder(const struct tmail_app_account *acc, str name) {
+    for (size_t i = 0; i < acc->folders.len; i++) {
+        if (str_eq(buf_str(&acc->folders.items[i].name), name)) return true;
+    }
+    return false;
+}
+
+static void saved_place_restore(struct tmail_app *app, const struct tmail_saved_place *p) {
+    struct tmail_app_place place = {.all_inboxes = true};
+    size_t account = 0;
+    str folder = {0};
+    if (p != nullptr && !p->all_inboxes && tmail_app_account_index(app, p->account, &account) &&
+        saved_has_folder(&app->accounts.items[account], p->folder)) {
+        place = (struct tmail_app_place){.all_inboxes = false, .account = account};
+        folder = p->folder;
+    }
+    buf_init(&place.folder, app->a);
+    buf_put(&place.folder, folder);
+    tmail_app_open_place(app, &place);
+}
+
+static bool saved_row_is(const struct tmail_app *app, const struct tmail_row *row, const struct tmail_saved_row *saved) {
+    if (saved_row_saved(row->kind) != saved->kind) return false;
+    if (row->kind != tmail_row_account && row->kind != tmail_row_folder) return true;
+    if (row->account >= app->accounts.len) return false;
+    const struct tmail_app_account *acc = &app->accounts.items[row->account];
+    if (!str_eq(buf_str(&acc->id), saved->account)) return false;
+    return row->kind == tmail_row_account ||
+           (row->folder < acc->folders.len && str_eq(buf_str(&acc->folders.items[row->folder].name), saved->folder));
+}
+
+static void saved_sidebar_restore(struct tmail_app *app, const struct tmail_saved_row *saved) {
+    if (saved == nullptr) return;
+    struct tmail_rows rows = {0};
+    tmail_app_sidebar_rows(app, &rows);
+    for (size_t i = 0; i < rows.len; i++) {
+        if (saved_row_is(app, &rows.items[i], saved)) {
+            app->sidebar_selected = i;
+            break;
+        }
+    }
+    tmail_rows_drop(&rows);
+}
+
+static void saved_reader_restore(struct tmail_app *app, const struct tmail_saved_reader *saved) {
+    size_t at = 0;
+    if (saved == nullptr || !saved_listed(app, saved->message, &at)) return;
+    size_t selected = app->selected;
+    app->selected = at;
+    tmail_app_open_selected(app, false);
+    app->selected = selected;
+    struct tmail_app_reader *r = app->reader;
+    if (r == nullptr) return;
+    r->scroll = saved->scroll;
+    if (saved->chosen) {
+        r->has_plain = true;
+        r->plain = saved->plain;
+        tmail_app_render(app);
+    }
+}
+
+static void saved_kept_restore(struct tmail_app *app, const struct tmail_saved_message *m, struct tmail_kept *k) {
+    size_t account = 0;
+    if (saved_message_here(app, m, &account)) tmail_kept_set(k, account, m->folder, m->uidvalidity, m->uid, app->a);
+}
+
+static void saved_composer_restore(struct tmail_app *app, const struct tmail_saved_composer *saved) {
+    if (saved == nullptr || app->accounts.len == 0) return;
+    size_t account = 0;
+    if (!tmail_app_account_index(app, saved->account, &account)) account = 0;
+    struct tmail_draft d;
+    tmail_draft_init(&d, app->a);
+    buf_put(&d.to, saved->to);
+    buf_put(&d.cc, saved->cc);
+    buf_put(&d.bcc, saved->bcc);
+    buf_put(&d.subject, saved->subject);
+    buf_put(&d.body, saved->body);
+    buf_put(&d.in_reply_to, saved->in_reply_to);
+    buf_put(&d.references, saved->references);
+    for (size_t i = 0; i < saved->files.len; i++) {
+        const struct tmail_saved_file *f = &saved->files.items[i];
+        struct tmail_draft_file *file = DECL_PUSH(d.files, app->a);
+        tmail_draft_file_init(file, app->a);
+        file->on_disk = f->on_disk;
+        buf_put(&file->path, f->path);
+        buf_put(&file->name, f->name);
+        buf_put(&file->mime, f->mime);
+        buf_put(&file->bytes, f->bytes);
+    }
+    tmail_app_compose(app, account, saved_kind_restored(saved->kind), &d);
+    tmail_draft_drop(&d);
+    struct tmail_composer *c = app->composer;
+    // Only a field it has: Files only with files.
+    enum tmail_field fields[TMAIL_FIELDS];
+    size_t n = tmail_composer_fields(c, fields);
+    enum tmail_field field = saved_field_restored(saved->field);
+    for (size_t i = 0; i < n; i++) {
+        if (fields[i] == field) c->field = field;
+    }
+    c->attachment = saved->attachment < c->files.len ? (size_t)saved->attachment : 0;
+    uint16_t row = saved->body_row > UINT16_MAX ? UINT16_MAX : (uint16_t)saved->body_row;
+    uint16_t col = saved->body_col > UINT16_MAX ? UINT16_MAX : (uint16_t)saved->body_col;
+    tui_textarea_move_cursor(&c->body, TUI_JUMP(row, col));
+    saved_kept_restore(app, saved->replying, &c->replying);
+    saved_kept_restore(app, saved->draft_of, &c->draft_of);
+    // Whether it changed since it opened, as before: closing it still asks.
+    c->start = saved->start;
+    if (saved->sending) {
+        tmail_app_error(app, STR("This message was being sent when tuimail stopped: look in Sent before sending it "
+                                 "again"));
+    }
+}
+
+void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s) {
+    for (size_t i = 0; i < s->collapsed.len; i++) {
+        size_t account = 0;
+        if (tmail_app_account_index(app, s->collapsed.items[i], &account)) {
+            app->accounts.items[account].expanded = false;
+        }
+    }
+    saved_place_restore(app, s->place);
+    if (s->searching) {
+        app->has_search = true;
+        buf_clear(&app->search);
+        buf_put(&app->search, s->search);
+        tmail_app_reload(app);
+    }
+    size_t at = 0;
+    app->selected = saved_listed(app, s->selected, &at) ? at : 0;
+    app->list_scroll = s->list_scroll < app->selected ? (size_t)s->list_scroll : app->selected;
+    for (size_t i = 0; i < s->marked.len; i++) {
+        const struct tmail_saved_message *m = &s->marked.items[i];
+        size_t account = 0;
+        if (saved_listed(app, m, &at) && saved_message_here(app, m, &account)) {
+            tmail_keys_add(&app->marked, account, m->folder, m->uid, app->a);
+        }
+    }
+    saved_sidebar_restore(app, s->sidebar);
+    saved_reader_restore(app, s->reader);
+    // A focus this build doesn't know is the list's.
+    app->focus = tmail_focus_list;
+    switch (s->focus) {
+    case tmail_saved_focus_sidebar:
+        app->focus = tmail_focus_sidebar;
+        break;
+    case tmail_saved_focus_reader:
+        if (app->reader != nullptr) app->focus = tmail_focus_reader;
+        break;
+    case tmail_saved_focus_list:
+        break;
+    }
+    saved_composer_restore(app, s->composer);
+}
+
+// --- The file ---------------------------------------------------------------------------------------
+
+enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err) {
+    struct tmail_saving *sv = ALLOC_ZEROED(app->a, struct tmail_saving, 1);
+    bool held = false;
+    enum status s = path.len == 0 ? save_open(STR(TMAIL_SAVE_APP), tmail_saved_save_declaration, &sv->file, &held, err)
+                                  : save_open_at(path, tmail_saved_save_declaration, &sv->file, &held, err);
+    if (s != status_ok) {
+        ALLOC_DROP(app->a, sv, 1);
+        return status_failed;
+    }
+    app->saving = sv;
+    struct tmail_saved_save *saved = lang_new(app->a, &tmail_saved_save_desc);
+    enum save_got got = save_got_none;
+    struct error read_err;
+    if (save_read(&sv->file, app->a, &tmail_saved_save_desc, saved, &got, &read_err) != status_ok) {
+        // Saves, none whole: tuimail opens as it always has, and says so.
+        tmail_log_failed(STR("restoring"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+        tmail_app_error(app, STR("Where you were couldn't be read back: tuimail opened as it starts"));
+        got = save_got_none;
+    }
+    if (got == save_got_none) {
+        lang_free(app->a, &tmail_saved_save_desc, saved);
+        return status_ok;
+    }
+    tmail_saved_restore(app, saved);
+    sv->last = saved;
+    return status_ok;
+}
+
+void tmail_saved_checkpoint(struct tmail_app *app) {
+    struct tmail_saving *sv = app->saving;
+    if (sv == nullptr) return;
+    struct tmail_saved_save *now = lang_new(app->a, &tmail_saved_save_desc);
+    tmail_saved_fill(app, app->a, now);
+    if (sv->last != nullptr && lang_equal(&tmail_saved_save_desc, sv->last, now)) {
+        lang_free(app->a, &tmail_saved_save_desc, now);
+        return;
+    }
+    struct error err;
+    if (save_write(&sv->file, &tmail_saved_save_desc, now, &err) != status_ok) {
+        if (!sv->failed) {
+            sv->failed = true;
+            tmail_log_failed(STR("saving"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+            tmail_app_error(app, STR("Where you are can't be saved: a release or a crash would lose it"));
+        }
+        lang_free(app->a, &tmail_saved_save_desc, now);
+        return;
+    }
+    lang_free(app->a, &tmail_saved_save_desc, sv->last);
+    sv->last = now;
+}
+
+void tmail_saved_close(struct tmail_app *app) {
+    struct tmail_saving *sv = app->saving;
+    if (sv == nullptr) return;
+    struct error err;
+    if (save_flush(&sv->file, &err) != status_ok) {
+        tmail_log_failed(STR("saving"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+    }
+    save_close(&sv->file);
+    lang_free(app->a, &tmail_saved_save_desc, sv->last);
+    ALLOC_DROP(app->a, sv, 1);
+    app->saving = nullptr;
+}
