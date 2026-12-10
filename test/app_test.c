@@ -29,7 +29,9 @@ struct sent {
 
 static void copy_text(char *dst, size_t cap, const struct buf *src) {
     size_t n = src->len < cap - 1 ? src->len : cap - 1;
-    memcpy(dst, src->ptr, n);
+    if (n > 0) { // an empty buf may own nothing
+        memcpy(dst, src->ptr, n);
+    }
     dst[n] = 0;
 }
 
