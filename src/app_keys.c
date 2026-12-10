@@ -245,9 +245,13 @@ static void on_sidebar_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_open_place(app, &place);
             app->focus = tmail_focus_list;
         } else if (row->kind == tmail_row_account) {
-            // Enter on an account that needs signing in will sign in (App::sign_in, chunk 11).
             struct tmail_app_account *acc = &app->accounts.items[row->account];
-            acc->expanded = !acc->expanded;
+            if (acc->state.kind == tmail_state_need_password && k == tui_key_enter) {
+                // Accounts sign in here: the browser's sign-in, as P.
+                tmail_app_sign_in(app, row->account);
+            } else {
+                acc->expanded = !acc->expanded;
+            }
         } else if (row->kind == tmail_row_folder) {
             open_folder_row(app, row->account, row->folder);
         }
@@ -264,6 +268,10 @@ static void on_sidebar_key(struct tmail_app *app, struct tui_key_event key) {
                     break;
                 }
             }
+        }
+    } else if (is_char(key, 'P')) {
+        if (row != nullptr && (row->kind == tmail_row_account || row->kind == tmail_row_folder)) {
+            tmail_app_sign_in(app, row->account);
         }
     }
     // x (removing an account) is chunk 11's.
