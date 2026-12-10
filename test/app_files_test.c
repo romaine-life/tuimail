@@ -311,12 +311,62 @@ static void a_risky_file_asks_before_it_opens(void) {
     tmail_app_drop(&app);
 }
 
+static void a_file_is_opened_only_as_the_one_it_was_listed_as(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    CHECK(read_message(&app, "Lunch tomorrow?"));
+    struct buf tmp;
+    buf_init(&tmp, alloc_heap());
+    platform_temp_dir(&tmp);
+    struct buf name;
+    buf_init(&name, alloc_heap());
+    buf_format(&name, "tuimail-open-%u", (unsigned)platform_process_id());
+    struct buf dir;
+    buf_init(&dir, alloc_heap());
+    platform_path_join(&dir, buf_str(&tmp), buf_str(&name));
+    buf_clear(&app.data_dir);
+    buf_put(&app.data_dir, buf_str(&dir));
+    app.has_data_dir = true;
+    app.demo = false;
+    // The server sends the message again with other files in it.
+    if (app.reader != nullptr) {
+        buf_clear(&app.reader->raw);
+        buf_put(&app.reader->raw, STR("From: a@b.c\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+                                      "--b\r\nContent-Type: text/plain\r\n\r\nx\r\n"
+                                      "--b\r\nContent-Type: application/octet-stream; name=\"run.desktop\"\r\n\r\n"
+                                      "x\r\n--b--\r\n"));
+        app.reader->has_raw = true;
+    }
+    tmail_app_extract(&app, 0, STR("photo.jpg"), true, false);
+    wait_for_status(&app);
+    CHECK(app.has_status && app.status.error && str_find(buf_str(&app.status.text), STR("changed")) < app.status.text.len);
+    struct buf opened;
+    buf_init(&opened, alloc_heap());
+    platform_path_join(&opened, buf_str(&dir), STR("opened"));
+    struct buf file;
+    buf_init(&file, alloc_heap());
+    platform_path_join(&file, buf_str(&opened), STR("run.desktop"));
+    CHECK(!platform_is_file(buf_str(&file)));
+    struct error err;
+    if (platform_is_dir(buf_str(&dir))) {
+        CHECK(platform_dir_remove_all(buf_str(&dir), &err) == status_ok);
+    }
+    buf_drop(&file);
+    buf_drop(&opened);
+    buf_drop(&dir);
+    buf_drop(&name);
+    buf_drop(&tmp);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     size_t before = alloc_live();
     o_lists_the_messages_links_by_site();
     the_link_list_says_what_each_link_says_beside_its_real_site();
     attachments_are_listed_and_saved_without_overwriting();
     a_risky_file_asks_before_it_opens();
+    a_file_is_opened_only_as_the_one_it_was_listed_as();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_files_test");

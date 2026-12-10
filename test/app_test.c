@@ -233,6 +233,23 @@ static void delete_moves_to_trash_and_from_trash_asks_first(void) {
     tmail_app_drop(&app);
 }
 
+static void quitting_with_changes_on_their_way_asks_first(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.accounts.items[0].waiting = 2;
+    press(&app, 'q');
+    CHECK(!app.quit);
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_quit && app.confirm->waiting == 2);
+    past_grace(&app);
+    press(&app, 'n');
+    CHECK(!app.quit); // stays
+    app.accounts.items[0].waiting = 0;
+    press(&app, 'q');
+    CHECK(app.quit); // nothing waiting: quits at once
+    tmail_app_drop(&app);
+}
+
 static void deleting_from_several_folders_asks_about_each_that_needs_it(void) {
     struct tmail_app app;
     app_new(&app);
@@ -570,6 +587,84 @@ static void z_undoes_the_last_change_and_only_what_it_changed(void) {
     CHECK(status_is(&app, "Undone: 3 messages marked read"));
     press(&app, 'z');
     CHECK(status_is(&app, "Nothing to undo"));
+    tmail_app_drop(&app);
+}
+
+// What's asked of each account's server.
+struct sends {
+    size_t tags[2];
+    size_t other;
+};
+
+static void count_sends(void *self, size_t account, const struct tmail_request *r) {
+    struct sends *s = self;
+    if (r->kind == tmail_request_tag && account < 2) {
+        s->tags[account]++;
+    } else {
+        s->other++;
+    }
+}
+
+// app.rs's marked_messages_are_tagged_together_and_pop3_tags_stay_here, with two IMAP accounts:
+// the Rust's second is POP3, whose tags stay in the store, and the C has no POP3, so both servers
+// are told here.
+static void marked_messages_are_tagged_together(void) {
+    struct allocator *a = alloc_heap();
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, a);
+    tmail_demo_accounts(&accounts, a);
+    buf_clear(&accounts.items[1].name);
+    buf_put(&accounts.items[1].name, STR("home"));
+    buf_clear(&accounts.items[1].email);
+    buf_put(&accounts.items[1].email, STR("sam@home.example"));
+    struct tmail_store store;
+    tmail_store_in_memory(&store);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, a);
+    struct tmail_app app;
+    tmail_app_init(&app, a, &store, &settings, accounts.items, 2, false, nullptr, true);
+    tmail_accounts_drop(&accounts);
+    app.icons = tmail_icons_plain;
+    tmail_demo_fill(&app.store, &app.accounts.items[1].account);
+    with_mail(&app);
+    struct tmail_app_place place = {.all_inboxes = true};
+    buf_init(&place.folder, app.a);
+    tmail_app_open_place(&app, &place);
+    app.focus = tmail_focus_list;
+    size_t picked[2] = {0};
+    for (size_t i = 0; i < app.items.len; i++) {
+        const struct tmail_item *it = &app.items.items[i];
+        if (it->account < 2 && picked[it->account] < 2 - it->account) {
+            picked[it->account]++;
+            tmail_keys_add(&app.marked, it->account, buf_str(&it->message.folder), it->message.uid, app.a);
+        }
+    }
+    CHECK(app.marked.len == 3 && picked[1] == 1); // one of home's among them
+    struct tmail_keys marked = {0};
+    for (size_t i = 0; i < app.marked.len; i++) {
+        tmail_keys_add(&marked, app.marked.items[i].account, buf_str(&app.marked.items[i].folder),
+                       app.marked.items[i].uid, app.a);
+    }
+    struct sends sends = {0};
+    app.sent = (struct tmail_app_sent){.self = &sends, .sent = count_sends};
+    pick_tag(&app, "work");
+    for (size_t i = 0; i < marked.len; i++) {
+        const struct tmail_key *k = &marked.items[i];
+        struct tmail_message m;
+        bool found = false;
+        struct tmail_err err;
+        CHECK(tmail_store_message(&app.store, buf_str(&app.accounts.items[k->account].id), buf_str(&k->folder), k->uid,
+                                  &m, &found, app.a, &err) == status_ok &&
+              found);
+        if (found) {
+            CHECK(only_tag(&m.flags, "work"));
+            tmail_message_drop(&m);
+        }
+    }
+    CHECK(app.marked.len == 0);
+    CHECK(sends.tags[0] >= 1 && sends.tags[1] >= 1 && sends.other == 0); // each server told, of tags alone
+    tmail_keys_drop(&marked);
+    last = (struct sent){0};
     tmail_app_drop(&app);
 }
 
@@ -1043,6 +1138,8 @@ int main(void) {
     the_inbox_opens_first_with_its_mail();
     reading_marks_read_and_keys_change_flags();
     delete_moves_to_trash_and_from_trash_asks_first();
+    quitting_with_changes_on_their_way_asks_first();
+    marked_messages_are_tagged_together();
     deleting_from_several_folders_asks_about_each_that_needs_it();
     marking_read_counts_only_those_that_were_unread();
     an_account_refused_says_to_sign_in();

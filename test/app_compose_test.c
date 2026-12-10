@@ -145,6 +145,139 @@ static bool shows(const struct buf *shown, const char *text) {
     return str_find(buf_str(shown), str_from(text)) < shown->len;
 }
 
+// Two accounts, work and home, both with the demo's mail (app.rs's two_accounts, whose home is a
+// POP3 account, which the C hasn't: here it is IMAP too).
+static void app_two(struct tmail_app *app) {
+    struct allocator *a = alloc_heap();
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, a);
+    tmail_demo_accounts(&accounts, a);
+    buf_clear(&accounts.items[1].name);
+    buf_put(&accounts.items[1].name, STR("home"));
+    buf_clear(&accounts.items[1].email);
+    buf_put(&accounts.items[1].email, STR("sam@home.example"));
+    struct tmail_store store;
+    tmail_store_in_memory(&store);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, a);
+    tmail_app_init(app, a, &store, &settings, accounts.items, 2, false, nullptr, true);
+    tmail_accounts_drop(&accounts);
+    app->icons = tmail_icons_plain;
+    app->has_status = false;
+    buf_clear(&app->status.text);
+    app->sent = (struct tmail_app_sent){.self = nullptr, .sent = on_sent};
+    tmail_demo_fill(&app->store, &app->accounts.items[1].account);
+    with_mail(app);
+}
+
+// The subjects in an account's Drafts, a line each.
+static void drafts(struct tmail_app *app, size_t account, struct buf *out) {
+    buf_init(out, alloc_heap());
+    struct tmail_messages list = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_messages(&app->store, buf_str(&app->accounts.items[account].id), STR("Drafts"), 20, &list,
+                               alloc_heap(), &err) == status_ok);
+    for (size_t i = 0; i < list.len; i++) {
+        buf_put(out, buf_str(&list.items[i].summary.subject));
+        buf_put_byte(out, '\n');
+    }
+    tmail_messages_drop(&list);
+}
+
+static size_t lines(const struct buf *b) {
+    size_t n = 0;
+    for (size_t i = 0; i < b->len; i++) {
+        n += b->ptr[i] == '\n';
+    }
+    return n;
+}
+
+// Opens work's saved draft in the composer.
+static bool edit_works_draft(struct tmail_app *app) {
+    open_folder(app, "Drafts");
+    app->focus = tmail_focus_list;
+    app->selected = 0;
+    tmail_app_open_selected(app, true);
+    return wait_for_composer(app);
+}
+
+static void set_known(struct tmail_app *app, uint32_t uidvalidity) {
+    struct tmail_err err;
+    CHECK(tmail_store_set_known(&app->store, buf_str(&app->accounts.items[0].id), STR("Drafts"),
+                                (struct tmail_known){.uidvalidity = uidvalidity, .low = 1, .high = 10},
+                                &err) == status_ok);
+}
+
+static void a_draft_sent_from_another_account_leaves_that_accounts_mail_alone(void) {
+    struct tmail_app app;
+    app_two(&app);
+    struct buf home;
+    drafts(&app, 1, &home);
+    CHECK(lines(&home) >= 1);
+    CHECK(edit_works_draft(&app));
+    struct buf work;
+    drafts(&app, 0, &work);
+    // From switched to home, then sent.
+    app.composer->field = tmail_field_from;
+    press_key(&app, tui_key_right);
+    CHECK(app.composer->account == 1);
+    app.settings.confirm_send = false;
+    ctrl(&app, 's');
+    CHECK(wait_for_close(&app));
+    struct buf after;
+    drafts(&app, 1, &after);
+    CHECK(str_eq(buf_str(&after), buf_str(&home))); // home's drafts stay
+    buf_drop(&after);
+    drafts(&app, 0, &after);
+    CHECK(lines(&after) < lines(&work)); // work's draft goes
+    buf_drop(&after);
+    buf_drop(&work);
+    buf_drop(&home);
+    tmail_app_drop(&app);
+}
+
+static void a_folder_made_again_on_the_server_keeps_its_new_messages_safe(void) {
+    struct tmail_app app;
+    app_two(&app);
+    set_known(&app, 1);
+    CHECK(edit_works_draft(&app));
+    struct buf before;
+    drafts(&app, 0, &before);
+    // The server makes Drafts again: UID 1 is another message now.
+    set_known(&app, 999);
+    app.settings.confirm_send = false;
+    ctrl(&app, 's');
+    CHECK(wait_for_close(&app));
+    struct buf after;
+    drafts(&app, 0, &after);
+    CHECK(str_eq(buf_str(&after), buf_str(&before))); // nothing deleted under a new UIDVALIDITY
+    buf_drop(&after);
+
+    // A question asked before the change does nothing after it.
+    set_known(&app, 1);
+    struct tmail_messages list = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_messages(&app.store, buf_str(&app.accounts.items[0].id), STR("Drafts"), 1, &list, app.a,
+                               &err) == status_ok &&
+          list.len == 1);
+    struct tmail_confirm c = {.kind = tmail_confirm_delete_forever, .account = 0, .uidvalidity = 1};
+    buf_init(&c.folder, app.a);
+    buf_put(&c.folder, STR("Drafts"));
+    if (list.len == 1) {
+        tmail_u32s_push(&c.uids, list.items[0].uid, app.a);
+    }
+    tmail_messages_drop(&list);
+    tmail_app_ask(&app, &c);
+    set_known(&app, 999);
+    past_grace(&app);
+    press(&app, 'y');
+    drafts(&app, 0, &after);
+    CHECK(str_eq(buf_str(&after), buf_str(&before)));
+    buf_drop(&after);
+    buf_drop(&before);
+    tmail_app_drop(&app);
+}
+
 static void a_reply_is_written_and_sent_in_the_demo(void) {
     struct tmail_app app;
     app_new(&app);
@@ -533,6 +666,8 @@ static void an_archived_message_is_read_and_answered_but_never_changed(void) {
 int main(void) {
     size_t before = alloc_live();
     a_reply_is_written_and_sent_in_the_demo();
+    a_draft_sent_from_another_account_leaves_that_accounts_mail_alone();
+    a_folder_made_again_on_the_server_keeps_its_new_messages_safe();
     a_yes_sends_only_the_message_it_was_asked_about();
     a_reply_made_ready_late_does_not_take_over_a_send_question();
     closing_a_written_message_asks_to_keep_it();
