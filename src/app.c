@@ -169,6 +169,8 @@ void tmail_picker_drop(struct tmail_picker *p) {
 
 void tmail_confirm_drop(struct tmail_confirm *c) {
     buf_drop(&c->folder);
+    buf_drop(&c->url);
+    buf_drop(&c->asked_by);
     tmail_u32s_drop(&c->uids);
 }
 
@@ -268,6 +270,7 @@ void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind k
     e->kind = kind;
     buf_init(&e->account, a);
     buf_init(&e->error, a);
+    buf_init(&e->raw, a);
 }
 
 static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
@@ -292,6 +295,7 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     }
     buf_drop(&e->account);
     buf_drop(&e->error);
+    buf_drop(&e->raw);
     tmail_bufs_drop(&e->folders);
     tmail_u32s_drop(&e->uids);
     tmail_bufs_drop(&e->previews);
@@ -607,6 +611,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .agent_downloads = {.a = a},
         .agent_fetched = {.a = a},
         .archive_reads = {.a = a},
+        .agent_unsubscribes = {.a = a},
+        .agent_unsubscribed = {.a = a},
     };
     *store = (struct tmail_store){0};
     *settings = (struct tmail_settings){0};
@@ -676,6 +682,15 @@ void tmail_app_drop(struct tmail_app *app) {
     }
     if (app->archive_reads.a != nullptr) {
         ALLOC_DROP(app->archive_reads.a, app->archive_reads.items, app->archive_reads.cap);
+    }
+    for (size_t k = 0; k < app->agent_unsubscribes.len; k++) {
+        tmail_app_unsubscribe_drop(&app->agent_unsubscribes.items[k]);
+    }
+    if (app->agent_unsubscribes.a != nullptr) {
+        ALLOC_DROP(app->agent_unsubscribes.a, app->agent_unsubscribes.items, app->agent_unsubscribes.cap);
+    }
+    if (app->agent_unsubscribed.a != nullptr) {
+        ALLOC_DROP(app->agent_unsubscribed.a, app->agent_unsubscribed.items, app->agent_unsubscribed.cap);
     }
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
@@ -959,6 +974,49 @@ void tmail_app_send(struct tmail_app *app, size_t i, struct tmail_request *r) {
     tmail_worker_ask(acc->worker, r);
 }
 
+void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw) {
+    struct tmail_app_account *acc = &app->accounts.items[i];
+    const struct tmail_folder *sent = tmail_app_folder_for(acc, tmail_folder_sent);
+    struct buf folder;
+    buf_init(&folder, app->a);
+    buf_put(&folder, sent != nullptr ? buf_str(&sent->name) : STR("Sent"));
+    str name = buf_str(&folder);
+    if (app->demo) {
+        struct tmail_flags seen = {.seen = true};
+        uint32_t uid = 0;
+        struct tmail_err err;
+        enum status s = tmail_store_add_local(&app->store, buf_str(&acc->id), name, raw, &seen, &uid, &err);
+        tmail_app_stored(STR("add_local"), s, &err);
+        if (s == status_ok) {
+            struct tmail_bufs folders = {.a = app->a};
+            struct tmail_u32s uids = {.a = app->a};
+            struct tmail_bufs raws = {.a = app->a};
+            tmail_bufs_push(&folders, name, app->a);
+            *DECL_PUSH(uids, app->a) = uid;
+            tmail_bufs_push(&raws, raw, app->a);
+            tmail_app_make_previews(app, i, &folders, &uids, &raws);
+            tmail_bufs_drop(&folders);
+            tmail_u32s_drop(&uids);
+            tmail_bufs_drop(&raws);
+        }
+        tmail_app_refresh_counts(app, i, name);
+        if (tmail_app_shows(app, i, name)) {
+            tmail_app_reload(app);
+        }
+    } else if (tmail_account_save_sent(&acc->account)) {
+        // With no Sent folder, the worker makes one.
+        struct tmail_request r;
+        tmail_request_init(&r, tmail_request_append, app->a);
+        buf_put(&r.folder, name);
+        buf_put(&r.raw, raw);
+        r.flags.seen = true;
+        r.id = ++app->next_append;
+        r.retry = true; // made once the connection is back, if it's down
+        tmail_app_send(app, i, &r);
+    }
+    buf_drop(&folder);
+}
+
 bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out) {
     for (size_t i = 0; i < app->accounts.len; i++) {
         if (str_eq(buf_str(&app->accounts.items[i].id), id)) {
@@ -1038,6 +1096,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_job_done:
         job_join(app, e->job);
+        break;
+    case tmail_app_unsubscribed:
+        job_join(app, e->job);
+        tmail_app_on_unsubscribed(app, e);
         break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));

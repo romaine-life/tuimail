@@ -242,6 +242,7 @@ enum tmail_confirm_kind : uint8_t {
     tmail_confirm_delete,         // to Trash, with confirm_delete on
     tmail_confirm_quit,           // with waiting changes not yet on the server
     tmail_confirm_agent,          // an agent's change (ask: its tmail_app_question's id)
+    tmail_confirm_open_link,      // a list's unsubscribe page (url), U's or an agent's (asked_by)
 };
 struct tmail_confirm {
     enum tmail_confirm_kind kind;
@@ -251,6 +252,9 @@ struct tmail_confirm {
     uint32_t uidvalidity;
     struct tmail_u32s uids;
     size_t waiting;
+    struct buf url;
+    struct buf asked_by; // the agent that asked, when asked
+    bool asked;
 };
 struct tmail_confirms {
     struct allocator *a;
@@ -311,6 +315,42 @@ struct tmail_app_agent_reads {
 // How long an agent's read waits for its message to download (ms).
 #define TMAIL_AGENT_READ_WAIT_MS 60'000u
 
+// One message of an agent's unsubscribe: its answer (the Rust's results[n]: id, then way and site
+// once its message is read, then done and outcome), and the message, while it downloads.
+struct tmail_app_unsub_result {
+    struct buf id;
+    const char *way; // "one-click", "email", "needs the user", "none"; nullptr until read
+    struct buf site; // has_site: the site or the address's domain, else null
+    bool has_site;
+    bool done;
+    struct buf outcome; // when has_outcome
+    bool has_outcome;
+    bool downloading;
+    struct tmail_key key;
+};
+struct tmail_app_unsub_results {
+    struct allocator *a;
+    struct tmail_app_unsub_result *items;
+    size_t len;
+    size_t cap;
+};
+// An agent's unsubscribe, let through: answered once every message's is done (AgentUnsubscribe).
+struct tmail_app_unsubscribe {
+    uint64_t batch;
+    struct buf who;
+    struct tmail_agent_reply *reply; // the app's reference
+    struct tmail_app_unsub_results results;
+    size_t left; // how many have no outcome yet
+    uint64_t at;
+};
+struct tmail_app_unsubscribes {
+    struct allocator *a;
+    struct tmail_app_unsubscribe *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_app_unsubscribe_drop(struct tmail_app_unsubscribe *u);
+
 struct tmail_status {
     struct buf text;
     bool error;
@@ -332,6 +372,8 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
+    tmail_app_unsubscribed, // job, batch, n: an agent's one click or message to a list (mailed), done
+                            // (ok) or why not (error); the message's raw, from account (its id)
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -351,6 +393,11 @@ struct tmail_app_event {
     struct buf error;
     struct tmail_agent_request request;
     struct tmail_agent_reply *reply;
+    uint64_t batch;
+    size_t n;
+    bool ok;
+    bool mailed;
+    struct buf raw;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -402,6 +449,10 @@ struct tmail_app {
     struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
     struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
     struct tmail_agent_spents archive_reads; // agents' reads of the archive in the last hour
+    struct tmail_app_unsubscribes agent_unsubscribes; // agents' unsubscribes on their way
+    uint64_t next_unsubscribe;
+    struct tmail_agent_spents agent_unsubscribed; // messages agents unsubscribed from, and when
+    uint64_t next_append;                         // the id of the last append asked for
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
@@ -660,6 +711,16 @@ void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uin
 // (tmail_app_job_done_post) when it's done, so it's joined. id from tmail_app_job_id. False when no
 // thread could be started (arg is then still the caller's).
 uint64_t tmail_app_job_id(struct tmail_app *app);
+// An agent's one click or message to a list, done or not (a tmail_app_unsubscribed event).
+void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e);
+// A copy of what was sent, in Sent (raw): kept here in the demo, appended on the server unless the
+// account says not.
+void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw);
+// U: the List-Unsubscribe link of the message being read: a web page opens in the browser once the
+// user has seen where it goes.
+void tmail_app_unsubscribe_here(struct tmail_app *app);
+// Opens url, an http or https link, outside (a mailto: one writes mail, with the composer).
+void tmail_app_open_link(struct tmail_app *app, str url);
 bool tmail_app_job_start(struct tmail_app *app, uint64_t id, void (*run)(void *arg), void *arg);
 void tmail_app_job_done_post(struct platform_queue *q, uint64_t id);
 // A folder's whole name, `Other Users/bob/Invoices` and not only `Invoices`: for questions, where

@@ -1734,6 +1734,10 @@ void tmail_worker_ask(struct tmail_worker *w, struct tmail_request *r);
 // Stops it: nothing more reaches its sink, its connections are shut, and its threads end on their
 // own. Lets go of the caller's handle.
 void tmail_worker_stop(struct tmail_worker *w);
+// A reference of a thread's own, for one that sends (tmail_worker_send) while the app may stop the
+// worker; let go with tmail_worker_unref.
+struct tmail_worker *tmail_worker_ref(struct tmail_worker *w);
+void tmail_worker_unref(struct tmail_worker *w);
 // Sends a message as the account: through its SMTP server, or the session. Blocks until done.
 STATUS enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, size_t n, str raw,
                                      struct tmail_err *err);

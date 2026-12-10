@@ -628,6 +628,25 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `y` let it · any other key says no ");
         break;
     }
+    case tmail_confirm_open_link: {
+        title = STR(" Unsubscribe? ");
+        str url = buf_str(&confirm->url);
+        if (confirm->asked) {
+            tmail_fit(buf_str(&confirm->asked_by), 40, &text);
+            buf_put(&text, STR(" (an AI agent, as it calls itself) asked to unsubscribe you from a list that "
+                               "unsubscribes on its web page.\n"));
+        }
+        struct buf host;
+        buf_init(&host, u->a);
+        tmail_link_host(url, &host);
+        buf_put(&text, STR("Open the list's unsubscribe page on "));
+        tmail_fit_middle(buf_str(&host), 50, &text);
+        buf_put(&text, STR("?\n  "));
+        tmail_fit_middle(url, 60, &text);
+        buf_drop(&host);
+        hint = STR(" `y` open · any other key cancels ");
+        break;
+    }
     }
     str said = tmail_ui_keep_buf(u, &text);
     size_t width = tmail_cols(said);
