@@ -310,6 +310,9 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     for (size_t i = 0; i < e->terminal.len; i++) {
         tui_event_drop(&e->terminal.items[i]);
     }
+    if (e->has_tokens) {
+        tmail_tokens_drop(&e->tokens);
+    }
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
     }
@@ -739,10 +742,12 @@ void tmail_app_drop(struct tmail_app *app) {
         tmail_session_link_stop(app->link);
         app->link = nullptr;
     }
+    tmail_app_sign_in_stop(app);
     for (size_t i = 0; i < app->jobs.len; i++) {
         platform_thread_join(app->jobs.items[i].thread);
     }
     app->jobs.len = 0;
+    tmail_app_sign_in_free(app);
     platform_queue_close(app->events);
     struct tmail_app_event *e = nullptr;
     while (platform_queue_try_recv(app->events, (void *)&e)) {
@@ -968,7 +973,7 @@ struct tmail_moment tmail_app_moment(const struct tmail_app *app) {
         .writing = app->composer != nullptr || app->prompt != nullptr,
         .asked = app->confirm != nullptr || app->agent_asks.len > 0 || app->deletes_waiting.len > 0,
         .unfinished = waiting > 0 || app->appends.len > 0 || app->agent_reads.len > 0 ||
-                      app->agent_unsubscribes.len > 0,
+                      app->agent_unsubscribes.len > 0 || app->signing_in != nullptr,
     };
 }
 
@@ -1211,6 +1216,12 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_attached:
         app->release.attached = e->ok;
+        break;
+    case tmail_app_sign_in_opened:
+        tmail_app_on_sign_in_opened(app, buf_str(&e->raw));
+        break;
+    case tmail_app_signed_in:
+        tmail_app_on_signed_in(app, e);
         break;
     case tmail_app_moving:
         // The demo isn't the installed mail window.

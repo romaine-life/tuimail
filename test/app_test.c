@@ -744,10 +744,94 @@ static void a_session_setting_that_cant_be_used_connects_nowhere(void) {
     tmail_app_drop(&app);
 }
 
+// What a sign-in's thread posts when the browser is done: tokens, or why not.
+static void signed_in(struct tmail_app *app, const char *error) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_signed_in);
+    buf_put(&e->account, buf_str(&app->accounts.items[0].id));
+    e->ok = error == nullptr;
+    if (e->ok) {
+        tmail_tokens_init(&e->tokens);
+        e->has_tokens = true;
+        buf_put(&e->tokens.access, STR("at"));
+        buf_put(&e->tokens.refresh, STR("rt"));
+    } else {
+        buf_put(&e->error, str_from(error));
+    }
+    tmail_app_on_event(app, e);
+}
+
+static void p_signs_an_account_in_and_a_finished_sign_in_logs_in(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    struct tmail_account *acc = &app.accounts.items[0].account;
+    buf_clear(&acc->host);
+    buf_put(&acc->host, STR("outlook.office365.com"));
+    acc->auth = tmail_auth_oauth2;
+    // The demo's account has none: its buf is as decl left it.
+    buf_drop(&acc->oauth_client_id);
+    buf_init(&acc->oauth_client_id, alloc_heap());
+    app.focus = tmail_focus_sidebar;
+    app.sidebar_selected = 1;
+    press(&app, 'P');
+    // No app built in to sign in as (TMAIL_MICROSOFT_CLIENT_ID is empty).
+    CHECK(app.has_status && app.status.error &&
+          str_find(buf_str(&app.status.text), STR("can't sign in")) < app.status.text.len);
+    CHECK(app.prompt == nullptr); // no password to type
+    // With an app to sign in as, the browser's sign-in starts; not in the demo, whose accounts are
+    // made up.
+    buf_put(&acc->oauth_client_id, STR("my-app"));
+    press(&app, 'P');
+    CHECK(status_is(&app, "The demo doesn't sign in"));
+    CHECK(app.signing_in == nullptr);
+    struct buf want;
+    buf_init(&want, alloc_heap());
+    tmail_app_account_name(&app, 0, &want);
+    buf_put(&want, STR(": signed in"));
+    signed_in(&app, nullptr);
+    CHECK(app.signing_in == nullptr);
+    CHECK(app.has_status && !app.status.error && str_eq(buf_str(&app.status.text), buf_str(&want)));
+    CHECK(app.accounts.items[0].state.kind == tmail_state_connecting);
+    signed_in(&app, "the sign-in was refused: no");
+    CHECK(app.status.error && str_find(buf_str(&app.status.text), STR(": the sign-in was refused: no")) <
+                                  app.status.text.len);
+    buf_drop(&want);
+    tmail_app_drop(&app);
+}
+
+// An app that ends while a sign-in waits in the browser gives it up: its thread is joined at once,
+// not after the sign-in's time runs out.
+static void an_app_that_ends_gives_a_waiting_sign_in_up(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.demo = false;
+    struct tmail_account *acc = &app.accounts.items[0].account;
+    buf_clear(&acc->host);
+    buf_put(&acc->host, STR("outlook.office365.com"));
+    acc->auth = tmail_auth_oauth2;
+    buf_drop(&acc->oauth_client_id);
+    buf_init(&acc->oauth_client_id, alloc_heap());
+    buf_put(&acc->oauth_client_id, STR("my-app"));
+    app.focus = tmail_focus_sidebar;
+    app.sidebar_selected = 1;
+    press(&app, 'P');
+    CHECK(app.signing_in != nullptr);
+    press(&app, 'P');
+    CHECK(status_is(&app, "A sign-in is waiting in your browser"));
+    uint64_t start = platform_timer_ms();
+    tmail_app_drop(&app);
+    CHECK(platform_timer_ms() - start < 10'000);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
     sqlite_world_memory();
+    // mbedTLS's PSA is set up once and kept, before what's counted: a sign-in's PKCE draws on it.
+    struct error crypto;
+    CHECK(netclient_crypto_start(&crypto) == status_ok);
     size_t before = alloc_live();
     the_inbox_opens_first_with_its_mail();
     reading_marks_read_and_keys_change_flags();
@@ -770,6 +854,8 @@ int main(void) {
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();
     the_changes_list_undoes_the_one_picked();
     a_session_setting_that_cant_be_used_connects_nowhere();
+    p_signs_an_account_in_and_a_finished_sign_in_logs_in();
+    an_app_that_ends_gives_a_waiting_sign_in_up();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_test");

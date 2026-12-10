@@ -487,6 +487,8 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_terminal, // terminal: what the terminal said, read together
     tmail_app_attached, // ok: a client of the world is attached to this tuimail's session (world.c)
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
+    tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
+    tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
 };
 // Events the terminal said, read together (a paste typed as keys comes at once).
 struct tmail_tui_events {
@@ -528,6 +530,8 @@ struct tmail_app_event {
     struct tmail_kept draft_of;
     struct tmail_addrs to;
     struct tmail_tui_events terminal;
+    struct tmail_tokens tokens;
+    bool has_tokens;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -650,6 +654,7 @@ struct tmail_app {
     bool has_status;
     bool pending_g;
     bool agents_failed; // listening for agents failed, and was said
+    struct tmail_app_sign_in *signing_in; // a sign-in waiting in the browser (app_sign_in.c); nullptr: none
     bool restart; // quit for a new release: the run ends with TMAIL_RESTART_EXIT_CODE
     bool has_title_unread;
     bool quit;
@@ -682,6 +687,20 @@ void tmail_app_restart_if_due(struct tmail_app *app);
 // app until it quits; then gives the terminal back as it was. app->restart says whether it quit
 // for a new release.
 STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
+
+// --- Signing in (app_sign_in.c, app.rs's sign_in) ---------------------------------------------------
+
+struct tmail_app_sign_in;
+// Signs account i in again, in the browser: P, or Enter on an account that needs it.
+void tmail_app_sign_in(struct tmail_app *app, size_t i);
+// The browser opens on the provider's sign-in page; the link is copied too, for when it doesn't.
+void tmail_app_on_sign_in_opened(struct tmail_app *app, str url);
+// A sign-in finished: its tokens (taken from e) go to the account's worker, which checks again.
+void tmail_app_on_signed_in(struct tmail_app *app, struct tmail_app_event *e);
+// The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
+// it's freed.
+void tmail_app_sign_in_stop(struct tmail_app *app);
+void tmail_app_sign_in_free(struct tmail_app *app);
 
 // --- The world (world.c, notify.rs's follow_moves and respawn_onto) ------------------------------
 
