@@ -277,6 +277,8 @@ void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind k
     buf_init(&e->account, a);
     buf_init(&e->error, a);
     buf_init(&e->raw, a);
+    buf_init(&e->name, a);
+    buf_init(&e->who, a);
 }
 
 static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
@@ -295,9 +297,9 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     }
     if (e->kind == tmail_app_agent) {
         tmail_agent_request_drop(&e->request);
-        if (e->reply != nullptr) {
-            tmail_agent_reply_unref(e->reply);
-        }
+    }
+    if (e->reply != nullptr) {
+        tmail_agent_reply_unref(e->reply);
     }
     if (e->has_draft) {
         tmail_draft_drop(&e->draft);
@@ -308,6 +310,8 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     buf_drop(&e->account);
     buf_drop(&e->error);
     buf_drop(&e->raw);
+    buf_drop(&e->name);
+    buf_drop(&e->who);
     tmail_bufs_drop(&e->folders);
     tmail_u32s_drop(&e->uids);
     tmail_bufs_drop(&e->previews);
@@ -623,6 +627,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .agent_downloads = {.a = a},
         .agent_fetched = {.a = a},
         .archive_reads = {.a = a},
+        .agent_saves = {.a = a},
         .agent_unsubscribes = {.a = a},
         .agent_unsubscribed = {.a = a},
         .appends = {.a = a},
@@ -684,6 +689,7 @@ void tmail_app_drop(struct tmail_app *app) {
     }
     for (size_t k = 0; k < app->agent_reads.len; k++) {
         buf_drop(&app->agent_reads.items[k].key.folder);
+        buf_drop(&app->agent_reads.items[k].who);
         tmail_agent_reply_unref(app->agent_reads.items[k].reply);
     }
     if (app->agent_reads.a != nullptr) {
@@ -695,6 +701,9 @@ void tmail_app_drop(struct tmail_app *app) {
     }
     if (app->archive_reads.a != nullptr) {
         ALLOC_DROP(app->archive_reads.a, app->archive_reads.items, app->archive_reads.cap);
+    }
+    if (app->agent_saves.a != nullptr) {
+        ALLOC_DROP(app->agent_saves.a, app->agent_saves.items, app->agent_saves.cap);
     }
     for (size_t k = 0; k < app->agent_unsubscribes.len; k++) {
         tmail_app_unsubscribe_drop(&app->agent_unsubscribes.items[k]);
@@ -1128,6 +1137,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_extracted:
         job_join(app, e->job);
         tmail_app_on_extracted(app, e);
+        break;
+    case tmail_app_agent_saved: // its job is joined by its job_done
+        tmail_app_on_agent_saved(app, e);
         break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));
