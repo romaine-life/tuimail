@@ -2,9 +2,14 @@
 // oauth.c). P, or Enter on an account that needs signing in, starts the browser's sign-in on a
 // thread of the app's: the link comes back to open (and is copied, for when it doesn't), then the
 // tokens once the browser returns, which go to the account's worker.
+//
+// While it waits, the save keeps it (saved.c, ORD-728): its listener's sockets go to the next build
+// across a release, with the state and PKCE verifier the code is traded with, and the next
+// tuimail goes on waiting for the same browser (tmail_app_sign_in_resume).
 #include "app.h"
 
 #include "platform.h"
+#include "platform/hand.h"
 
 // A sign-in under way. The app owns it until the signed-in event comes back (or the app ends); the
 // thread stops touching it once it has posted that event.
@@ -20,16 +25,49 @@ struct tmail_app_sign_in {
     struct buf client_secret;
     struct buf email;
     struct buf account; // its id
+    // What the save keeps while it waits for the browser (under lock), and what a resumed one goes
+    // on with: the state, the verifier, where the browser comes back to, the listener's sockets at
+    // port, and when it's given up (Unix ms).
+    bool waiting;
+    bool resumed;
+    struct buf state;
+    struct buf verifier;
+    struct buf redirect;
+    uint16_t port;
+    intptr_t sockets[2];
+    size_t sockets_len;
+    int64_t until_ms;
 };
 
 static void sign_in_free(struct tmail_app_sign_in *j) {
     platform_queue_unref(j->q);
     platform_mutex_finish(&j->lock);
     buf_drop(&j->client_id);
-    buf_drop(&j->client_secret);
+    tmail_secret_drop(&j->client_secret);
     buf_drop(&j->email);
     buf_drop(&j->account);
+    buf_drop(&j->state);
+    tmail_secret_drop(&j->verifier);
+    buf_drop(&j->redirect);
     ALLOC_DROP(alloc_heap(), j, 1);
+}
+
+// What the save keeps of s, copied into j as it starts waiting; under j's lock.
+static void sign_in_keep(struct tmail_app_sign_in *j, struct tmail_sign_in *s) {
+    struct tmail_sign_in_kept k;
+    tmail_sign_in_keep(s, &k);
+    if (!j->resumed) {
+        buf_put(&j->state, k.state);
+        buf_put(&j->verifier, k.verifier);
+        buf_put(&j->redirect, k.redirect);
+        j->until_ms = platform_unix_ms() + (int64_t)TMAIL_SIGN_IN_FOR_MS;
+    }
+    j->port = k.port;
+    j->sockets_len = k.sockets_len;
+    for (size_t i = 0; i < k.sockets_len; i++) {
+        j->sockets[i] = k.sockets[i];
+    }
+    j->waiting = k.sockets_len > 0;
 }
 
 static void sign_in_run(void *arg) {
@@ -42,22 +80,41 @@ static void sign_in_run(void *arg) {
     struct tmail_sign_in *s = nullptr;
     struct tmail_err err;
     bool ok = false;
-    if (tmail_sign_in_start(&client, buf_str(&j->email), &s, &err) == status_ok) {
+    enum status started = status_failed;
+    if (j->resumed) {
+        int64_t left = j->until_ms - platform_unix_ms();
+        struct tmail_sign_in_kept k = {.state = buf_str(&j->state),
+                                       .verifier = buf_str(&j->verifier),
+                                       .redirect = buf_str(&j->redirect),
+                                       .port = j->port,
+                                       .sockets = {j->sockets[0], j->sockets[1]},
+                                       .sockets_len = j->sockets_len,
+                                       .wait_ms = left > 0 ? (uint64_t)left : 1};
+        started = tmail_sign_in_resume(&client, &k, &s, &err);
+    } else {
+        started = tmail_sign_in_start(&client, buf_str(&j->email), &s, &err);
+    }
+    if (started == status_ok) {
         platform_mutex_lock(&j->lock);
         j->s = s;
         if (j->stopped) {
             tmail_sign_in_stop(s);
         }
+        sign_in_keep(j, s);
         platform_mutex_unlock(&j->lock);
-        struct tmail_app_event *opened = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
-        tmail_app_event_init(opened, tmail_app_sign_in_opened);
-        buf_put(&opened->raw, tmail_sign_in_url(s));
-        tmail_app_post(j->q, opened);
+        // A resumed one's link is open in the browser already.
+        if (!j->resumed) {
+            struct tmail_app_event *opened = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+            tmail_app_event_init(opened, tmail_app_sign_in_opened);
+            buf_put(&opened->raw, tmail_sign_in_url(s));
+            tmail_app_post(j->q, opened);
+        }
         tmail_tokens_init(&e->tokens);
         e->has_tokens = true;
         ok = tmail_sign_in_finish(s, &e->tokens, &err) == status_ok;
         platform_mutex_lock(&j->lock);
         j->s = nullptr;
+        j->waiting = false;
         platform_mutex_unlock(&j->lock);
         tmail_sign_in_free(s);
     }
@@ -83,6 +140,30 @@ static void sign_in_run(void *arg) {
     platform_queue_unref(q);
 }
 
+// A sign-in job for account i with client, not yet started.
+static struct tmail_app_sign_in *sign_in_new(struct tmail_app *app, size_t i, const struct tmail_oauth_client *client) {
+    const struct tmail_app_account *acc = &app->accounts.items[i];
+    struct allocator *a = alloc_heap();
+    struct tmail_app_sign_in *j = ALLOC_ZEROED(a, struct tmail_app_sign_in, 1);
+    platform_mutex_init(&j->lock);
+    j->q = platform_queue_ref(app->events);
+    j->job = tmail_app_job_id(app);
+    j->number = i + 1;
+    j->provider = client->provider;
+    buf_init(&j->client_id, a);
+    buf_put(&j->client_id, client->id);
+    buf_init(&j->client_secret, a);
+    buf_put(&j->client_secret, client->secret);
+    buf_init(&j->email, a);
+    buf_put(&j->email, buf_str(&acc->account.email));
+    buf_init(&j->account, a);
+    buf_put(&j->account, buf_str(&acc->id));
+    buf_init(&j->state, a);
+    buf_init(&j->verifier, a);
+    buf_init(&j->redirect, a);
+    return j;
+}
+
 void tmail_app_sign_in(struct tmail_app *app, size_t i) {
     if (app->signing_in != nullptr) {
         tmail_app_info(app, STR("A sign-in is waiting in your browser"));
@@ -103,27 +184,84 @@ void tmail_app_sign_in(struct tmail_app *app, size_t i) {
         tmail_app_info(app, STR("The demo doesn't sign in"));
         return;
     }
-    struct allocator *a = alloc_heap();
-    struct tmail_app_sign_in *j = ALLOC_ZEROED(a, struct tmail_app_sign_in, 1);
-    platform_mutex_init(&j->lock);
-    j->q = platform_queue_ref(app->events);
-    j->job = tmail_app_job_id(app);
-    j->number = i + 1;
-    j->provider = client.provider;
-    buf_init(&j->client_id, a);
-    buf_put(&j->client_id, client.id);
-    buf_init(&j->client_secret, a);
-    buf_put(&j->client_secret, client.secret);
-    buf_init(&j->email, a);
-    buf_put(&j->email, buf_str(&acc->account.email));
-    buf_init(&j->account, a);
-    buf_put(&j->account, buf_str(&acc->id));
+    struct tmail_app_sign_in *j = sign_in_new(app, i, &client);
     if (!tmail_app_job_start(app, j->job, sign_in_run, j)) {
         sign_in_free(j);
         tmail_app_error(app, STR("Couldn't start signing in"));
         return;
     }
     app->signing_in = j;
+}
+
+bool tmail_app_sign_in_resume(struct tmail_app *app, size_t i, const struct tmail_sign_in_kept *k,
+                              int64_t until_ms) {
+    struct tmail_oauth_client client;
+    bool can = app->signing_in == nullptr && !app->demo && i < app->accounts.len && k->sockets_len > 0 &&
+               k->sockets_len <= 2 && tmail_oauth_client_for(&app->accounts.items[i].account, &client);
+    struct tmail_app_sign_in *j = nullptr;
+    if (can) {
+        j = sign_in_new(app, i, &client);
+        j->resumed = true;
+        buf_put(&j->state, k->state);
+        buf_put(&j->verifier, k->verifier);
+        buf_put(&j->redirect, k->redirect);
+        j->port = k->port;
+        j->sockets_len = k->sockets_len;
+        for (size_t n = 0; n < k->sockets_len; n++) {
+            j->sockets[n] = k->sockets[n];
+        }
+        j->until_ms = until_ms;
+        can = tmail_app_job_start(app, j->job, sign_in_run, j);
+    }
+    if (!can) {
+        if (j != nullptr) {
+            sign_in_free(j);
+        }
+        for (size_t n = 0; n < k->sockets_len && n < 2; n++) {
+            platform_handle_close((struct platform_handle){platform_handle_socket, k->sockets[n]});
+        }
+        return false;
+    }
+    app->signing_in = j;
+    return true;
+}
+
+size_t tmail_app_sign_in_sockets(struct tmail_app *app, intptr_t out[static 2]) {
+    struct tmail_app_sign_in *j = app->signing_in;
+    if (j == nullptr) {
+        return 0;
+    }
+    platform_mutex_lock(&j->lock);
+    size_t n = j->waiting ? j->sockets_len : 0;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = j->sockets[i];
+    }
+    platform_mutex_unlock(&j->lock);
+    return n;
+}
+
+bool tmail_app_sign_in_kept(struct tmail_app *app, struct allocator *a, struct tmail_app_sign_in_kept *out) {
+    struct tmail_app_sign_in *j = app->signing_in;
+    *out = (struct tmail_app_sign_in_kept){0};
+    if (j == nullptr) {
+        return false;
+    }
+    platform_mutex_lock(&j->lock);
+    bool waiting = j->waiting;
+    if (waiting) {
+        out->account = lang_str_copy(a, buf_str(&j->account));
+        out->k.state = lang_str_copy(a, buf_str(&j->state));
+        out->k.verifier = lang_str_copy(a, buf_str(&j->verifier));
+        out->k.redirect = lang_str_copy(a, buf_str(&j->redirect));
+        out->k.port = j->port;
+        out->k.sockets_len = j->sockets_len;
+        for (size_t i = 0; i < j->sockets_len; i++) {
+            out->k.sockets[i] = j->sockets[i];
+        }
+        out->until_ms = j->until_ms;
+    }
+    platform_mutex_unlock(&j->lock);
+    return waiting;
 }
 
 void tmail_app_on_sign_in_opened(struct tmail_app *app, str url) {

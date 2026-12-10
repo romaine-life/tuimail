@@ -11,6 +11,7 @@
 
 #include "check.h"
 #include "platform.h"
+#include "platform/hand.h"
 #include "save/save.h"
 #include "sqlite_world.h"
 
@@ -50,7 +51,18 @@ static void the_kit(void) {
                                              .draft_of = &draft_of,
                                              .start = 0x1234,
                                              .sending = true};
+    static struct tmail_saved_save_handle agents = {.token = 5, .kind = 2};
+    static struct tmail_saved_save_handle listeners[] = {{.token = 6, .kind = 2}, {.token = 7, .kind = 2}};
+    static struct tmail_saved_sign_in sign_in = {.account = STR("a1"),
+                                                 .state = STR("st8"),
+                                                 .verifier = STR("ver"),
+                                                 .redirect = STR("http://localhost:4242/"),
+                                                 .port = 4242,
+                                                 .until_ms = 1'700'000'000'000,
+                                                 .listeners = {.items = listeners, .len = 2}};
     struct tmail_saved_save one = {.place = &folder,
+                             .agents = &agents,
+                             .sign_in = &sign_in,
                              .focus = tmail_saved_focus_reader,
                              .selected = &selected,
                              .list_scroll = 2,
@@ -319,6 +331,101 @@ static void the_checkpoint(void) {
     buf_drop(&path);
 }
 
+// The handles (ORD-728). The agent listener, kept while tuimail listens and listed by the save, goes
+// across a release to the next tuimail (this process here), which takes it to listen on, once.
+// After a crash nothing came across: nothing is taken, and a sign-in the save lists as waiting in
+// the browser is given up and said so.
+static void the_agent_listener_goes_across_a_release(void) {
+    struct buf path;
+    save_path(&path);
+    struct buf sock;
+    buf_init(&sock, alloc_heap());
+    platform_temp_dir(&sock);
+    buf_format(&sock, "%ctuimail-saved-%u.sock", platform_path_separator(), (unsigned)platform_process_id());
+    struct error err;
+    if (platform_file_exists(buf_str(&sock))) (void)platform_file_remove(buf_str(&sock), &err);
+
+    // A first tuimail: it listens for agents, and its checkpoint keeps the listener.
+    struct tmail_app app;
+    app_new(&app);
+    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
+    CHECK(tmail_saved_agents_taken(&app) == -1);
+    struct tmail_agent_listener *l = nullptr;
+    bool held = false;
+    struct tmail_err terr;
+    CHECK(tmail_agent_listen(buf_str(&sock), (struct tmail_agent_sink){0}, &l, &held, &terr) == status_ok);
+    if (l == nullptr) {
+        tmail_app_drop(&app);
+        buf_drop(&sock);
+        buf_drop(&path);
+        return;
+    }
+    intptr_t first = tmail_agent_listener_socket(l);
+    app.agents = l;
+    tmail_saved_checkpoint(&app);
+
+    // The release: what the save lists is handed to the next build.
+    struct save_handing handing;
+    save_handing_start(&handing);
+    CHECK(handing.os.len == 1);
+    struct platform_process self = {0};
+    CHECK(platform_process_open(platform_process_id(), &self, &err) == status_ok);
+    struct buf table, left_out;
+    buf_init(&table, alloc_heap());
+    buf_init(&left_out, alloc_heap());
+    save_handing_give(&handing, &self, &table, &left_out);
+    CHECK(left_out.len == 0);
+    save_handing_end(&handing);
+    platform_process_close(&self);
+    app.agents = nullptr; // still listening, as the old world's is till it ends
+    tmail_app_drop(&app);
+    CHECK(save_handles_collect(buf_str(&table), &err) == status_ok);
+
+    // The next tuimail takes it, once.
+    app_new(&app);
+    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
+    intptr_t taken = tmail_saved_agents_taken(&app);
+    CHECK(taken != -1);
+    CHECK(tmail_saved_agents_taken(&app) == -1);
+    CHECK(save_handles_release() == 0);
+    tmail_app_drop(&app);
+    // On Windows the copy is its own socket; on Unix it is the one descriptor.
+    if (taken != -1 && taken != first) {
+        platform_handle_close((struct platform_handle){platform_handle_socket, taken});
+    }
+    tmail_agent_listener_stop(l);
+
+    // A crash, with a sign-in waiting in the browser: nothing came across.
+    struct tmail_saved_save_handle listener = {.token = 99, .kind = platform_handle_socket};
+    struct tmail_saved_sign_in in = {.account = STR("demo"),
+                                     .state = STR("st8"),
+                                     .verifier = STR("ver"),
+                                     .redirect = STR("http://localhost:4242/"),
+                                     .port = 4242,
+                                     .until_ms = platform_unix_ms() + 60'000,
+                                     .listeners = {.items = &listener, .len = 1}};
+    struct tmail_saved_save crashed = {.sign_in = &in};
+    struct save_file f;
+    CHECK(save_open_at(buf_str(&path), tmail_saved_save_declaration, &f, &held, &err) == status_ok);
+    CHECK(save_write(&f, &tmail_saved_save_desc, &crashed, &err) == status_ok);
+    CHECK(save_flush(&f, &err) == status_ok);
+    save_close(&f);
+    app_new(&app);
+    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
+    CHECK(tmail_saved_agents_taken(&app) == -1);
+    CHECK(app.signing_in == nullptr);
+    CHECK(app.has_status && app.status.error);
+    CHECK(str_eq(buf_str(&app.status.text), STR("A sign-in waiting in your browser was lost: sign in again")));
+    tmail_app_drop(&app);
+
+    (void)platform_file_remove(buf_str(&path), &err);
+    if (platform_file_exists(buf_str(&sock))) (void)platform_file_remove(buf_str(&sock), &err);
+    buf_drop(&table);
+    buf_drop(&left_out);
+    buf_drop(&sock);
+    buf_drop(&path);
+}
+
 int main(void) {
     size_t before = alloc_live();
     the_kit();
@@ -326,6 +433,7 @@ int main(void) {
     a_search_and_a_collapsed_account_come_back();
     what_is_gone_falls_back();
     the_checkpoint();
+    the_agent_listener_goes_across_a_release();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("saved_test");

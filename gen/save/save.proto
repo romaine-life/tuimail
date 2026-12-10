@@ -8,6 +8,10 @@
 // an account or folder that is gone falls back to all inboxes, a message that is gone (or a
 // folder made again on the server, another UIDVALIDITY) to none, and a reply whose message is
 // gone marks nothing answered once it's sent.
+//
+// It also lists what the OS holds for tuimail that a release hands to the next build (ORD-728),
+// as ix/save's handle kind (save/handle.proto): the agent listener, and a sign-in waiting in the
+// browser. After a crash nothing comes across, and they're made again or given up.
 syntax = "proto3";
 
 package tuimail;
@@ -104,6 +108,18 @@ message Composer {
   bool sending = 18;
 }
 
+// A sign-in waiting in the browser: the listener it comes back to, handed across, and what the
+// code it brings is traded with, so the next tuimail finishes it. Kept only while it waits.
+message SignIn {
+  string account = 1;  // the account's id
+  string state = 2;    // the browser brings it back
+  string verifier = 3; // PKCE's: the code is good only with it
+  string redirect = 4; // where the browser was sent back to
+  uint32 port = 5;
+  int64 until_ms = 6;  // Unix milliseconds: given up after
+  repeated SaveHandle listeners = 7; // 127.0.0.1's, then [::1]'s
+}
+
 message Save {
   Place place = 1;
   Focus focus = 2;
@@ -116,4 +132,6 @@ message Save {
   repeated Message marked = 9; // with Space
   Reader reader = 10;
   Composer composer = 11;
+  SaveHandle agents = 12; // the agent listener, `tuimail mcp`'s socket
+  SignIn sign_in = 13;
 }

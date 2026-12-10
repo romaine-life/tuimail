@@ -139,6 +139,12 @@ static void agents_sink(void *self, struct tmail_agent_request *request, struct 
 
 void tmail_app_listen_for_agents(struct tmail_app *app) {
     bool wanted = app->settings.agents && app->has_data_dir;
+    // The one the tuimail before a release listened on, handed across (saved.c, ORD-728).
+    intptr_t taken = tmail_saved_agents_taken(app);
+    if (taken != -1 && !(wanted && app->agents == nullptr)) {
+        platform_handle_close((struct platform_handle){platform_handle_socket, taken});
+        taken = -1;
+    }
     if (wanted && app->agents == nullptr) {
         struct buf socket;
         buf_init(&socket, app->a);
@@ -147,7 +153,9 @@ void tmail_app_listen_for_agents(struct tmail_app *app) {
         struct tmail_err err;
         struct tmail_agent_listener *l = nullptr;
         struct tmail_agent_sink sink = {.self = app->events, .ask = agents_sink};
-        if (tmail_agent_listen(buf_str(&socket), sink, &l, &held, &err) == status_ok) {
+        enum status listening = taken != -1 ? tmail_agent_adopt(buf_str(&socket), sink, taken, &l, &err)
+                                            : tmail_agent_listen(buf_str(&socket), sink, &l, &held, &err);
+        if (listening == status_ok) {
             app->agents = l;
             app->agents_failed = false;
         } else {

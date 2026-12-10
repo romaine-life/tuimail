@@ -1,8 +1,10 @@
 // oauth.rs's tests carried over. live_oauth_providers_answer_a_token_request, which the Rust ran by
 // hand against the real providers (cargo test -- --ignored), isn't: a test here doesn't reach the
-// internet. New: a sign-in given up from another thread, or not finished in time, ends its wait.
+// internet. New: a sign-in given up from another thread, or not finished in time, ends its wait;
+// and one a release handed across goes on and takes the browser's code.
 #include "../src/tmail.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -360,6 +362,53 @@ static void a_sign_in_given_up_or_too_slow_ends_its_wait(void) {
     buf_drop(&code);
 }
 
+// A sign-in waiting in the browser that a release handed across (ORD-728): it goes on, on the
+// listener it was given, with the state and verifier it came with, and takes the browser's code.
+// One that didn't come across whole is refused, the socket it was given closed.
+static void a_sign_in_handed_across_takes_the_browsers_code(void) {
+    struct platform_tcp_listener v4;
+    uint16_t port = 0;
+    bool in_use = false;
+    struct error e;
+    CHECK(platform_tcp_listen(0, &v4, &port, &in_use, &e) == status_ok);
+    struct tmail_oauth_client client = {.provider = tmail_provider_google, .id = STR("id"), .secret = STR("")};
+    struct tmail_sign_in_kept k = {.state = STR("st8"),
+                                   .verifier = STR("ver"),
+                                   .redirect = STR("http://127.0.0.1/"),
+                                   .port = port,
+                                   .sockets = {atomic_load(&v4.socket)},
+                                   .sockets_len = 1,
+                                   .wait_ms = 10'000};
+    struct tmail_sign_in *s = nullptr;
+    struct tmail_err err;
+    CHECK(tmail_sign_in_resume(&client, &k, &s, &err) == status_ok);
+    if (s == nullptr) {
+        return;
+    }
+    struct tmail_sign_in_kept again;
+    tmail_sign_in_keep(s, &again);
+    CHECK(again.sockets_len == 1 && again.sockets[0] == k.sockets[0] && again.port == port);
+    CHECK(str_eq(again.state, STR("st8")) && str_eq(again.verifier, STR("ver")));
+    CHECK(str_eq(again.redirect, STR("http://127.0.0.1/")));
+    struct platform_stream browser;
+    CHECK(platform_tcp_connect(port, &browser, &e) == status_ok);
+    CHECK(platform_stream_write_all(browser, STR("GET /?code=c0de&state=st8 HTTP/1.1\r\nHost: x\r\n\r\n"), &e) ==
+          status_ok);
+    struct buf code;
+    buf_init(&code, heap());
+    CHECK(tmail_sign_in_code(s, 10'000, &code, &err) == status_ok);
+    CHECK(str_eq(buf_str(&code), STR("c0de")));
+    platform_stream_close(&browser);
+    tmail_sign_in_free(s);
+    buf_drop(&code);
+
+    CHECK(platform_tcp_listen(0, &v4, &port, &in_use, &e) == status_ok);
+    struct tmail_sign_in_kept part = {
+        .state = STR("st8"), .port = port, .sockets = {atomic_load(&v4.socket)}, .sockets_len = 1};
+    CHECK(tmail_sign_in_resume(&client, &part, &s, &err) == status_failed);
+    CHECK(s == nullptr);
+}
+
 static void a_refused_sign_in_is_said(void) {
     enum tmail_oauth_return answer = tmail_oauth_not_ours;
     struct buf text;
@@ -400,6 +449,7 @@ int main(void) {
     microsofts_link_comes_back_to_localhost();
     a_sign_in_given_up_or_too_slow_ends_its_wait();
     a_refused_sign_in_is_said();
+    a_sign_in_handed_across_takes_the_browsers_code();
     CHECK(alloc_live() == before);
     return check_end("oauth");
 }

@@ -859,6 +859,22 @@ void tmail_app_on_archived_read(struct tmail_app *app, const struct tmail_app_ev
 // The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
 // it's freed.
 void tmail_app_sign_in_stop(struct tmail_app *app);
+// Goes on with a sign-in a release handed across for account i (saved.c, ORD-728), waiting for the
+// browser until until_ms (Unix ms). k's sockets, now this process's, are the sign-in's from here,
+// and closed when it can't go on (another under way, the demo, no OAuth2 for the account, the job
+// not started): false then.
+bool tmail_app_sign_in_resume(struct tmail_app *app, size_t i, const struct tmail_sign_in_kept *k,
+                              int64_t until_ms);
+// The listening sockets of a sign-in waiting in the browser, into out: how many (0 for none).
+size_t tmail_app_sign_in_sockets(struct tmail_app *app, intptr_t out[static 2]);
+// What the save keeps of a sign-in waiting in the browser, its strings copied from a; false for
+// none.
+struct tmail_app_sign_in_kept {
+    str account; // its id
+    struct tmail_sign_in_kept k;
+    int64_t until_ms;
+};
+bool tmail_app_sign_in_kept(struct tmail_app *app, struct allocator *a, struct tmail_app_sign_in_kept *out);
 void tmail_app_sign_in_free(struct tmail_app *app);
 
 // --- The world (world.c, notify.rs's follow_moves and respawn_onto) ------------------------------
@@ -1213,6 +1229,9 @@ STATUS enum status tmail_saved_open(struct tmail_app *app, str path, struct erro
 void tmail_saved_checkpoint(struct tmail_app *app);
 // A clean end: flushed and closed. With none open, nothing.
 void tmail_saved_close(struct tmail_app *app);
+// The agent listener a release handed across (ORD-728), now this process's and the caller's to
+// listen on (tmail_agent_adopt) or close; -1 for none. Given once.
+intptr_t tmail_saved_agents_taken(struct tmail_app *app);
 
 #endif
 
