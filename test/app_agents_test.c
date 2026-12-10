@@ -1,4 +1,4 @@
-// app.rs's tests of agents' reads carried over (chunk 11a): an app on the demo's first account and
+// app.rs's tests of agents' reads (chunk 11a) and changes (11b) carried over: an app on the demo's first account and
 // mail, in memory, connecting nowhere, asked as `tuimail mcp` would ask it.
 #include "../src/app.h"
 
@@ -70,13 +70,11 @@ static bool agent_now(struct tmail_app *app, const char *request, struct buf *ou
     struct error err;
     CHECK(tmail_agent_request_read(str_from(request), &r, alloc_heap(), &err) == status_ok);
     struct tmail_agent_reply *reply = tmail_agent_reply_new();
-    tmail_app_on_agent(app, &r, reply);
+    tmail_app_on_agent(app, &r, reply); // takes r and one reference
     bool ok = false;
     buf_clear(out);
     CHECK(tmail_agent_reply_answered(reply, &ok, out)); // answered at once
     tmail_agent_reply_unref(reply);
-    tmail_agent_reply_unref(reply);
-    tmail_agent_request_drop(&r);
     return ok;
 }
 
@@ -112,6 +110,366 @@ static size_t ids_of(const struct buf *answer, struct buf *ids, struct buf *next
     *more = yyjson_get_bool(yyjson_obj_get(root, "more"));
     yyjson_doc_free(doc);
     return n;
+}
+
+// --- Changes (chunk 11b) -------------------------------------------------------------------------------
+
+// The first message a plain search finds: its id, into out.
+static void first_id(struct tmail_app *app, struct buf *out) {
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"search_messages\"}}", &answer));
+    struct buf next;
+    buf_init(&next, alloc_heap());
+    struct buf ids;
+    buf_init(&ids, alloc_heap());
+    bool more = false;
+    CHECK(ids_of(&answer, &ids, &next, &more) > 0);
+    buf_clear(out);
+    buf_put(out, str_slice(buf_str(&ids), 0, str_find(buf_str(&ids), STR("\n"))));
+    buf_drop(&ids);
+    buf_drop(&next);
+    buf_drop(&answer);
+}
+
+// A request from client for tool, with "ids":[id] and the rest of the arguments (JSON, or "").
+static void with_id(struct buf *out, const char *client, const char *tool, const struct buf *id, const char *rest) {
+    buf_clear(out);
+    buf_format(out, "{\"client\":\"%s\",\"call\":{\"tool\":\"%s\",\"ids\":[\"%.*s\"]%s}}", client, tool, (int)id->len,
+               id->ptr, rest);
+    buf_put_byte(out, 0);
+}
+
+// Asks, and gives back the asker's reference to the reply: answered at once, or once the user says.
+static struct tmail_agent_reply *agent_call(struct tmail_app *app, const char *request) {
+    struct tmail_agent_request r;
+    struct error err;
+    CHECK(tmail_agent_request_read(str_from(request), &r, alloc_heap(), &err) == status_ok);
+    struct tmail_agent_reply *reply = tmail_agent_reply_new();
+    tmail_app_on_agent(app, &r, reply);
+    return reply;
+}
+
+static bool listed(const struct tmail_app *app, const char *subject) {
+    for (size_t k = 0; k < app->items.len; k++) {
+        if (str_eq(buf_str(&app->items.items[k].message.summary.subject), str_from(subject))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool status_is(const struct tmail_app *app, const char *text) {
+    return app->has_status && str_eq(buf_str(&app->status.text), str_from(text));
+}
+
+// Each row's symbols, a line each (ui_test's screen).
+static void screen(struct tmail_app *app, uint16_t width, uint16_t height, struct buf *out) {
+    struct tui_buffer b;
+    tui_buffer_init(&b, alloc_heap(), tui_rect(0, 0, width, height));
+    tmail_ui_draw(app, &b);
+    buf_clear(out);
+    for (uint16_t y = 0; y < height; y++) {
+        for (uint16_t x = 0; x < width; x++) {
+            buf_put(out, tui_cell_symbol(tui_buffer_cell(&b, x, y)));
+        }
+        buf_put_byte(out, '\n');
+    }
+    tui_buffer_drop(&b);
+}
+
+static bool shows(const struct buf *shown, const char *text) {
+    return str_find(buf_str(shown), str_from(text)) < shown->len;
+}
+
+// A question's grace gone by: a key answers it.
+static void after_grace(struct tmail_app *app) {
+    app->confirm_at = platform_timer_ms() - TMAIL_AGENT_GRACE;
+}
+
+static void press(struct tmail_app *app, uint32_t c) {
+    tmail_app_on_key(app, tui_key_new(tui_char(c), 0));
+}
+
+static void an_agents_change_waits_for_y_and_z_undoes_it(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    bool ok = false;
+    CHECK(!tmail_agent_reply_answered(reply, &ok, &answer)); // it waits
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_agent);
+    struct buf shown;
+    buf_init(&shown, alloc_heap());
+    screen(&app, 160, 30, &shown);
+    CHECK(shows(&shown, "An AI agent asks"));
+    CHECK(shows(&shown, "Claude Code"));
+    CHECK(shows(&shown, "wants to move 1"));
+    CHECK(shows(&shown, "Lunch tomorrow? · Inbox"));
+    after_grace(&app);
+    press(&app, 'y');
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && ok);
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    CHECK(string_is(yyjson_obj_get(root, "done"), "1 message moved to Trash"));
+    int64_t change_id = yyjson_get_sint(yyjson_obj_get(root, "change"));
+    yyjson_doc_free(doc);
+    CHECK(!listed(&app, "Lunch tomorrow?"));
+    struct tmail_changes changes = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_changes(&app.store, 1, &changes, app.a, &err) == status_ok && changes.len == 1);
+    if (changes.len == 1) {
+        CHECK(str_eq(buf_str(&changes.items[0].who), STR("Claude Code")));
+        CHECK(changes.items[0].id == change_id);
+    }
+    tmail_changes_drop(&changes);
+    CHECK(status_is(&app, "Claude Code: 1 message moved to Trash · z undoes"));
+    press(&app, 'z');
+    CHECK(listed(&app, "Lunch tomorrow?"));
+    tmail_agent_reply_unref(reply);
+    buf_drop(&shown);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+static bool first_flagged(const struct tmail_app *app) {
+    return app->items.len > 0 && app->items.items[0].message.flags.flagged;
+}
+
+static void no_means_no(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "star", &id, ",\"starred\":true");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    after_grace(&app);
+    press(&app, 'n');
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    bool ok = true;
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && !ok);
+    CHECK(str_find(buf_str(&answer), STR("said no")) < answer.len);
+    CHECK(!first_flagged(&app));
+    CHECK(app.confirm == nullptr);
+    tmail_agent_reply_unref(reply);
+    // A key pressed as the question comes up answers nothing: it stays, for a key pressed once it
+    // can be read.
+    first_id(&app, &id);
+    with_id(&request, "Claude Code", "star", &id, ",\"starred\":true");
+    reply = agent_call(&app, request.ptr);
+    press(&app, 'y');
+    buf_clear(&answer);
+    CHECK(!tmail_agent_reply_answered(reply, &ok, &answer)); // too soon to be an answer
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_agent);
+    CHECK(!first_flagged(&app));
+    after_grace(&app);
+    press(&app, 'j');
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && !ok); // any other key is a no
+    CHECK(!first_flagged(&app));
+    tmail_agent_reply_unref(reply);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+static void an_agent_is_told_when_its_undo_isnt_made(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.confirm_agents = false;
+    // On a server: a move is undone once the server says where it went.
+    app.demo = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(&app, request.ptr, &answer));
+    yyjson_doc *doc = parsed(&answer);
+    int64_t change = yyjson_get_sint(yyjson_obj_get(yyjson_doc_get_root(doc), "change"));
+    yyjson_doc_free(doc);
+    CHECK(change > 0);
+    buf_clear(&request);
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"undo_change\",\"change\":%lld}}",
+               (long long)change);
+    buf_put_byte(&request, 0);
+    CHECK(!agent_now(&app, request.ptr, &answer));
+    CHECK(str_find(buf_str(&answer), STR("hasn't reached the server")) < answer.len);
+    struct tmail_change kept;
+    bool found = false;
+    struct tmail_err err;
+    CHECK(tmail_store_change(&app.store, change, &kept, &found, app.a, &err) == status_ok && found);
+    if (found) {
+        CHECK(!kept.undone);
+        tmail_change_drop(&kept);
+    }
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+static void without_asking_a_change_is_made_at_once_and_said(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.confirm_agents = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "set_tag", &id, ",\"tag\":\"Receipts\",\"on\":true");
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(&app, request.ptr, &answer));
+    yyjson_doc *doc = parsed(&answer);
+    CHECK(string_is(yyjson_obj_get(yyjson_doc_get_root(doc), "done"), "1 message tagged receipts"));
+    yyjson_doc_free(doc);
+    // Keys sorted, as serde_json writes a json! object.
+    CHECK(str_starts_with(buf_str(&answer), STR("{\"change\":")));
+    const struct tmail_bufs *tags = &app.items.items[0].message.flags.tags;
+    CHECK(tags->len == 1 && str_eq(buf_str(&tags->items[0]), STR("receipts")));
+    CHECK(status_is(&app, "Claude Code: 1 message tagged receipts · z undoes"));
+    CHECK(app.confirm == nullptr);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+// Refused, saying says.
+static void refused(struct tmail_app *app, const char *request, const char *says) {
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(!agent_now(app, request, &answer));
+    if (str_find(buf_str(&answer), str_from(says)) == answer.len) {
+        (void)fprintf(stderr, "wanted %s, got %.*s\n", says, (int)answer.len, answer.ptr);
+        CHECK(false);
+    }
+    buf_drop(&answer);
+}
+
+static void agents_never_delete_and_keep_to_the_rules(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.confirm_agents = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    CHECK(agent_now(&app, request.ptr, &answer));
+    // From Trash, a move to Trash is a delete for good: never.
+    CHECK(agent_now(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"search_messages\",\"folder\":\"trash\"}}",
+                    &answer));
+    struct buf in_trash;
+    buf_init(&in_trash, alloc_heap());
+    struct buf next;
+    buf_init(&next, alloc_heap());
+    bool more = false;
+    CHECK(ids_of(&answer, &in_trash, &next, &more) > 0);
+    struct buf trashed;
+    buf_init(&trashed, alloc_heap());
+    buf_put(&trashed, str_slice(buf_str(&in_trash), 0, str_find(buf_str(&in_trash), STR("\n"))));
+    with_id(&request, "Claude Code", "move_to_trash", &trashed, "");
+    refused(&app, request.ptr, "only the user deletes mail for good");
+    first_id(&app, &id);
+    with_id(&request, "Claude Code", "move_messages", &id, ",\"folder\":\"Trash\"");
+    refused(&app, request.ptr, "Use move_to_trash");
+    buf_clear(&request);
+    buf_put(&request, STR("{\"client\":\"Claude Code\",\"call\":{\"tool\":\"move_to_trash\",\"ids\":["));
+    for (int k = 0; k < 51; k++) {
+        buf_format(&request, "%s\"%.*s\"", k > 0 ? "," : "", (int)id.len, id.ptr);
+    }
+    buf_put(&request, STR("]}}"));
+    buf_put_byte(&request, 0);
+    refused(&app, request.ptr, "At most 50");
+    refused(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"star\",\"ids\":[\"bm9wZQ\"],\"starred\":true}}",
+            "isn't a message tuimail has");
+    // The user's own changes are theirs to undo.
+    app.focus = tmail_focus_list;
+    press(&app, 's');
+    struct tmail_changes changes = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_changes(&app.store, 1, &changes, app.a, &err) == status_ok && changes.len == 1);
+    int64_t mine = changes.len == 1 ? changes.items[0].id : 0;
+    tmail_changes_drop(&changes);
+    buf_clear(&request);
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"undo_change\",\"change\":%lld}}",
+               (long long)mine);
+    buf_put_byte(&request, 0);
+    refused(&app, request.ptr, "the user's");
+    // An hour's worth of changes is the most.
+    *DECL_PUSH(app.agent_spent, app.a) =
+        (struct tmail_agent_spent){.at = platform_timer_ms(), .count = TMAIL_CHANGES_PER_HOUR, .trash = 0};
+    with_id(&request, "Claude Code", "star", &id, ",\"starred\":true");
+    refused(&app, request.ptr, "in the last hour");
+    // The user can allow more.
+    app.settings.agent_changes_per_hour = 100'000;
+    CHECK(agent_now(&app, request.ptr, &answer));
+    buf_drop(&trashed);
+    buf_drop(&next);
+    buf_drop(&in_trash);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+static void an_agents_name_never_hides_its_question(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    // Halfwidth sound marks: no columns to unicode-width, one each as drawn.
+    struct buf client;
+    buf_init(&client, alloc_heap());
+    for (int k = 0; k < 40; k++) {
+        buf_put(&client, STR("\xEF\xBE\x9E"));
+    }
+    buf_put_byte(&client, 0);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, client.ptr, "move_to_trash", &id, "");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    struct buf shown;
+    buf_init(&shown, alloc_heap());
+    screen(&app, 160, 30, &shown);
+    CHECK(shows(&shown, "(an AI agent, as it calls"));
+    CHECK(shows(&shown, "itself) wants to move 1 message to Trash:"));
+    tmail_agent_reply_unref(reply);
+    buf_drop(&shown);
+    buf_drop(&request);
+    buf_drop(&client);
+    buf_drop(&id);
+    tmail_app_drop(&app);
 }
 
 static void agents_page_through_a_search_with_next(void) {
@@ -284,6 +642,21 @@ static void agents_keep_to_the_users_own_folders(void) {
     buf_put_byte(&request, 0);
     CHECK(!agent_now(&app, request.ptr, &answer));
     CHECK(str_ends_with(buf_str(&answer), STR(" has no folder \"shared/bob/Invoices\": see list_folders")));
+    // Nor moved to, nor to the user's own writing.
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    static const char *const places[] = {"shared/bob/Invoices", "drafts", "sent"};
+    for (size_t k = 0; k < sizeof places / sizeof places[0]; k++) {
+        first_id(&app, &id);
+        struct buf rest;
+        buf_init(&rest, alloc_heap());
+        buf_format(&rest, ",\"folder\":\"%s\"", places[k]);
+        buf_put_byte(&rest, 0);
+        with_id(&request, "Claude Code", "move_messages", &id, rest.ptr);
+        CHECK(!agent_now(&app, request.ptr, &answer));
+        buf_drop(&rest);
+    }
+    buf_drop(&id);
     // An account that isn't there.
     CHECK(!agent_now(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"list_folders\",\"account\":\" nobody\\n\"}}",
                      &answer));
@@ -425,6 +798,12 @@ int main(void) {
     an_agents_search_of_a_folder_never_opened_fetches_it_once();
     agents_keep_to_the_users_own_folders();
     agents_list_accounts_and_changes();
+    an_agents_change_waits_for_y_and_z_undoes_it();
+    no_means_no();
+    an_agent_is_told_when_its_undo_isnt_made();
+    without_asking_a_change_is_made_at_once_and_said();
+    agents_never_delete_and_keep_to_the_rules();
+    an_agents_name_never_hides_its_question();
     agents_turned_off_elsewhere_are_off_here();
     CHECK(alloc_live() == before);
     return check_end("app_agents");

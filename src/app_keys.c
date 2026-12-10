@@ -630,8 +630,9 @@ static void on_picker_key(struct tmail_app *app, struct tui_key_event key) {
 
 static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
     uint64_t now = platform_timer_ms();
-    bool early = now - app->confirm_at < TMAIL_CONFIRM_GRACE;
     struct tmail_confirm *c = app->confirm;
+    // A question that comes up on its own (an agent's) waits longer.
+    bool early = now - app->confirm_at < (c->kind == tmail_confirm_agent ? TMAIL_AGENT_GRACE : TMAIL_CONFIRM_GRACE);
     app->confirm = nullptr;
     bool yes = is_char(key, 'y') && !early;
     bool deleting = c->kind == tmail_confirm_delete || c->kind == tmail_confirm_delete_forever;
@@ -659,10 +660,17 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
         case tmail_confirm_quit:
             app->quit = true;
             break;
+        case tmail_confirm_agent:
+            tmail_app_agent_answer(app, c->ask, true);
+            break;
         }
     } else if (early) {
         app->confirm = c; // a key too soon answers nothing
         return;
+    } else if (c->kind == tmail_confirm_agent) {
+        // Any key but y says no, once there's been time to read it: it comes up on its own, maybe
+        // while keys are being pressed.
+        tmail_app_agent_answer(app, c->ask, false);
     }
     tmail_confirm_drop(c);
     ALLOC_DROP(app->a, c, 1);

@@ -602,6 +602,32 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
                            "lost? Deletes for good are made at the next start."));
         hint = STR(" `y` quit · any other key stays ");
         break;
+    case tmail_confirm_agent: {
+        const struct tmail_app_question *ask = nullptr;
+        for (size_t k = 0; k < app->agent_asks.len && ask == nullptr; k++) {
+            if (app->agent_asks.items[k].id == confirm->ask) {
+                ask = &app->agent_asks.items[k];
+            }
+        }
+        if (ask == nullptr) {
+            buf_drop(&text);
+            return;
+        }
+        title = STR(" An AI agent asks ");
+        // Who asks is what it calls itself: said as such.
+        tmail_fit(buf_str(&ask->who), 40, &text);
+        buf_put(&text, STR(" (an AI agent, as it calls itself) wants to "));
+        buf_put(&text, buf_str(&ask->what));
+        buf_put_byte(&text, ':');
+        for (size_t k = 0; k < ask->which.len; k++) {
+            buf_put(&text, STR("\n  "));
+            tmail_fit(buf_str(&ask->which.items[k]), 70, &text);
+        }
+        buf_put(&text, ask->undoable ? STR("\nYou can undo it later with z.")
+                                     : STR("\nThis can't be undone: each list is told by its own link or address."));
+        hint = STR(" `y` let it · any other key says no ");
+        break;
+    }
     }
     str said = tmail_ui_keep_buf(u, &text);
     size_t width = tmail_cols(said);
