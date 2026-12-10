@@ -780,12 +780,31 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
     case tmail_picker_changes:
         hint = STR(" `Enter` undo · `Esc` close ");
         break;
+    case tmail_picker_links:
+        hint = STR(" `Enter` open · `y` copy · `Esc` close ");
+        break;
+    case tmail_picker_attachments:
+        hint = STR(" `Enter` open · `s` save to Downloads · `Esc` close ");
+        break;
+    }
+    // Links in columns: the site (from the whole URL, never from what the link says), what it says,
+    // then the URL.
+    bool columns = picker->kind == tmail_picker_links && picker->hosts.len == picker->items.len &&
+                   picker->saids.len == picker->items.len;
+    size_t hosts = 0;
+    size_t saids = 0;
+    for (size_t i = 0; columns && i < picker->items.len; i++) {
+        size_t h = tmail_cols(buf_str(&picker->hosts.items[i]));
+        size_t s = tmail_cols(buf_str(&picker->saids.items[i]));
+        hosts = h > hosts ? h : hosts;
+        saids = s > saids ? s : saids;
     }
     size_t widest = 0;
     for (size_t i = 0; i < picker->items.len; i++) {
         size_t w = tmail_cols(buf_str(&picker->items.items[i]));
         widest = w > widest ? w : widest;
     }
+    widest += (hosts > 0 ? hosts + 2 : 0) + (saids > 0 ? saids + 2 : 0);
     size_t hint_cols = cols_without_ticks(hint);
     size_t width = widest + 6;
     size_t title_cols = tmail_cols(buf_str(&picker->title)) + 4;
@@ -805,6 +824,8 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
     size_t keep = rows > 0 ? rows - 1 : 0;
     size_t scroll = picker->selected > keep ? picker->selected - keep : 0;
     size_t room = inner.width > 2 ? inner.width - 2u : 0;
+    size_t host_width = hosts < room / 3 ? hosts : room / 3;
+    size_t said_width = saids < room / 3 ? saids : room / 3;
     struct tui_text text;
     tui_text_init(&text, u->a);
     for (size_t i = scroll; i < picker->items.len && i < scroll + rows; i++) {
@@ -813,9 +834,33 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
         if (chosen) {
             style = tui_style_bg(style, c->selected);
         }
+        str shown = buf_str(&picker->items.items[i]);
+        struct buf row;
+        buf_init(&row, u->a);
+        if (columns) {
+            struct buf host;
+            buf_init(&host, u->a);
+            tmail_fit_end(buf_str(&picker->hosts.items[i]), host_width, &host);
+            tmail_pad(buf_str(&host), host_width, &row);
+            buf_put(&row, STR("  "));
+            if (said_width > 0) {
+                tmail_pad(buf_str(&picker->saids.items[i]), said_width, &row);
+                buf_put(&row, STR("  "));
+            }
+            buf_put(&row, shown);
+            buf_drop(&host);
+            shown = buf_str(&row);
+        } else if (picker->kind == tmail_picker_links && tmail_cols(shown) > room) {
+            // A link is cut from the left: its site stays in view.
+            tmail_link_host(shown, &row);
+            buf_put(&row, STR("  "));
+            buf_put(&row, shown);
+            shown = buf_str(&row);
+        }
         struct buf item;
         buf_init(&item, u->a);
-        tmail_fit(buf_str(&picker->items.items[i]), room, &item);
+        tmail_fit(shown, room, &item);
+        buf_drop(&row);
         buf_put_byte(&item, ' ');
         struct buf padded;
         buf_init(&padded, u->a);
@@ -948,6 +993,14 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         title = STR(" Close the message? ");
         buf_put(&text, STR("Keep it in Drafts to finish later, or throw it away."));
         hint = STR(" `y` save draft · `n` discard · any other key keeps writing ");
+        break;
+    case tmail_confirm_open_attachment:
+        title = STR(" Open this file? ");
+        buf_put(&text, STR("“"));
+        tmail_fit(buf_str(&confirm->name), 60, &text);
+        buf_put(&text, STR("” is a kind of file that can run things on your computer. Open it only if you "
+                           "trust the sender."));
+        hint = STR(" `y` open · any other key cancels ");
         break;
     }
     str said = tmail_ui_keep_buf(u, &text);
