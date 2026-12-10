@@ -919,6 +919,11 @@ static void the_palette_opens_from_slash_and_from_ctrl_p_while_writing(void) {
     tmail_app_on_key(&app, key_of(tui_key_esc));
     CHECK(app.palette == nullptr);
     CHECK(app.composer != nullptr); // Esc closed the palette, not the composer
+    tmail_app_run_command(&app, STR("info"));
+    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_info &&
+          str_eq(app.palette->info.line[0].label, STR("Repo")));
+    press(&app, 'x'); // any key closes it
+    CHECK(app.palette == nullptr && app.composer != nullptr);
     tmail_app_drop(&app);
 }
 
@@ -934,6 +939,12 @@ static void the_palette_finds_a_command_by_name_and_runs_it(void) {
     CHECK(app.composer != nullptr);
     tmail_app_on_key(&app, key_of(tui_key_esc)); // nothing written: it closes
     CHECK(app.composer == nullptr);
+    // Info is in fzt's `:` folder, found by its name.
+    press(&app, '/');
+    type(&app, "info");
+    tmail_app_on_key(&app, key_of(tui_key_enter));
+    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_info);
+    tmail_app_palette_close(&app);
     // A new size lays it out again.
     press(&app, '/');
     app.palette_width = 80;

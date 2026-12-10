@@ -6,10 +6,11 @@
 // tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
 // (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
 // attachments, notifications and the ? popup with its settings tab come in the rest of chunk 11.
-// The setup form, the info panel and the app's archive search aren't ported yet.
+// The setup form and the app's archive search aren't ported yet.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
+#include "buildinfo.h"
 #include "fzt.h"
 #include "language.h"
 #include "tmail.h"
@@ -538,6 +539,7 @@ const struct tmail_command *tmail_command_find(str name);
 enum tmail_palette_kind : uint8_t {
     tmail_palette_open,   // fzt's menu
     tmail_palette_failed, // why fzt refused the menu or a key: any key closes it
+    tmail_palette_info,   // this build's repo, version and age, and where it runs: any key closes it
 };
 struct tmail_palette {
     enum tmail_palette_kind kind;
@@ -546,6 +548,7 @@ struct tmail_palette {
     uint16_t width;              // open: the size fzt lays it out for, the rows' area
     uint16_t height;
     struct buf why; // failed
+    struct buildinfo_lines info; // info
 };
 
 // --- The ? popup (app_help.c) -------------------------------------------------------------------------
@@ -796,6 +799,8 @@ void tmail_app_open_palette(struct tmail_app *app);
 // A key while it's open: fzt's, then the command picked runs.
 void tmail_app_on_palette_key(struct tmail_app *app, struct tui_key_event key);
 void tmail_app_palette_close(struct tmail_app *app);
+// The info command: the panel with this build's repo, version and age, and where it runs.
+void tmail_app_show_info(struct tmail_app *app);
 // After a frame: the palette laid out again for a new size of its rows' area.
 void tmail_app_palette_resize(struct tmail_app *app);
 
