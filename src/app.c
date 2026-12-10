@@ -313,6 +313,7 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     if (e->has_tokens) {
         tmail_tokens_drop(&e->tokens);
     }
+    tmail_founds_drop(&e->found);
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
     }
@@ -1226,6 +1227,14 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_signed_in:
         tmail_app_on_signed_in(app, e);
+        break;
+    case tmail_app_archive_found:
+        job_join(app, e->job);
+        tmail_app_on_archive_found(app, e);
+        break;
+    case tmail_app_archived_read:
+        job_join(app, e->job);
+        tmail_app_on_archived_read(app, e);
         break;
     case tmail_app_moving:
         // The demo isn't the installed mail window.

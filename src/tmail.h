@@ -481,6 +481,8 @@ void tmail_quote(str text, struct buf *out);
 void tmail_short_date(int64_t timestamp, int64_t now, struct buf *out);
 // A date in full, for a message's header: "Sat 11 Oct 2026 10:42"; appended.
 void tmail_long_date(int64_t timestamp, struct buf *out);
+// A day in local time, for the archive's results: 2019-01-03; nothing for no date. Appended.
+void tmail_day_date(int64_t timestamp, struct buf *out);
 // A size as people say it: 980 B, 12 KB, 3.4 MB; appended.
 void tmail_size_said(size_t bytes, struct buf *out);
 

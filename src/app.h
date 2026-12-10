@@ -6,7 +6,7 @@
 // tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
 // (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
 // attachments, notifications and the ? popup with its settings tab come in the rest of chunk 11.
-// The setup form and the app's archive search aren't ported yet.
+// The setup form isn't ported yet.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
@@ -182,10 +182,16 @@ struct tmail_app_reader {
     bool plain; // the plain part (true) or the HTML, chosen with H, when has_plain
     bool has_plain;
     bool marked_read;
+    bool has_archived; // a message from the session's archive, number archived, in no folder here
+    int64_t archived;
 };
+
+// The folder an archived message shows as in the reader (with UID 0, never a real one).
+#define TMAIL_ARCHIVED_FOLDER "Archive (kept by the session)"
 
 enum tmail_prompt_kind : uint8_t {
     tmail_prompt_search,
+    tmail_prompt_archive_search, // words to find in the session's archive
     tmail_prompt_tag,    // a new tag for the app's tagging
     tmail_prompt_attach, // a file for the composer: its full path
 };
@@ -308,6 +314,7 @@ enum tmail_picker_kind : uint8_t {
     tmail_picker_tag,     // a tag for groups (tags, in the items' order), or (the last item) a new one
     tmail_picker_links,       // the reader's links, in order: each one's site (hosts) and what it says (saids)
     tmail_picker_attachments, // the reader's message's attachments, in order
+    tmail_picker_archive,     // archived messages: ids, the archive's numbers, in the items' order
 };
 struct tmail_i64s {
     struct allocator *a;
@@ -491,6 +498,9 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
     tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
+    tmail_app_archive_found,  // job: what the archive has for the words in raw (ok: found), or why not (error)
+    tmail_app_archived_read,  // job: archived message number archived (ok: its bytes in raw), else n 1 for
+                              // none such, or why not in raw
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
 
@@ -621,6 +631,8 @@ struct tmail_app_event {
     struct tmail_tui_events terminal;
     struct tmail_tokens tokens;
     bool has_tokens;
+    struct tmail_founds found;
+    int64_t archived;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -823,6 +835,18 @@ void tmail_app_sign_in(struct tmail_app *app, size_t i);
 void tmail_app_on_sign_in_opened(struct tmail_app *app, str url);
 // A sign-in finished: its tokens (taken from e) go to the account's worker, which checks again.
 void tmail_app_on_signed_in(struct tmail_app *app, struct tmail_app_event *e);
+
+// --- The session's archive (app_archive.c) ----------------------------------------------------------
+
+// The reader shows the archive's copy: what changes mail says it can't, and does nothing.
+bool tmail_app_reading_archive(struct tmail_app *app);
+// The archive searched for query, on a thread of its own: what it has comes as a picker.
+void tmail_app_search_archive(struct tmail_app *app, str query);
+// An archived message fetched from the session, to open in the reader.
+void tmail_app_read_archived(struct tmail_app *app, int64_t message);
+void tmail_app_on_archive_found(struct tmail_app *app, const struct tmail_app_event *e);
+// Opens it in the reader as its own, in no folder: to read, reply to and forward.
+void tmail_app_on_archived_read(struct tmail_app *app, const struct tmail_app_event *e);
 // The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
 // it's freed.
 void tmail_app_sign_in_stop(struct tmail_app *app);

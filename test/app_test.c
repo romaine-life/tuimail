@@ -975,6 +975,60 @@ static void keys_reach_fzt_as_it_names_them(void) {
     CHECK(!tmail_fzt_key(tui_key_new(tui_fkey(1), 0), &k));
 }
 
+// app.rs's without_the_session_there_is_no_archive_to_search, the app's half (agents' is
+// app_agents_test.c's): the command says why, and words searched say so.
+static void without_the_session_there_is_no_archive_to_search(void) {
+    struct tmail_app app;
+    app_new(&app);
+    const struct tmail_command *command = tmail_command_find(STR("search the archive"));
+    CHECK(command != nullptr && str_find(tmail_command_unavailable(&app, command), STR("session")) <
+                                    tmail_command_unavailable(&app, command).len);
+    tmail_app_search_archive(&app, STR("boat"));
+    CHECK(app.status.error && str_find(buf_str(&app.status.text), STR("session")) < app.status.text.len);
+    tmail_app_drop(&app);
+}
+
+// What the archive found comes as a picker, each row its date, sender, subject and where it was.
+static void what_the_archive_has_comes_as_a_picker(void) {
+    struct tmail_app app;
+    app_new(&app);
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_archive_found);
+    e->ok = true;
+    buf_put(&e->raw, STR("boat"));
+    e->found = (struct tmail_founds){.a = alloc_heap()};
+    struct tmail_found *f = DECL_PUSH(e->found, alloc_heap());
+    tmail_found_init(f, alloc_heap());
+    f->id = 7;
+    buf_put(&f->sender, STR("Ann Lee"));
+    buf_put(&f->subject, STR("Boat insurance"));
+    struct tmail_place *place = DECL_PUSH(f->places, alloc_heap());
+    *place = (struct tmail_place){.still = false};
+    buf_init(&place->account, alloc_heap());
+    buf_put(&place->account, buf_str(&app.accounts.items[0].id));
+    buf_init(&place->folder, alloc_heap());
+    buf_put(&place->folder, STR("INBOX"));
+    tmail_app_on_archive_found(&app, e);
+    tmail_app_event_free(e);
+    CHECK(app.picker != nullptr && app.picker->kind == tmail_picker_archive);
+    if (app.picker != nullptr) {
+        CHECK(app.picker->ids.len == 1 && app.picker->ids.items[0] == 7);
+        str row = buf_str(&app.picker->items.items[0]);
+        CHECK(str_starts_with(row, STR("no date  Ann Lee  Boat insurance  (")));
+        CHECK(str_find(row, STR(" · INBOX, deleted there)")) < row.len);
+        CHECK(str_eq(buf_str(&app.picker->title), STR(" The archive: boat ")));
+    }
+    // Nothing found is said.
+    e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_archive_found);
+    e->ok = true;
+    buf_put(&e->raw, STR("kayak"));
+    tmail_app_on_archive_found(&app, e);
+    tmail_app_event_free(e);
+    CHECK(status_is(&app, "The archive has nothing for kayak"));
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -1012,6 +1066,8 @@ int main(void) {
     the_palette_opens_from_slash_and_from_ctrl_p_while_writing();
     the_palette_finds_a_command_by_name_and_runs_it();
     keys_reach_fzt_as_it_names_them();
+    without_the_session_there_is_no_archive_to_search();
+    what_the_archive_has_comes_as_a_picker();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_test");

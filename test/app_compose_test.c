@@ -479,6 +479,57 @@ static void the_composer_is_drawn_in_place_of_the_panes(void) {
     tmail_app_drop(&app);
 }
 
+// app.rs's an_archived_message_is_read_and_answered_but_never_changed: the archive's copy opens in
+// the reader as its own; what changes mail says it can't, and a reply marks nothing answered.
+static bool same_flags(const struct tmail_app *app, const bool *seen, const bool *flagged, size_t n) {
+    for (size_t i = 0; i < n && i < app->items.len; i++) {
+        if (app->items.items[i].message.flags.seen != seen[i] || app->items.items[i].message.flags.flagged != flagged[i]) {
+            return false;
+        }
+    }
+    return app->items.len == n;
+}
+
+static void an_archived_message_is_read_and_answered_but_never_changed(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_archived_read);
+    e->ok = true;
+    e->archived = 7;
+    buf_put(&e->raw, STR("From: Ann Lee <ann@example.com>\r\nTo: demo@example.com\r\nSubject: Boat insurance\r\n"
+                         "Message-ID: <boat@example.com>\r\nDate: Thu, 3 Jan 2019 10:00:00 +0000\r\n\r\n"
+                         "The renewal is attached.\r\n"));
+    tmail_app_on_archived_read(&app, e);
+    tmail_app_event_free(e);
+    CHECK(app.reader != nullptr && app.reader->has_archived && app.reader->archived == 7);
+    CHECK(app.focus == tmail_focus_reader);
+    enum : size_t { MAX_ITEMS = 64 };
+    bool seen[MAX_ITEMS];
+    bool flagged[MAX_ITEMS];
+    size_t n = app.items.len < MAX_ITEMS ? app.items.len : MAX_ITEMS;
+    for (size_t i = 0; i < n; i++) {
+        seen[i] = app.items.items[i].message.flags.seen;
+        flagged[i] = app.items.items[i].message.flags.flagged;
+    }
+    const char *keys = "sdetm";
+    for (size_t k = 0; keys[k] != 0; k++) {
+        press(&app, (unsigned char)keys[k]);
+        CHECK(app.confirm == nullptr && app.picker == nullptr); // it asked nothing
+    }
+    CHECK(app.has_status && str_find(buf_str(&app.status.text), STR("archive's copy")) < app.status.text.len);
+    CHECK(same_flags(&app, seen, flagged, n));
+    // A reply is written from it, and marks nothing answered when sent.
+    press(&app, 'r');
+    CHECK(wait_for_composer(&app));
+    if (app.composer != nullptr) {
+        CHECK(draft_says(&app, "Ann Lee <ann@example.com>", "Re: Boat insurance"));
+        CHECK(!app.composer->replying.has);
+    }
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     size_t before = alloc_live();
     a_reply_is_written_and_sent_in_the_demo();
@@ -489,6 +540,7 @@ int main(void) {
     a_download_that_failed_drops_the_reply_waiting_for_it();
     files_are_attached_by_their_full_path();
     the_composer_is_drawn_in_place_of_the_panes();
+    an_archived_message_is_read_and_answered_but_never_changed();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_compose_test");

@@ -1702,6 +1702,14 @@ void tmail_long_date(int64_t timestamp, struct buf *out) {
                (long long)at.year, at.hour, at.minute);
 }
 
+void tmail_day_date(int64_t timestamp, struct buf *out) {
+    if (timestamp <= 0 || !in_range(timestamp)) {
+        return;
+    }
+    struct civil at = civil_of(timestamp);
+    buf_format(out, "%04lld-%02d-%02d", (long long)at.year, at.month, at.day);
+}
+
 void tmail_size_said(size_t bytes, struct buf *out) {
     if (bytes < 1000) {
         buf_format(out, "%zu B", bytes);

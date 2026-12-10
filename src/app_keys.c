@@ -490,6 +490,9 @@ static void prompt_enter(struct tmail_app *app) {
     case tmail_prompt_search:
         tmail_app_run_search(app, tmail_trim(buf_str(&text)));
         break;
+    case tmail_prompt_archive_search:
+        tmail_app_search_archive(app, tmail_trim(buf_str(&text)));
+        break;
     case tmail_prompt_attach:
         tmail_app_attach(app, buf_str(&text));
         break;
@@ -607,6 +610,11 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
     case tmail_picker_links:
     case tmail_picker_attachments:
         break; // tmail_app_picked
+    case tmail_picker_archive:
+        if (n < p->ids.len) {
+            tmail_app_read_archived(app, p->ids.items[n]);
+        }
+        break;
     case tmail_picker_changes: {
         if (n >= p->ids.len) {
             break;
@@ -933,7 +941,8 @@ void tmail_app_run_command(struct tmail_app *app, str name) {
         tmail_app_show_info(app);
         break;
     case tmail_command_search_archive:
-        // The archive's search is the next PR (ORD-362).
+        tmail_app_prompt_close(app);
+        app->prompt = tmail_app_prompt_new(app, tmail_prompt_archive_search, 0, STR(""));
         break;
     }
 }

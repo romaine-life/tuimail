@@ -734,6 +734,9 @@ void tmail_app_change_flag(struct tmail_app *app, const struct tmail_key *keys, 
 }
 
 void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag) {
+    if (tmail_app_reading_archive(app)) {
+        return;
+    }
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
     struct tmail_flags flags;
@@ -792,6 +795,9 @@ static int list_u32_order(const void *x, const void *y) {
 }
 
 void tmail_app_pick_tag(struct tmail_app *app) {
+    if (tmail_app_reading_archive(app)) {
+        return;
+    }
     struct allocator *a = app->a;
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
@@ -1447,6 +1453,9 @@ void tmail_app_ask_next_delete(struct tmail_app *app) {
 }
 
 void tmail_app_delete(struct tmail_app *app) {
+    if (tmail_app_reading_archive(app)) {
+        return;
+    }
     struct allocator *a = app->a;
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
@@ -1544,6 +1553,9 @@ void tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
 }
 
 void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) {
+    if (tmail_app_reading_archive(app)) {
+        return;
+    }
     struct allocator *a = app->a;
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
@@ -1588,6 +1600,9 @@ void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) 
 }
 
 void tmail_app_pick_folder(struct tmail_app *app) {
+    if (tmail_app_reading_archive(app)) {
+        return;
+    }
     struct allocator *a = app->a;
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
