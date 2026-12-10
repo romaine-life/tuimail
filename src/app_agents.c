@@ -109,6 +109,22 @@ static void agents_answer(struct tmail_agent_reply *reply, bool ok, const struct
     }
 }
 
+// A notification from agent who, "AI agent {who}" so it can't pass for a sender's mail: what it did
+// or asks, said then text.
+static void agents_note(struct tmail_app *app, str who, str said, str text) {
+    struct buf from;
+    buf_init(&from, app->a);
+    buf_put(&from, STR("AI agent "));
+    buf_put(&from, who);
+    struct buf subject;
+    buf_init(&subject, app->a);
+    buf_put(&subject, said);
+    buf_put(&subject, text);
+    tmail_notifier_add(&app->notifier, STR(""), buf_str(&from), buf_str(&subject));
+    buf_drop(&subject);
+    buf_drop(&from);
+}
+
 // --- Listening ---------------------------------------------------------------------------------------
 
 static void agents_sink(void *self, struct tmail_agent_request *request, struct tmail_agent_reply *reply) {
@@ -1321,7 +1337,7 @@ void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_even
     struct buf shown;
     buf_init(&shown, app->a);
     tmail_shown(buf_str(&e->raw), &shown);
-    // The Rust says so in a notification too, from "AI agent {who}": notify's piece (ORD-362).
+    agents_note(app, buf_str(&e->who), STR("saved "), buf_str(&shown));
     tmail_app_infof(app, "%.*s saved %.*s", (int)e->who.len, e->who.ptr, (int)shown.len, shown.ptr);
     struct buf size;
     buf_init(&size, app->a);
@@ -1573,11 +1589,11 @@ static void agents_unsubscribe_done(struct tmail_app *app, uint64_t batch, size_
     }
     decl_json_array_end(&w);
     decl_json_object_end(&w);
-    // Said in a notification too once notify.rs is ported (ORD-362).
     struct buf said;
     buf_init(&said, app->a);
     buf_format(&said, "unsubscribed from the lists of %zu of ", made);
     tmail_plural(total, STR("message"), &said);
+    tmail_notifier_add(&app->notifier, STR(""), buf_str(&u->who), buf_str(&said));
     tmail_app_infof(app, "%.*s: %.*s", (int)u->who.len, u->who.ptr, (int)said.len, said.ptr);
     tmail_agent_answer_ok(u->reply, buf_str(&out));
     buf_drop(&said);
@@ -2496,7 +2512,9 @@ static void agents_plan_lines(struct tmail_app *app, const struct agents_plan *p
 
 // Makes an agent's change, as the user's keys would: kept as a change that's the agent's, which z
 // undoes. out: the answer's JSON, or why not.
-static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out) {
+// Makes p's change as one change by who, said on the status line; its answer in out, and what was
+// done appended to done (unless nullptr).
+static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out, struct buf *done_out) {
     int64_t before = 0;
     (void)tmail_app_keep_change(app, &before);
     size_t count = agents_plan_count(p);
@@ -2523,6 +2541,9 @@ static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, 
         buf_put(&done, buf_str(&what));
         decl_json_string(&w, buf_str(&done));
         decl_json_object_end(&w);
+        if (done_out != nullptr) {
+            buf_put(done_out, buf_str(&done));
+        }
         buf_drop(&done);
         buf_drop(&what);
         return true;
@@ -2585,6 +2606,9 @@ static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, 
     decl_json_key(&w, STR("done"));
     decl_json_string(&w, buf_str(&done));
     decl_json_object_end(&w);
+    if (done_out != nullptr) {
+        buf_put(done_out, buf_str(&done));
+    }
     buf_drop(&done);
     return true;
 }
@@ -2621,7 +2645,11 @@ static void agents_change(struct tmail_app *app, struct tmail_agent_request *req
     if (!agents_plan(app, &request->call, &plan, &out)) {
         tmail_agent_answer_error(reply, buf_str(&out));
     } else if (app->settings.confirm_agents) {
-        // Said in a notification too once notify.rs is ported (ORD-362); until then the question.
+        struct buf asks;
+        buf_init(&asks, app->a);
+        buf_format(&asks, "asks to %.*s: answer in tuimail", (int)plan.what.len, plan.what.ptr);
+        agents_note(app, buf_str(&who), STR(""), buf_str(&asks));
+        buf_drop(&asks);
         struct tmail_app_question *ask = DECL_PUSH(app->agent_asks, app->a);
         *ask = (struct tmail_app_question){
             .id = ++app->next_ask,
@@ -2643,7 +2671,13 @@ static void agents_change(struct tmail_app *app, struct tmail_agent_request *req
         agents_unsubscribe(app, buf_str(&who), &plan.keys, reply);
         reply = nullptr;
     } else {
-        bool ok = agents_apply(app, buf_str(&who), &plan, &out);
+        struct buf done;
+        buf_init(&done, app->a);
+        bool ok = agents_apply(app, buf_str(&who), &plan, &out, &done);
+        if (ok) {
+            tmail_notifier_add(&app->notifier, STR(""), buf_str(&who), buf_str(&done));
+        }
+        buf_drop(&done);
         agents_answer(reply, ok, &out);
     }
     buf_drop(&out);
@@ -2708,7 +2742,7 @@ void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes) {
             agents_unsubscribe(app, buf_str(&ask.who), &plan.keys, ask.reply);
             ask.reply = nullptr;
         } else if (ok) {
-            ok = agents_apply(app, buf_str(&ask.who), &plan, &out);
+            ok = agents_apply(app, buf_str(&ask.who), &plan, &out, nullptr);
         }
         agents_plan_drop(&plan);
     } else {

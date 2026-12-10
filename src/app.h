@@ -463,13 +463,6 @@ struct tmail_status {
     uint64_t at;
 };
 
-// New mail to announce (notify.rs's, chunk 11): who it's from and what about, for each one.
-struct tmail_announced {
-    size_t account;
-    struct tmail_bufs senders;
-    struct tmail_bufs subjects;
-};
-
 // What the app hears on its queue.
 enum tmail_app_event_kind : uint8_t {
     tmail_app_worker,   // account (by id): event
@@ -623,7 +616,8 @@ struct tmail_app {
     struct tmail_jobs jobs; // layouts and previews made in the background
     struct tmail_app_place place;
     struct tmail_status status;
-    struct tmail_announced announced;   // new mail for notify (chunk 11)
+    struct tmail_notifier notifier;     // new mail and agents' doings to tell, on the tick
+    struct tui_terminal *terminal;      // where notifications go: the run's (nullptr: nowhere)
     struct tmail_colors colors;
     struct tmail_change change;  // the change being made, kept once its key is done
     struct tmail_settings settings;
