@@ -1,0 +1,119 @@
+// tuimail's save (ORD-707, kb c-world-app-save-in-the-language): where the person was and what
+// they were writing, which nothing else keeps. The mail, the folders, the accounts and the
+// settings are in tuimail.db, accounts.toml and settings.toml, and a start reads them again.
+// Written at a stopping spot after each change (src/saved.c), never on a timer.
+//
+// Nothing in it names this PC: an account is its id in accounts.toml, never its place in the
+// list, and a message is its account, folder, UIDVALIDITY and UID. A restore never fails on it:
+// an account or folder that is gone falls back to all inboxes, a message that is gone (or a
+// folder made again on the server, another UIDVALIDITY) to none, and a reply whose message is
+// gone marks nothing answered once it's sent.
+syntax = "proto3";
+
+package tuimail;
+
+// A message kept on a server. uidvalidity 0: not known, taken as still meaning it.
+message Message {
+  string account = 1; // the account's id
+  string folder = 2;  // its name on the server
+  uint32 uidvalidity = 3;
+  uint32 uid = 4;
+}
+
+// What the list shows: every account's inbox together, or an account's folder.
+message Place {
+  bool all_inboxes = 1;
+  string account = 2;
+  string folder = 3;
+}
+
+enum Focus {
+  FOCUS_LIST = 0;
+  FOCUS_SIDEBAR = 1;
+  FOCUS_READER = 2;
+}
+
+// A row of the sidebar.
+enum RowKind {
+  ROW_ALL_INBOXES = 0;
+  ROW_ACCOUNT = 1;
+  ROW_FOLDER = 2;
+  ROW_ADD = 3;
+}
+message Row {
+  RowKind kind = 1;
+  string account = 2; // ROW_ACCOUNT and ROW_FOLDER
+  string folder = 3;  // ROW_FOLDER
+}
+
+// The message open in the reader. One from the session's archive isn't kept.
+message Reader {
+  Message message = 1;
+  uint64 scroll = 2;
+  bool chosen = 3; // the plain part or the HTML was chosen with H
+  bool plain = 4;  // chosen: the plain part
+}
+
+enum ComposeKind {
+  COMPOSE_NEW = 0;
+  COMPOSE_REPLY = 1;
+  COMPOSE_FORWARD = 2;
+  COMPOSE_DRAFT = 3;
+}
+
+enum Field {
+  FIELD_FROM = 0;
+  FIELD_TO = 1;
+  FIELD_CC = 2;
+  FIELD_BCC = 3;
+  FIELD_SUBJECT = 4;
+  FIELD_FILES = 5;
+  FIELD_BODY = 6;
+}
+
+// A file attached: its bytes as they were read when it was attached, which are what's sent.
+message File {
+  bool on_disk = 1;
+  string path = 2; // the draft's own words: the path it was attached from
+  string name = 3;
+  string mime = 4;
+  bytes bytes = 5;
+}
+
+// The message being written.
+message Composer {
+  string account = 1; // the account it's from, by its id
+  ComposeKind kind = 2;
+  string to = 3;
+  string cc = 4;
+  string bcc = 5;
+  string subject = 6;
+  string body = 7;
+  Field field = 8;
+  uint32 body_row = 9; // the cursor in the text
+  uint32 body_col = 10;
+  repeated File files = 11;
+  uint64 attachment = 12; // the file the cursor is on in the Files row
+  string in_reply_to = 13;
+  string references = 14;
+  Message replying = 15; // marked answered once it's sent
+  Message draft_of = 16; // deleted once it's sent or saved again
+  // The fields as they were when it opened (tmail_draft_print): whether it changed since.
+  uint64 start = 17;
+  // Sent, and the server hadn't said it took it: it may have gone.
+  bool sending = 18;
+}
+
+message Save {
+  Place place = 1;
+  Focus focus = 2;
+  Message selected = 3; // the list's cursor; unset: the top
+  uint64 list_scroll = 4;
+  Row sidebar = 5;
+  repeated string collapsed = 6; // accounts whose folders the sidebar hides, by id
+  bool searching = 7;
+  string search = 8;
+  repeated Message marked = 9; // with Space
+  Reader reader = 10;
+  Composer composer = 11;
+}

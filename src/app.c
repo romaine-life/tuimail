@@ -689,6 +689,7 @@ static void account_drop(struct tmail_app_account *acc) {
 }
 
 void tmail_app_drop(struct tmail_app *app) {
+    tmail_saved_close(app);
     // First: its connections post to the queue.
     if (app->agents != nullptr) {
         tmail_agent_listener_stop(app->agents);
