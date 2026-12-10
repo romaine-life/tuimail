@@ -165,6 +165,8 @@ void tmail_picker_drop(struct tmail_picker *p) {
     tmail_bufs_drop(&p->tags);
     buf_drop(&p->title);
     tmail_bufs_drop(&p->items);
+    tmail_bufs_drop(&p->hosts);
+    tmail_bufs_drop(&p->saids);
 }
 
 void tmail_confirm_drop(struct tmail_confirm *c) {
@@ -175,6 +177,7 @@ void tmail_confirm_drop(struct tmail_confirm *c) {
     buf_drop(&c->subject);
     tmail_bufs_drop(&c->recipients);
     tmail_bufs_drop(&c->files);
+    buf_drop(&c->name);
 }
 
 static void confirms_drop(struct tmail_confirms *list) {
@@ -1121,6 +1124,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_sent:
         job_join(app, e->job);
         tmail_app_on_sent(app, e);
+        break;
+    case tmail_app_extracted:
+        job_join(app, e->job);
+        tmail_app_on_extracted(app, e);
         break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));

@@ -303,6 +303,8 @@ enum tmail_picker_kind : uint8_t {
     tmail_picker_move_to, // where to move uids of account's folder: targets, in the items' order
     tmail_picker_changes, // changes to undo: ids, in the items' order
     tmail_picker_tag,     // a tag for groups (tags, in the items' order), or (the last item) a new one
+    tmail_picker_links,       // the reader's links, in order: each one's site (hosts) and what it says (saids)
+    tmail_picker_attachments, // the reader's message's attachments, in order
 };
 struct tmail_i64s {
     struct allocator *a;
@@ -322,6 +324,8 @@ struct tmail_picker {
     struct tmail_bufs tags;
     struct buf title;
     struct tmail_bufs items;
+    struct tmail_bufs hosts; // links': the site, from the whole URL
+    struct tmail_bufs saids; // links': what each says in the message ("" for nothing)
     size_t selected;
 };
 void tmail_picker_drop(struct tmail_picker *p);
@@ -334,6 +338,7 @@ enum tmail_confirm_kind : uint8_t {
     tmail_confirm_open_link,      // a list's unsubscribe page (url), U's or an agent's (asked_by)
     tmail_confirm_send,           // the composer's message (print), to every one of recipients, with files
     tmail_confirm_close_composer, // something written: y keeps it in Drafts, n throws it away
+    tmail_confirm_open_attachment, // a kind of file that asks first: the reader's attachment index, name
 };
 struct tmail_confirm {
     enum tmail_confirm_kind kind;
@@ -341,9 +346,11 @@ struct tmail_confirm {
     size_t account;
     struct buf folder;
     uint32_t uidvalidity;
+    uint32_t index; // an attachment's, among its message's
     struct tmail_u32s uids;
     size_t waiting;
     struct buf url;
+    struct buf name; // an attachment's, as listed
     struct buf asked_by; // the agent that asked, when asked
     bool asked;
     uint64_t print;           // what a send's y sends: tmail_app_send_print of the draft and account
@@ -474,6 +481,8 @@ enum tmail_app_event_kind : uint8_t {
                             // draft_of
     tmail_app_sent,         // job: the composer's message sent from account (its id), or why not
                             // (error); the copy for Sent (raw), to, replying, draft_of
+    tmail_app_extracted,    // job: an attachment saved (ok; its path in raw) or why not (error), to
+                            // open (open, confirmed: said yes to)
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -497,6 +506,8 @@ struct tmail_app_event {
     size_t n;
     bool ok;
     bool mailed;
+    bool open;
+    bool confirmed;
     bool has_draft;
     enum tmail_compose_kind compose_kind;
     struct buf raw;
@@ -887,6 +898,19 @@ void tmail_app_save_draft(struct tmail_app *app);
 void tmail_app_attach(struct tmail_app *app, str path);
 // A paste into the composer: a file dropped on the window attaches it (outside the text).
 void tmail_app_composer_paste(struct tmail_app *app, str pasted);
+
+// o: the reader's links, to open or copy.
+void tmail_app_pick_link(struct tmail_app *app);
+// A and w: the reader's message's attachments, to open or save.
+void tmail_app_pick_attachment(struct tmail_app *app);
+// Enter, s or y (key) on the links or attachments picker p, taken from the app.
+void tmail_app_picked(struct tmail_app *app, const struct tmail_picker *p, struct tui_key_event key);
+// Saves attachment index of the reader's message, listed as listed, to the downloads folder; with
+// open, into tuimail's own opened/ folder, then opens it (confirmed: said yes to).
+void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool open, bool confirmed);
+void tmail_app_on_extracted(struct tmail_app *app, const struct tmail_app_event *e);
+// Copies text to the clipboard, and says so.
+void tmail_app_copy(struct tmail_app *app, str text);
 void tmail_app_on_drafted(struct tmail_app *app, struct tmail_app_event *e);
 void tmail_app_on_sent(struct tmail_app *app, struct tmail_app_event *e);
 // The server took (or didn't: error) append id into folder.

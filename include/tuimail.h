@@ -210,6 +210,17 @@ bool tmail_maybe_remote(str path);
 // A path as it can be printed (it may come from a file), appended to out: tmail_clean's.
 void tmail_shown(str path, struct buf *out);
 
+// --- Files saved from mail and opened (tools.c) -------------------------------------------------------
+
+// Whether a file called name opens without asking: pictures, sound, video, PDF and plain text.
+bool tmail_safe_to_open(str name);
+// Saves bytes as name in dir (made if missing), under a name not taken yet ("x (1).pdf"), readable
+// only by you, marked as from the internet; its path appended to saved.
+STATUS enum status tmail_save_new(str dir, str name, str bytes, struct buf *saved, struct error *err);
+// Marks a downloaded file as from the internet, as browsers do (Windows' Zone.Identifier), so the
+// system's own checks apply when it's opened. Best effort.
+void tmail_mark_downloaded(str path);
+
 // --- Accounts (account.c) ----------------------------------------------------------------------------
 //
 // accounts.toml in the data folder: one [[account]] table each, written by the setup screen or by

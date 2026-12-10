@@ -425,8 +425,12 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
         step_message(app, 1);
     } else if (is_char(key, 'K') || is_char(key, 'p')) {
         step_message(app, -1);
+    } else if (is_char(key, 'o')) {
+        tmail_app_pick_link(app);
     } else if (is_char(key, 'U')) {
         tmail_app_unsubscribe_here(app);
+    } else if (is_char(key, 'A') || is_char(key, 'w')) {
+        tmail_app_pick_attachment(app);
     } else if (is_char(key, 'H')) {
         bool now_plain = r->has_plain ? r->plain : app->settings.prefer_plain;
         r->plain = !now_plain;
@@ -440,7 +444,6 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_reader_close(app);
         }
     }
-    // o, U, A and w (links, unsubscribing, attachments) are chunk 11's.
 }
 
 // --- The prompt -----------------------------------------------------------------------------------
@@ -593,6 +596,9 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
         tmail_app_tag(app, &p->groups, tag, !(all && count > 0));
         break;
     }
+    case tmail_picker_links:
+    case tmail_picker_attachments:
+        break; // tmail_app_picked
     case tmail_picker_changes: {
         if (n >= p->ids.len) {
             break;
@@ -627,10 +633,11 @@ static void on_picker_key(struct tmail_app *app, struct tui_key_event key) {
         p->selected = last;
     } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y')) {
         app->picker = nullptr; // taken: what it does may open another
-        if (k == tui_key_enter) {
+        if (p->kind == tmail_picker_links || p->kind == tmail_picker_attachments) {
+            tmail_app_picked(app, p, key);
+        } else if (k == tui_key_enter) {
             picker_enter(app, p);
         }
-        // s and y save an attachment and copy a link: chunk 11's pickers.
         tmail_picker_drop(p);
         ALLOC_DROP(app->a, p, 1);
     }
@@ -682,6 +689,9 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
             break;
         case tmail_confirm_close_composer:
             tmail_app_save_draft(app);
+            break;
+        case tmail_confirm_open_attachment:
+            tmail_app_extract(app, c->index, buf_str(&c->name), true, true);
             break;
         }
     } else if (early) {
