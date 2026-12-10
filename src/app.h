@@ -398,12 +398,16 @@ struct tmail_agent_spents {
     size_t cap;
 };
 
-// An agent's read waiting for its message to download (app.rs's AgentRead, Wants::Text).
+// An agent's read waiting for its message to download (app.rs's AgentRead): for its text
+// (Wants::Text), or to save one of its attachments (save: Wants::Save, index, who).
 struct tmail_app_agent_read {
     struct tmail_key key;
     size_t max;                      // the most of its text to give
     struct tmail_agent_reply *reply; // the app's reference
     uint64_t at;                     // platform_timer_ms when asked
+    size_t index;
+    struct buf who;
+    bool save;
 };
 struct tmail_app_agent_reads {
     struct allocator *a;
@@ -483,6 +487,8 @@ enum tmail_app_event_kind : uint8_t {
                             // (error); the copy for Sent (raw), to, replying, draft_of
     tmail_app_extracted,    // job: an attachment saved (ok; its path in raw) or why not (error), to
                             // open (open, confirmed: said yes to)
+    tmail_app_agent_saved,  // an agent's attachment saved (ok; its path in raw, its name in name, n
+                            // bytes) or why not (error), for who; reply: the event's reference
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -511,6 +517,8 @@ struct tmail_app_event {
     bool has_draft;
     enum tmail_compose_kind compose_kind;
     struct buf raw;
+    struct buf name;
+    struct buf who;
     struct tmail_draft draft;
     struct tmail_kept replying;
     struct tmail_kept draft_of;
@@ -598,6 +606,7 @@ struct tmail_app {
     struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
     struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
     struct tmail_agent_spents archive_reads; // agents' reads of the archive in the last hour
+    struct tmail_agent_spents agent_saves;   // attachments agents saved in the last hour
     struct tmail_app_unsubscribes agent_unsubscribes; // agents' unsubscribes on their way
     uint64_t next_unsubscribe;
     struct tmail_agent_spents agent_unsubscribed; // messages agents unsubscribed from, and when
@@ -862,6 +871,8 @@ void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uin
 uint64_t tmail_app_job_id(struct tmail_app *app);
 // An agent's one click or message to a list, done or not (a tmail_app_unsubscribed event).
 void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e);
+// An agent's attachment saved, or not: said, and answered.
+void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_event *e);
 // A copy of what was sent, in Sent (raw): kept here in the demo, appended on the server unless the
 // account says not.
 void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw);

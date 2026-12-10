@@ -1333,6 +1333,177 @@ static void agents_turned_off_elsewhere_are_off_here(void) {
     buf_drop(&dir);
 }
 
+// --- Saving attachments (chunk 11) -------------------------------------------------------------------
+
+static const char *const package =
+    "From: a@b.c\r\nSubject: The package\r\nMessage-ID: <p@b.c>\r\n"
+    "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n"
+    "--b\r\nContent-Type: text/plain\r\n\r\nHere it is\r\n"
+    "--b\r\nContent-Type: application/zip\r\n"
+    "Content-Disposition: attachment; filename=\"pkg.zip\"\r\n"
+    "Content-Transfer-Encoding: base64\r\n\r\nUEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==\r\n--b--\r\n";
+
+// The package in the first account's inbox as uid, its text kept here or not, and its id.
+static void package_at(struct tmail_app *app, uint32_t uid, bool cached, struct buf *id) {
+    str account = buf_str(&app->accounts.items[0].id);
+    str raw = str_from(package);
+    struct tmail_header header;
+    tmail_header_init(&header, alloc_heap());
+    tmail_summarize(raw, &header.summary, alloc_heap());
+    header.uid = uid;
+    header.size = (uint32_t)raw.len;
+    struct tmail_err err;
+    CHECK(tmail_store_add_headers(&app->store, account, STR("INBOX"), &header, 1, &err) == status_ok);
+    tmail_summary_drop(&header.summary);
+    if (cached) {
+        CHECK(tmail_store_save_body(&app->store, account, STR("INBOX"), uid, raw, &err) == status_ok);
+    }
+    buf_clear(id);
+    tmail_app_agent_id(app, 0, STR("INBOX"), uid, id);
+}
+
+static void save_call(struct buf *out, const struct buf *id, size_t index) {
+    buf_clear(out);
+    buf_format(out, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"save_attachment\",\"id\":\"%.*s\",\"index\":%zu}}",
+               (int)id->len, id->ptr, index);
+    buf_put_byte(out, 0);
+}
+
+// A private folder of the test's own under the temp folder, its path in out.
+static void save_dir(const char *name, struct buf *out) {
+    struct buf tmp;
+    buf_init(&tmp, alloc_heap());
+    platform_temp_dir(&tmp);
+    struct buf leaf;
+    buf_init(&leaf, alloc_heap());
+    buf_format(&leaf, "%s-%u", name, (unsigned)platform_process_id());
+    buf_clear(out);
+    platform_path_join(out, buf_str(&tmp), buf_str(&leaf));
+    buf_drop(&leaf);
+    buf_drop(&tmp);
+}
+
+// An agent saves an attachment by the index read_message lists it under: into the downloads folder,
+// never over a file there, said on the screen; a wrong index or the demo saves nothing.
+static void agents_save_an_attachment_read_message_lists(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    package_at(&app, 77002, true, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    save_call(&request, &id, 0);
+    CHECK(!agent_now(&app, request.ptr, &answer) && str_find(buf_str(&answer), STR("demo")) < answer.len);
+
+    app.demo = false;
+    struct buf dir;
+    buf_init(&dir, alloc_heap());
+    save_dir("tuimail-agent-save", &dir);
+    app.settings.downloads.some = true;
+    buf_init(&app.settings.downloads.value, app.a); // unset, it owned nothing
+    buf_put(&app.settings.downloads.value, buf_str(&dir));
+    buf_clear(&request);
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_message\",\"id\":\"%.*s\"}}",
+               (int)id.len, id.ptr);
+    buf_put_byte(&request, 0);
+    struct tmail_agent_reply *read = agent_call(&app, request.ptr);
+    bool ok = false;
+    CHECK(answer_of(&app, read, &ok, &answer) && ok);
+    tmail_agent_reply_unref(read);
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *first = yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(doc), "attachments"), 0);
+    CHECK(yyjson_get_uint(yyjson_obj_get(first, "index")) == 0 && string_is(yyjson_obj_get(first, "name"), "pkg.zip"));
+    yyjson_doc_free(doc);
+
+    const char *const expected[] = {"pkg.zip", "pkg (1).zip"};
+    struct buf want;
+    buf_init(&want, alloc_heap());
+    struct buf bytes;
+    buf_init(&bytes, alloc_heap());
+    struct error err;
+    save_call(&request, &id, 0);
+    for (size_t k = 0; k < 2; k++) {
+        app.has_status = false;
+        struct tmail_agent_reply *saved = agent_call(&app, request.ptr);
+        CHECK(answer_of(&app, saved, &ok, &answer) && ok);
+        tmail_agent_reply_unref(saved);
+        CHECK(str_starts_with(buf_str(&answer), STR("{\"name\":\"pkg.zip\",\"saved\":")));
+        doc = parsed(&answer);
+        yyjson_val *path = yyjson_obj_get(yyjson_doc_get_root(doc), "saved");
+        buf_clear(&want);
+        platform_path_join(&want, buf_str(&dir), str_from(expected[k]));
+        CHECK(yyjson_is_str(path) && str_eq((str){yyjson_get_str(path), yyjson_get_len(path)}, buf_str(&want)));
+        yyjson_doc_free(doc);
+        buf_clear(&bytes);
+        CHECK(platform_file_read(buf_str(&want), &bytes, &err) == status_ok && bytes.len == 22);
+        CHECK(app.has_status && str_find(buf_str(&app.status.text), STR("Claude Code saved ")) < app.status.text.len);
+    }
+    save_call(&request, &id, 1);
+    struct tmail_agent_reply *wrong = agent_call(&app, request.ptr);
+    CHECK(answer_of(&app, wrong, &ok, &answer) && !ok);
+    CHECK(str_find(buf_str(&answer), STR("1 attachments")) < answer.len);
+    tmail_agent_reply_unref(wrong);
+    buf_clear(&want);
+    platform_path_join(&want, buf_str(&dir), STR("pkg (2).zip"));
+    CHECK(!platform_file_exists(buf_str(&want)));
+    CHECK(platform_dir_remove_all(buf_str(&dir), &err) == status_ok);
+    buf_drop(&bytes);
+    buf_drop(&want);
+    buf_drop(&dir);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+// A message not here is downloaded first, as reads are; saves are limited by the hour.
+static void an_agents_save_downloads_its_message_first_and_keeps_to_the_hour(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    package_at(&app, 77003, false, &id);
+    struct buf dir;
+    buf_init(&dir, alloc_heap());
+    save_dir("tuimail-agent-download", &dir);
+    app.settings.downloads.some = true;
+    buf_init(&app.settings.downloads.value, app.a); // unset, it owned nothing
+    buf_put(&app.settings.downloads.value, buf_str(&dir));
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    save_call(&request, &id, 0);
+    struct tmail_agent_reply *saved = agent_call(&app, request.ptr);
+    CHECK(asked.bodies == 1 && app.agent_reads.len == 1);
+    tmail_app_agent_downloaded(&app, 0, STR("INBOX"), 77003, tmail_answer_found, str_from(package));
+    CHECK(app.agent_reads.len == 0);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    bool ok = false;
+    CHECK(answer_of(&app, saved, &ok, &answer) && ok);
+    tmail_agent_reply_unref(saved);
+    // The hour's saves spent: refused at once.
+    while (app.agent_saves.len < TMAIL_AGENT_SAVES_PER_HOUR) {
+        *DECL_PUSH(app.agent_saves, app.a) = (struct tmail_agent_spent){.at = platform_timer_ms(), .count = 1};
+    }
+    CHECK(!agent_now(&app, request.ptr, &answer));
+    CHECK(str_eq(buf_str(&answer), STR("Agents have saved as many attachments as they may this hour")));
+    struct error err;
+    CHECK(platform_dir_remove_all(buf_str(&dir), &err) == status_ok);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&dir);
+    buf_drop(&id);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -1360,6 +1531,8 @@ int main(void) {
     an_agents_unsubscribe_isnt_waited_on_for_ever();
     agents_unsubscribe_within_their_limits();
     agents_turned_off_elsewhere_are_off_here();
+    agents_save_an_attachment_read_message_lists();
+    an_agents_save_downloads_its_message_first_and_keeps_to_the_hour();
     CHECK(alloc_live() == before);
     return check_end("app_agents");
 }

@@ -756,6 +756,10 @@ struct agents_read_job {
     struct tmail_agent_reply *reply;
     size_t max;
     struct buf raw;
+    // To save attachment index into dir (save_for_agent) rather than lay the message out, for who.
+    size_t index;
+    struct buf dir;
+    struct buf who;
     // The archive's: read through the link first (link, number, a reference of the job's: the app
     // lets go of its own when it ends, maybe before the job does), dated by its own head.
     struct tmail_session_link *link;
@@ -763,6 +767,7 @@ struct agents_read_job {
     // What the app knows of it (here: account and the rest; the archive's: id alone).
     struct buf id;
     bool archived;
+    bool save;
     struct buf account;
     struct buf folder;
     bool has_message; // the cache has its summary: date, tags, unread, starred
@@ -781,6 +786,8 @@ static struct agents_read_job *agents_read_job_new(struct tmail_app *app, struct
     j->reply = reply;
     j->max = max;
     buf_init(&j->raw, a);
+    buf_init(&j->dir, a);
+    buf_init(&j->who, a);
     buf_init(&j->id, a);
     buf_init(&j->account, a);
     buf_init(&j->folder, a);
@@ -797,6 +804,8 @@ static void agents_read_job_free(struct agents_read_job *j) {
         tmail_agent_reply_unref(j->reply);
     }
     buf_drop(&j->raw);
+    buf_drop(&j->dir);
+    buf_drop(&j->who);
     buf_drop(&j->id);
     buf_drop(&j->account);
     buf_drop(&j->folder);
@@ -914,6 +923,44 @@ static bool agents_text(const struct agents_read_job *j, struct buf *out) {
     return true;
 }
 
+// save_for_agent: attachment index of j's message, as agent_text lists them, saved into j's
+// folder under a name not taken yet, the name checked to still be the one listed; the app is told,
+// with the reply, and answers.
+static void agents_save_run(struct agents_read_job *j) {
+    struct allocator *a = alloc_heap();
+    struct tmail_app_event *e = ALLOC_ZEROED(a, struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_agent_saved);
+    buf_put(&e->who, buf_str(&j->who));
+    str raw = buf_str(&j->raw);
+    struct tmail_parsed parsed;
+    struct buf bytes;
+    buf_init(&bytes, a);
+    if (!tmail_parse(raw, &parsed, a)) {
+        buf_put(&e->error, STR("This message couldn't be read"));
+    } else if (j->index >= parsed.attachments.len) {
+        buf_format(&e->error, "This message has %zu attachments: index is one of read_message's `attachments`",
+                   parsed.attachments.len);
+    } else {
+        const struct tmail_attachment *listed = &parsed.attachments.items[j->index];
+        if (!tmail_attachment(raw, listed->index, &e->name, &bytes) ||
+            !str_eq(buf_str(&e->name), buf_str(&listed->name))) {
+            buf_put(&e->error, STR("That attachment can't be read"));
+        } else {
+            struct error err;
+            e->ok = tmail_save_new(buf_str(&j->dir), buf_str(&e->name), buf_str(&bytes), &e->raw, &err) == status_ok;
+            if (!e->ok) {
+                buf_put(&e->error, error_text(&err));
+            }
+            e->n = bytes.len;
+        }
+    }
+    tmail_parsed_drop(&parsed);
+    buf_drop(&bytes);
+    e->reply = j->reply;
+    j->reply = nullptr;
+    tmail_app_post(j->q, e);
+}
+
 static void agents_read_run(void *arg) {
     struct agents_read_job *j = arg;
     struct buf out;
@@ -930,10 +977,14 @@ static void agents_read_run(void *arg) {
             ok = false;
         }
     }
-    if (ok) {
-        ok = agents_text(j, &out);
+    if (ok && j->save) {
+        agents_save_run(j);
+    } else {
+        if (ok) {
+            ok = agents_text(j, &out);
+        }
+        agents_answer(j->reply, ok, &out);
     }
-    agents_answer(j->reply, ok, &out);
     buf_drop(&out);
     uint64_t id = j->job;
     struct platform_queue *q = platform_queue_ref(j->q);
@@ -1077,6 +1128,7 @@ static void agents_read(struct tmail_app *app, const struct tmail_agent_read_arg
 
 static void agents_unsubscribe_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid,
                                           enum tmail_answer answer, str bytes);
+static void agents_save_raw(struct tmail_app *app, str raw, size_t index, str who, struct tmail_agent_reply *reply);
 
 void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
                                 str bytes) {
@@ -1098,7 +1150,11 @@ void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uin
         }
         switch (answer) {
         case tmail_answer_found:
-            agents_render(app, &read->key, bytes, read->max, read->reply);
+            if (read->save) {
+                agents_save_raw(app, bytes, read->index, buf_str(&read->who), read->reply);
+            } else {
+                agents_render(app, &read->key, bytes, read->max, read->reply);
+            }
             break;
         case tmail_answer_gone:
             tmail_agent_answer_error(read->reply, STR("This message is gone from the server"));
@@ -1110,6 +1166,7 @@ void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uin
             break;
         }
         buf_drop(&read->key.folder);
+        buf_drop(&read->who);
     }
     app->agent_reads.len = kept;
     agents_unsubscribe_downloaded(app, i, folder, uid, answer, bytes);
@@ -1128,6 +1185,7 @@ static void agents_reads_late(struct tmail_app *app) {
         tmail_agent_answer_error(read->reply, STR("The message didn't download in time: tuimail may be offline"));
         tmail_agent_reply_unref(read->reply);
         buf_drop(&read->key.folder);
+        buf_drop(&read->who);
     }
     app->agent_reads.len = kept;
 }
@@ -1159,6 +1217,132 @@ static void agents_read_archived(struct tmail_app *app, const struct tmail_agent
     j->number = n;
     buf_put(&j->id, buf_str(&args->id));
     agents_read_start(app, j);
+}
+
+// agent_save_raw: attachment index of a message here, its bytes raw, saved for who on a thread of
+// its own, into the downloads folder.
+static void agents_save_raw(struct tmail_app *app, str raw, size_t index, str who, struct tmail_agent_reply *reply) {
+    struct buf dir;
+    buf_init(&dir, app->a);
+    if (!tmail_settings_downloads(&app->settings, &dir)) {
+        tmail_agent_answer_error(reply, STR("tuimail has no downloads folder to save in"));
+        tmail_agent_reply_unref(reply);
+        buf_drop(&dir);
+        return;
+    }
+    struct agents_read_job *j = agents_read_job_new(app, reply, 0);
+    j->save = true;
+    j->index = index;
+    buf_put(&j->raw, raw);
+    buf_put(&j->dir, buf_str(&dir));
+    buf_put(&j->who, who);
+    buf_drop(&dir);
+    agents_read_start(app, j);
+}
+
+// save_attachment (agent_save): an attachment saved into the downloads folder as s saves one, from a
+// message here (downloaded first if it isn't) or from the archive. Not a change to mail, so not
+// asked about; said on the status line once it's saved.
+static void agents_save(struct tmail_app *app, const struct tmail_agent_save_args *args, str who,
+                        struct tmail_agent_reply *reply) {
+    const char *refused = nullptr;
+    struct buf dir;
+    buf_init(&dir, app->a);
+    int64_t n = 0;
+    bool archived = tmail_agent_archived_number(buf_str(&args->id), &n);
+    struct tmail_key key = {0};
+    if (app->demo) {
+        refused = "The demo's files are made up: nothing is saved";
+    } else if (!tmail_settings_downloads(&app->settings, &dir)) {
+        refused = "tuimail has no downloads folder to save in";
+    } else {
+        agents_since(&app->agent_saves, 3'600'000u);
+        if (app->agent_saves.len >= TMAIL_AGENT_SAVES_PER_HOUR) {
+            refused = "Agents have saved as many attachments as they may this hour";
+        } else if (archived && app->link == nullptr) {
+            refused = AGENTS_NO_ARCHIVE;
+        } else if (!archived && !tmail_app_agent_key(app, buf_str(&args->id), &key)) {
+            refused = "That isn't a message tuimail has now (it moved, or its folder changed): search again";
+        }
+    }
+    if (refused != nullptr) {
+        tmail_agent_answer_error(reply, str_from(refused));
+        tmail_agent_reply_unref(reply);
+        buf_drop(&dir);
+        return;
+    }
+    *DECL_PUSH(app->agent_saves, app->a) = (struct tmail_agent_spent){.at = platform_timer_ms(), .count = 1};
+    if (archived) {
+        struct agents_read_job *j = agents_read_job_new(app, reply, 0);
+        j->save = true;
+        j->index = args->index;
+        buf_put(&j->dir, buf_str(&dir));
+        buf_put(&j->who, who);
+        j->archived = true;
+        j->link = tmail_session_link_ref(app->link);
+        j->number = n;
+        buf_put(&j->id, buf_str(&args->id));
+        buf_drop(&dir);
+        agents_read_start(app, j);
+        return;
+    }
+    buf_drop(&dir);
+    struct buf raw;
+    buf_init(&raw, app->a);
+    bool found = false;
+    struct tmail_err err;
+    struct buf why;
+    buf_init(&why, app->a);
+    if (tmail_store_body(&app->store, buf_str(&app->accounts.items[key.account].id), buf_str(&key.folder), key.uid,
+                         &raw, &found, &err) == status_ok &&
+        found) {
+        agents_save_raw(app, buf_str(&raw), args->index, who, reply);
+        buf_drop(&key.folder);
+    } else if (!agents_download(app, &key, &why)) {
+        tmail_agent_answer_error(reply, buf_str(&why));
+        tmail_agent_reply_unref(reply);
+        buf_drop(&key.folder);
+    } else {
+        struct tmail_app_agent_read *read = DECL_PUSH(app->agent_reads, app->a);
+        *read = (struct tmail_app_agent_read){
+            .key = key, .reply = reply, .at = platform_timer_ms(), .index = args->index, .save = true};
+        buf_init(&read->who, app->a);
+        buf_put(&read->who, who);
+    }
+    buf_drop(&why);
+    buf_drop(&raw);
+}
+
+void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_event *e) {
+    if (!e->ok) {
+        tmail_agent_answer_error(e->reply, buf_str(&e->error));
+        return;
+    }
+    struct buf shown;
+    buf_init(&shown, app->a);
+    tmail_shown(buf_str(&e->raw), &shown);
+    // The Rust says so in a notification too, from "AI agent {who}": notify's piece (ORD-362).
+    tmail_app_infof(app, "%.*s saved %.*s", (int)e->who.len, e->who.ptr, (int)shown.len, shown.ptr);
+    struct buf size;
+    buf_init(&size, app->a);
+    tmail_size_said(e->n, &size);
+    struct buf out;
+    buf_init(&out, app->a);
+    struct decl_json_writer w;
+    decl_json_writer_init(&w, &out, decl_json_compact);
+    // Keys sorted, as serde_json writes a json! object.
+    decl_json_object_begin(&w);
+    decl_json_key(&w, STR("name"));
+    decl_json_string(&w, buf_str(&e->name));
+    decl_json_key(&w, STR("saved"));
+    decl_json_string(&w, buf_str(&e->raw));
+    decl_json_key(&w, STR("size"));
+    decl_json_string(&w, buf_str(&size));
+    decl_json_object_end(&w);
+    tmail_agent_answer_ok(e->reply, buf_str(&out));
+    buf_drop(&out);
+    buf_drop(&size);
+    buf_drop(&shown);
 }
 
 // search_archive (agent_search_archive): the session's archive, searched on a thread of its own.
@@ -2599,11 +2783,16 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
         tmail_agent_request_drop(request);
         buf_drop(&out);
         return;
-    // Saving an attachment: with the attachments picker's saving (tools::save_new), a later piece
-    // of chunk 11 (ORD-362).
-    case tmail_agent_save_attachment:
-        buf_put(&out, STR("That isn't something this tuimail does yet"));
-        break;
+    case tmail_agent_save_attachment: {
+        struct buf who;
+        buf_init(&who, app->a);
+        tmail_agent_shown_client(buf_str(&request->client), &who);
+        agents_save(app, tmail_agent_save_of(call), buf_str(&who), reply);
+        buf_drop(&who);
+        tmail_agent_request_drop(request);
+        buf_drop(&out);
+        return;
+    }
     }
     agents_answer(reply, ok, &out);
     buf_drop(&out);
