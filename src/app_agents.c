@@ -151,6 +151,22 @@ void tmail_app_listen_for_agents(struct tmail_app *app) {
     } else if (!wanted) {
         tmail_agent_listener_stop(app->agents);
         app->agents = nullptr;
+        // What agents wait for is refused, as calls are.
+        str off = STR("The user turned AI agents off");
+        for (size_t k = 0; k < app->agent_asks.len; k++) {
+            tmail_agent_answer_error(app->agent_asks.items[k].reply, off);
+            tmail_app_question_drop(&app->agent_asks.items[k]);
+        }
+        app->agent_asks.len = 0;
+        for (size_t k = 0; k < app->agent_reads.len; k++) {
+            tmail_agent_answer_error(app->agent_reads.items[k].reply, off);
+            tmail_agent_reply_unref(app->agent_reads.items[k].reply);
+            buf_drop(&app->agent_reads.items[k].key.folder);
+        }
+        app->agent_reads.len = 0;
+        if (app->confirm != nullptr && app->confirm->kind == tmail_confirm_agent) {
+            tmail_app_confirm_close(app);
+        }
     }
 }
 
@@ -734,7 +750,8 @@ struct agents_read_job {
     struct tmail_agent_reply *reply;
     size_t max;
     struct buf raw;
-    // The archive's: read through the link first (link, number), dated by its own head.
+    // The archive's: read through the link first (link, number, a reference of the job's: the app
+    // lets go of its own when it ends, maybe before the job does), dated by its own head.
     struct tmail_session_link *link;
     int64_t number;
     // What the app knows of it (here: account and the rest; the archive's: id alone).
@@ -767,6 +784,9 @@ static struct agents_read_job *agents_read_job_new(struct tmail_app *app, struct
 
 static void agents_read_job_free(struct agents_read_job *j) {
     platform_queue_unref(j->q);
+    if (j->link != nullptr) {
+        tmail_session_link_unref(j->link);
+    }
     if (j->reply != nullptr) {
         tmail_agent_reply_unref(j->reply);
     }
@@ -1125,7 +1145,7 @@ static void agents_read_archived(struct tmail_app *app, const struct tmail_agent
     *DECL_PUSH(app->archive_reads, app->a) = (struct tmail_agent_spent){.at = platform_timer_ms(), .count = 1};
     struct agents_read_job *j = agents_read_job_new(app, reply, agents_max_chars(args));
     j->archived = true;
-    j->link = app->link;
+    j->link = tmail_session_link_ref(app->link);
     j->number = n;
     buf_put(&j->id, buf_str(&args->id));
     agents_read_start(app, j);
@@ -1136,7 +1156,7 @@ struct agents_archive_search {
     struct platform_queue *q;
     uint64_t job;
     struct tmail_agent_reply *reply;
-    struct tmail_session_link *link;
+    struct tmail_session_link *link; // the job's reference
     struct buf query;
     size_t limit;
     struct tmail_bufs ids;   // the accounts' ids,
@@ -1217,6 +1237,7 @@ static void agents_archive_search_run(void *arg) {
     buf_drop(&out);
     tmail_founds_drop(&found);
     tmail_agent_reply_unref(s->reply);
+    tmail_session_link_unref(s->link);
     buf_drop(&s->query);
     tmail_bufs_drop(&s->ids);
     tmail_bufs_drop(&s->names);
@@ -1239,7 +1260,7 @@ static void agents_search_archive(struct tmail_app *app, const struct tmail_agen
     s->q = platform_queue_ref(app->events);
     s->job = tmail_app_job_id(app);
     s->reply = reply;
-    s->link = app->link;
+    s->link = tmail_session_link_ref(app->link);
     buf_init(&s->query, a);
     buf_put(&s->query, buf_str(&args->query));
     size_t limit = args->limit.some ? args->limit.value : 20;
@@ -1258,6 +1279,7 @@ static void agents_search_archive(struct tmail_app *app, const struct tmail_agen
     if (!tmail_app_job_start(app, s->job, agents_archive_search_run, s)) {
         tmail_agent_answer_error(reply, STR("The archive couldn't be searched"));
         tmail_agent_reply_unref(reply);
+        tmail_session_link_unref(s->link);
         platform_queue_unref(s->q);
         buf_drop(&s->query);
         tmail_bufs_drop(&s->ids);

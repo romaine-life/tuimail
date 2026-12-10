@@ -953,12 +953,30 @@ static void agents_turned_off_elsewhere_are_off_here(void) {
                                    alloc_heap(), &err) == status_ok);
     ask_through(&app, &k);
     CHECK(k.ok);
+    // A change waiting for y.
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "star", &id, ",\"starred\":true");
+    struct tmail_agent_reply *waiting = agent_call(&app, request.ptr);
+    CHECK(app.agent_asks.len == 1 && app.confirm != nullptr);
     // Another tuimail (or a hand edit) turns them off.
     write_settings(buf_str(&settings), "agents = false\n");
     ask_through(&app, &k);
     CHECK(!k.ok && str_eq(buf_str(&k.answer), STR("The user turned AI agents off")));
     tmail_app_on_tick(&app);
     CHECK(app.agents == nullptr && !app.settings.agents); // and stops listening
+    // What waited is refused too, and its question gone.
+    bool ok = true;
+    buf_clear(&k.answer);
+    CHECK(tmail_agent_reply_answered(waiting, &ok, &k.answer) && !ok);
+    CHECK(str_eq(buf_str(&k.answer), STR("The user turned AI agents off")));
+    CHECK(app.agent_asks.len == 0 && app.confirm == nullptr);
+    tmail_agent_reply_unref(waiting);
+    buf_drop(&request);
+    buf_drop(&id);
     tmail_agent_request_drop(&k.request);
     buf_drop(&k.answer);
     buf_drop(&k.socket);
