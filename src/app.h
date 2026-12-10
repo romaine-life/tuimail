@@ -10,6 +10,7 @@
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
+#include "language.h"
 #include "tmail.h"
 #include "tui_event.h"
 #include "tui_textarea.h"
@@ -484,6 +485,8 @@ enum tmail_app_event_kind : uint8_t {
                             // bytes) or why not (error), for who; reply: the event's reference
     tmail_app_quit,
     tmail_app_terminal, // terminal: what the terminal said, read together
+    tmail_app_attached, // ok: a client of the world is attached to this tuimail's session (world.c)
+    tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
 };
 // Events the terminal said, read together (a paste typed as keys comes at once).
 struct tmail_tui_events {
@@ -679,6 +682,21 @@ void tmail_app_restart_if_due(struct tmail_app *app);
 // app until it quits; then gives the terminal back as it was. app->restart says whether it quit
 // for a new release.
 STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
+
+// --- The world (world.c, notify.rs's follow_moves and respawn_onto) ------------------------------
+
+struct tmail_world_moves;
+// Listens, on a thread of its own, for the world's move to this tuimail and for clients attaching
+// to its session and leaving, when it runs in a pane of a world: they come to the app on q as
+// tmail_app_moving and tmail_app_attached. Stopped, and freed, by tmail_world_stop.
+struct tmail_world_moves *tmail_world_follow(struct platform_queue *q);
+// Stops hearing the world and waits for the thread. nullptr does nothing.
+void tmail_world_stop(struct tmail_world_moves *m);
+// Whether a record's session_attached says a client is attached (absent: one is).
+bool tmail_world_attached_in(const struct lang_record *record);
+// Starts this pane again on the build whose ix.exe is exe: a typed PaneRespawn of the caller's
+// pane, which ends this process, so it returns only when the world refused.
+STATUS enum status tmail_respawn_onto(str exe, struct error *err);
 
 // The entry (entry.c, lib.rs's run): tuimail with its arguments; what it prints, and its exit code
 // (0, 1 for an error said on stderr, TMAIL_RESTART_EXIT_CODE to restart onto a new release).

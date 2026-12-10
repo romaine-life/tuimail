@@ -1209,6 +1209,18 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_terminal:
         tmail_app_on_terminal_events(app, e->terminal.items, e->terminal.len);
         break;
+    case tmail_app_attached:
+        app->release.attached = e->ok;
+        break;
+    case tmail_app_moving:
+        // The demo isn't the installed mail window.
+        if (!app->demo) {
+            tmail_log_note(STR("the world is moving; restarting onto its new build when safe"), TMAIL_NO_ACCOUNT);
+            app->release.ready = true;
+            buf_clear(&app->release.moving);
+            buf_put(&app->release.moving, buf_str(&e->raw));
+        }
+        break;
     }
     tmail_app_event_free(e);
 }

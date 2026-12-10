@@ -489,6 +489,21 @@ static void focus(struct tmail_app *app, bool gained) {
     tmail_app_on_terminal_events(app, &e, 1);
 }
 
+// What world.c's thread posts: whether a client is attached, and the world's move.
+static void attached(struct tmail_app *app, bool yes) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_attached);
+    e->ok = yes;
+    tmail_app_on_event(app, e);
+}
+
+static void moving(struct tmail_app *app, str exe) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_moving);
+    buf_put(&e->raw, exe);
+    tmail_app_on_event(app, e);
+}
+
 static void a_ready_release_waits_until_the_window_is_out_of_sight(void) {
     struct tmail_app app;
     app_new_at(&app, nullptr);
@@ -519,8 +534,10 @@ static void a_ready_release_restarts_when_no_client_is_attached(void) {
     focus(&app, true);
     CHECK(release_ready(&app));
     tmail_app_restart_if_due(&app);
+    attached(&app, true);
+    tmail_app_restart_if_due(&app);
     CHECK(!app.restart && !app.quit); // a client shows it, focused
-    app.release.attached = false;
+    attached(&app, false);
     tmail_app_restart_if_due(&app);
     CHECK(app.restart && app.quit); // no client is attached
     tmail_app_drop(&app);
@@ -568,6 +585,27 @@ static void a_ready_release_waits_for_questions_and_what_is_on_its_way(void) {
     CHECK(app.restart && app.quit);
     buf_drop(&request);
     buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+// The world's move is a release too, restarted onto the build it names at the same safe moment.
+static void the_worlds_move_restarts_onto_its_build_once_out_of_sight(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    app.demo = false;
+    focus(&app, true);
+    moving(&app, STR("C:/at/builds/42/ix.exe"));
+    CHECK(app.release.ready && str_eq(buf_str(&app.release.moving), STR("C:/at/builds/42/ix.exe")));
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart); // he's looking at it
+    attached(&app, false);
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit);
+    tmail_app_drop(&app);
+    // The demo isn't moved.
+    app_new_at(&app, nullptr);
+    moving(&app, STR("C:/at/builds/42/ix.exe"));
+    CHECK(!app.release.ready && app.release.moving.len == 0);
     tmail_app_drop(&app);
 }
 
@@ -1808,6 +1846,7 @@ int main(void) {
     a_ready_release_restarts_when_no_client_is_attached();
     a_ready_release_restarts_at_once_when_already_out_of_sight();
     a_ready_release_waits_for_questions_and_what_is_on_its_way();
+    the_worlds_move_restarts_onto_its_build_once_out_of_sight();
     the_demo_restarts_for_no_release();
     the_terminals_events_come_through_the_queue();
     an_agents_save_downloads_its_message_first_and_keeps_to_the_hour();
