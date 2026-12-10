@@ -1941,4 +1941,348 @@ extern const struct tmail_home_asker tmail_home_auth_client;
 // the C asks ix/auth-client itself, as romaine-auth does, and starts nothing (ORD-362, ORD-404).
 struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker);
 
+// --- AI agents' way to the mail (agent.c) ---------------------------------------------------------------
+//
+// `tuimail mcp` (mcp.c), the MCP server an agent starts, asks the open tuimail over a socket in the
+// data folder, and tuimail answers (the app's side: tmail_agent_sink). A request is one line of
+// JSON, at most 64 KB, and so is its answer (at most 4 MB). The socket is in the private data
+// folder, made only the user's, and each side talks only to a process of the same user
+// (platform_unix_peer_is_me). Not as the Rust (ORD-362): the socket is ix/platform's AF_UNIX socket
+// on Windows too, where the Rust used a named pipe named by the path.
+
+#define TMAIL_AGENT_SOCKET "agent.sock"
+#define TMAIL_AGENT_DEMO_SOCKET "demo-agent.sock"
+// The most messages one call names, and a search returns.
+#define TMAIL_AGENT_MAX_IDS 50u
+#define TMAIL_AGENT_MAX_RESULTS 50u
+// How much of a message's text is returned, unless asked for less; the most that is.
+#define TMAIL_AGENT_TEXT_CHARS 8'000u
+#define TMAIL_AGENT_MAX_TEXT_CHARS 20'000u
+// The hourly limits (the changes' is TMAIL_CHANGES_PER_HOUR, the setting's default).
+#define TMAIL_AGENT_TRASH_PER_HOUR 100u
+#define TMAIL_AGENT_DOWNLOADS_PER_HOUR 200u
+#define TMAIL_AGENT_DOWNLOAD_BYTES_PER_HOUR (512ull << 20)
+#define TMAIL_AGENT_SAVES_PER_HOUR 50u
+#define TMAIL_AGENT_UNSUBSCRIBES_PER_HOUR 200u
+#define TMAIL_AGENT_ARCHIVE_READS_PER_HOUR 200u
+// How long a change waits for the user's `y` (ms).
+#define TMAIL_AGENT_ASK_FOR_MS (5u * 60'000u)
+// The longest request read, and answer.
+#define TMAIL_AGENT_MAX_REQUEST (64u << 10)
+#define TMAIL_AGENT_MAX_ANSWER (4u << 20)
+// How long `tuimail mcp` waits for an answer: a little longer than a change waits for the user.
+#define TMAIL_AGENT_ANSWER_WITHIN_MS (5u * 60'000u + 30'000u)
+// Why `tuimail mcp` gets no answer.
+#define TMAIL_AGENT_NOT_LISTENING                                                                                  \
+    "tuimail isn't open, or its AI agents setting is off. Ask the user to open tuimail and turn on AI agents in "  \
+    "its settings (O)."
+
+// The calls' arguments (the Rust's FolderArgs and the rest), read as serde read them: unknown
+// fields refused.
+#define TMAIL_AGENT_FOLDER_ARGS(X) X(string, account, "account")
+DECL_RECORD(tmail_agent_folder_args, TMAIL_AGENT_FOLDER_ARGS);
+#define TMAIL_AGENT_SEARCH_ARGS(X)                                                                                 \
+    X(opt(string), account, "account", .flags = DECL_OMIT_EMPTY)                                                   \
+    X(opt(string), folder, "folder", .flags = DECL_OMIT_EMPTY)                                                     \
+    X(opt(string), query, "query", .flags = DECL_OMIT_EMPTY)                                                       \
+    X(bool, unread_only, "unread_only", .flags = DECL_DEFAULT)                                                     \
+    X(bool, starred_only, "starred_only", .flags = DECL_DEFAULT)                                                   \
+    X(opt(usize), limit, "limit", .flags = DECL_OMIT_EMPTY)                                                        \
+    X(opt(string), next, "next", .flags = DECL_OMIT_EMPTY)
+DECL_RECORD(tmail_agent_search_args, TMAIL_AGENT_SEARCH_ARGS);
+#define TMAIL_AGENT_READ_ARGS(X)                                                                                   \
+    X(string, id, "id")                                                                                            \
+    X(opt(usize), max_chars, "max_chars", .flags = DECL_OMIT_EMPTY)
+DECL_RECORD(tmail_agent_read_args, TMAIL_AGENT_READ_ARGS);
+#define TMAIL_AGENT_SAVE_ARGS(X)                                                                                   \
+    X(string, id, "id")                                                                                            \
+    X(usize, index, "index")
+DECL_RECORD(tmail_agent_save_args, TMAIL_AGENT_SAVE_ARGS);
+#define TMAIL_AGENT_READ_FLAG_ARGS(X)                                                                              \
+    X(list(string), ids, "ids")                                                                                    \
+    X(bool, read, "read")
+DECL_RECORD(tmail_agent_read_flag_args, TMAIL_AGENT_READ_FLAG_ARGS);
+#define TMAIL_AGENT_STAR_ARGS(X)                                                                                   \
+    X(list(string), ids, "ids")                                                                                    \
+    X(bool, starred, "starred")
+DECL_RECORD(tmail_agent_star_args, TMAIL_AGENT_STAR_ARGS);
+#define TMAIL_AGENT_TAG_ARGS(X)                                                                                    \
+    X(list(string), ids, "ids")                                                                                    \
+    X(string, tag, "tag")                                                                                          \
+    X(bool, on, "on")
+DECL_RECORD(tmail_agent_tag_args, TMAIL_AGENT_TAG_ARGS);
+#define TMAIL_AGENT_MOVE_ARGS(X)                                                                                   \
+    X(list(string), ids, "ids")                                                                                    \
+    X(string, folder, "folder")
+DECL_RECORD(tmail_agent_move_args, TMAIL_AGENT_MOVE_ARGS);
+#define TMAIL_AGENT_SPAM_ARGS(X)                                                                                   \
+    X(list(string), ids, "ids")                                                                                    \
+    X(bool, spam, "spam")
+DECL_RECORD(tmail_agent_spam_args, TMAIL_AGENT_SPAM_ARGS);
+#define TMAIL_AGENT_IDS_ARGS(X) X(list(string), ids, "ids")
+DECL_RECORD(tmail_agent_ids_args, TMAIL_AGENT_IDS_ARGS);
+#define TMAIL_AGENT_ARCHIVE_SEARCH_ARGS(X)                                                                         \
+    X(string, query, "query")                                                                                      \
+    X(opt(usize), limit, "limit", .flags = DECL_OMIT_EMPTY)
+DECL_RECORD(tmail_agent_archive_search_args, TMAIL_AGENT_ARCHIVE_SEARCH_ARGS);
+#define TMAIL_AGENT_CHANGES_ARGS(X) X(opt(usize), limit, "limit", .flags = DECL_OMIT_EMPTY)
+DECL_RECORD(tmail_agent_changes_args, TMAIL_AGENT_CHANGES_ARGS);
+#define TMAIL_AGENT_UNDO_ARGS(X) X(i64, change, "change")
+DECL_RECORD(tmail_agent_undo_args, TMAIL_AGENT_UNDO_ARGS);
+
+// The calls, each by its name ("tool" in a request) and the kind of its arguments (none: no
+// arguments, and none others either). release_ready isn't an agent's: `tuimail release-ready`
+// (release.c), at-update's word that a new release is installed; `tuimail mcp` has no tool for it.
+#define TMAIL_AGENT_TOOLS(X)                                                                                       \
+    X(list_accounts, none)                                                                                         \
+    X(list_folders, folder)                                                                                        \
+    X(search_messages, search)                                                                                     \
+    X(read_message, read)                                                                                          \
+    X(mark_read, read_flag)                                                                                        \
+    X(star, star)                                                                                                  \
+    X(set_tag, tag)                                                                                                \
+    X(move_messages, move)                                                                                         \
+    X(mark_spam, spam)                                                                                             \
+    X(move_to_trash, ids)                                                                                          \
+    X(list_changes, changes)                                                                                       \
+    X(undo_change, undo)                                                                                           \
+    X(unsubscribe, ids)                                                                                            \
+    X(search_archive, archive_search)                                                                              \
+    X(read_archived, read)                                                                                         \
+    X(save_attachment, save)                                                                                       \
+    X(release_ready, none)
+
+enum tmail_agent_tool : uint8_t {
+#define TMAIL_AGENT_TOOL_ENUM_(name, kind) tmail_agent_##name,
+    TMAIL_AGENT_TOOLS(TMAIL_AGENT_TOOL_ENUM_)
+#undef TMAIL_AGENT_TOOL_ENUM_
+};
+#define TMAIL_AGENT_TOOL_COUNT ((size_t)tmail_agent_release_ready + 1)
+
+// One call and its arguments: args.<its kind>, nothing for none.
+struct tmail_agent_call {
+    enum tmail_agent_tool tool;
+    union {
+        struct tmail_agent_folder_args folder;
+        struct tmail_agent_search_args search;
+        struct tmail_agent_read_args read;
+        struct tmail_agent_read_flag_args read_flag;
+        struct tmail_agent_star_args star;
+        struct tmail_agent_tag_args tag;
+        struct tmail_agent_move_args move;
+        struct tmail_agent_spam_args spam;
+        struct tmail_agent_ids_args ids;
+        struct tmail_agent_changes_args changes;
+        struct tmail_agent_undo_args undo;
+        struct tmail_agent_archive_search_args archive_search;
+        struct tmail_agent_save_args save;
+    } args;
+};
+
+// What `tuimail mcp` asks, for the program named client (as it calls itself: shown to the user,
+// never trusted).
+// What a tool's arguments are: nothing, or one of the records above.
+enum tmail_agent_takes : uint8_t {
+    tmail_agent_takes_none,
+    tmail_agent_takes_folder,
+    tmail_agent_takes_search,
+    tmail_agent_takes_read,
+    tmail_agent_takes_read_flag,
+    tmail_agent_takes_star,
+    tmail_agent_takes_tag,
+    tmail_agent_takes_move,
+    tmail_agent_takes_spam,
+    tmail_agent_takes_ids,
+    tmail_agent_takes_changes,
+    tmail_agent_takes_undo,
+    tmail_agent_takes_archive_search,
+    tmail_agent_takes_save,
+};
+#define TMAIL_AGENT_TAKES_COUNT ((size_t)tmail_agent_takes_save + 1)
+
+static inline enum tmail_agent_takes tmail_agent_takes_of(enum tmail_agent_tool tool) {
+    switch (tool) {
+#define TMAIL_AGENT_TAKES_CASE_(name, kind)                                                                        \
+    case tmail_agent_##name:                                                                                       \
+        return tmail_agent_takes_##kind;
+        TMAIL_AGENT_TOOLS(TMAIL_AGENT_TAKES_CASE_)
+#undef TMAIL_AGENT_TAKES_CASE_
+    }
+    return tmail_agent_takes_none;
+}
+
+[[noreturn]] void tmail_agent_wrong_args(enum tmail_agent_tool tool, enum tmail_agent_takes asked);
+
+// The call's arguments through the record its tool takes (kb c-world-zones-and-rules: tagged
+// unions read only through accessors that check the tag); asking for another faults.
+#define TMAIL_AGENT_ARGS_GET_(kind)                                                                                \
+    static inline struct tmail_agent_##kind##_args *tmail_agent_##kind##_of(struct tmail_agent_call *c) {         \
+        if (tmail_agent_takes_of(c->tool) != tmail_agent_takes_##kind) {                                              \
+            tmail_agent_wrong_args(c->tool, tmail_agent_takes_##kind);                                             \
+        }                                                                                                          \
+        return &c->args.kind;                                                                                      \
+    }
+TMAIL_AGENT_ARGS_GET_(folder)
+TMAIL_AGENT_ARGS_GET_(search)
+TMAIL_AGENT_ARGS_GET_(read)
+TMAIL_AGENT_ARGS_GET_(read_flag)
+TMAIL_AGENT_ARGS_GET_(star)
+TMAIL_AGENT_ARGS_GET_(tag)
+TMAIL_AGENT_ARGS_GET_(move)
+TMAIL_AGENT_ARGS_GET_(spam)
+TMAIL_AGENT_ARGS_GET_(ids)
+TMAIL_AGENT_ARGS_GET_(changes)
+TMAIL_AGENT_ARGS_GET_(undo)
+TMAIL_AGENT_ARGS_GET_(archive_search)
+TMAIL_AGENT_ARGS_GET_(save)
+#undef TMAIL_AGENT_ARGS_GET_
+
+// Where the call's arguments are, whatever record its tool takes; nullptr when it takes none.
+static inline void *tmail_agent_args_place(struct tmail_agent_call *c) {
+    return tmail_agent_takes_of(c->tool) == tmail_agent_takes_none ? nullptr : (void *)&c->args;
+}
+
+struct tmail_agent_request {
+    struct buf client;
+    struct tmail_agent_call call;
+};
+
+str tmail_agent_tool_name(enum tmail_agent_tool tool);
+// The tool a name is, if it is one.
+bool tmail_agent_tool_of(str name, enum tmail_agent_tool *out);
+// Whether it changes mail, or acts for the user (unsubscribing): checked, and asked about first.
+bool tmail_agent_changes(enum tmail_agent_tool tool);
+// A call with no arguments yet (a tool whose kind is none is whole).
+void tmail_agent_call_init(struct tmail_agent_call *c, enum tmail_agent_tool tool);
+void tmail_agent_call_drop(struct tmail_agent_call *c);
+void tmail_agent_request_drop(struct tmail_agent_request *r);
+// A tool's arguments alone (MCP's tools/call `arguments`, a JSON object), read as serde reads them:
+// out is the whole call. err in serde's words.
+STATUS enum status tmail_agent_args_read(enum tmail_agent_tool tool, str json, struct tmail_agent_call *out,
+                                         struct allocator *a, struct error *err);
+// A request's line as serde_json writes the Rust's Request ({"client":...,"call":{"tool":...,
+// its arguments}}), without the newline, appended; and one read back, nothing unknown taken.
+void tmail_agent_request_write(const struct tmail_agent_request *r, struct buf *out);
+STATUS enum status tmail_agent_request_read(str json, struct tmail_agent_request *out, struct allocator *a,
+                                            struct error *err);
+
+// What an agent is called on the screen: as it calls itself, cleaned; appended.
+void tmail_agent_shown_client(str client, struct buf *out);
+// A message's id for agents: its account, folder, UIDVALIDITY and UID, so it means that message and
+// no other (base64url), appended; and what one names (false for anything else).
+void tmail_agent_handle(str account, str folder, uint32_t uidvalidity, uint32_t uid, struct buf *out);
+bool tmail_agent_unhandle(str id, struct buf *account, struct buf *folder, uint32_t *uidvalidity, uint32_t *uid);
+// Where a search's answer ended (its last message's date, account, folder and UID), appended; and
+// what one holds.
+void tmail_agent_place(int64_t date, str account, str folder, uint32_t uid, struct buf *out);
+bool tmail_agent_unplace(str next, int64_t *date, struct buf *account, struct buf *folder, uint32_t *uid);
+// An archived message's id, archive:<n>, appended; and its number (false unless one above 0).
+void tmail_agent_archive_id(int64_t n, struct buf *out);
+bool tmail_agent_archived_number(str id, int64_t *n);
+// Where the socket is (the demo's for demo), appended.
+void tmail_agent_socket(str data_dir, bool demo, struct buf *out);
+
+// The answer to one request, which the app gives once. Counted: the app holds one reference, the
+// connection another. Gone once the agent stopped waiting (it left, or its time ran out), so its
+// question comes off the screen and a `y` can't make a change nobody waits for.
+struct tmail_agent_reply;
+// What was asked for (value: JSON text), or why not (a sentence).
+void tmail_agent_answer_ok(struct tmail_agent_reply *r, str value);
+void tmail_agent_answer_error(struct tmail_agent_reply *r, str why);
+bool tmail_agent_reply_gone(struct tmail_agent_reply *r);
+void tmail_agent_reply_unref(struct tmail_agent_reply *r);
+
+// Where requests go (the Rust's AppEvent::Agent): ask(self, request, reply) takes both, on a
+// connection's thread: the request is the sink's to drop (moved out of *request), and the reply's
+// reference is the sink's to let go once it has answered or given up. The app answers on its own.
+struct tmail_agent_sink {
+    void *self;
+    void (*ask)(void *self, struct tmail_agent_request *request, struct tmail_agent_reply *reply);
+};
+
+// tuimail listening for agents, a few connections at a time.
+struct tmail_agent_listener;
+// Listens at path. A socket left by a tuimail that's gone is removed; when another tuimail answers
+// there, it fails with *held set (the Rust's Held: listen again once that one has ended).
+STATUS enum status tmail_agent_listen(str path, struct tmail_agent_sink sink, struct tmail_agent_listener **out,
+                                      bool *held, struct tmail_err *err);
+// Stops: ends every connection open, waits for them, and removes the socket.
+void tmail_agent_listener_stop(struct tmail_agent_listener *l);
+
+// Asks under way together, so they can be stopped at once (`tuimail mcp` at its end).
+struct tmail_agent_asks;
+struct tmail_agent_asks *tmail_agent_asks_new(void);
+// Ends every ask under way, and fails any made after.
+void tmail_agent_asks_stop(struct tmail_agent_asks *a);
+void tmail_agent_asks_free(struct tmail_agent_asks *a);
+
+// Asks the tuimail listening at path (asks nullptr for none), waiting at most within_ms for its
+// answer: status_ok when it answered, *ok saying whether with what was asked for (answer: its JSON)
+// or a refusal (answer: why). Failed when it gave none: err's text is the agent's, its class the
+// log's.
+STATUS enum status tmail_agent_ask(str path, const struct tmail_agent_request *request, uint64_t within_ms,
+                                   struct tmail_agent_asks *asks, bool *ok, struct buf *answer, struct tmail_err *err);
+
+// --- `tuimail mcp` (mcp.c) ------------------------------------------------------------------------------
+
+// What every agent is told about this server (Claude Code reads up to 2,048 characters of it).
+// JSON text written again through decl's writer, keys in their order: false when it isn't JSON, or
+// nests past serde_json's 128 levels.
+bool tmail_json_rewrite(str json, enum decl_json_style style, struct buf *out);
+
+// A yyjson value written through w, as tmail_json_rewrite writes it.
+bool tmail_json_put(struct decl_json_writer *w, struct yyjson_val *v);
+
+// What every agent is told about this server, and the tools it lists (tools/list's result, as
+// the Rust's rmcp answers it).
+str tmail_mcp_instructions(void);
+str tmail_mcp_tools(void);
+
+// Where MCP's lines come from and go: read as platform_tty_read_stdin reads (*got 0 at the end);
+// write takes one line without its newline, from any thread, one at a time.
+struct tmail_mcp_io {
+    void *self;
+    enum status (*read)(void *self, void *buffer, size_t cap, size_t *got, struct error *err);
+    void (*write)(void *self, str line);
+};
+
+// Serves MCP until the input ends, each tool a request to the tuimail at socket, what fails to
+// reach it logged once as "asking tuimail". Failed (class connection lost) when the input ends
+// before the agent said who it is.
+STATUS enum status tmail_mcp_serve(str socket, struct tmail_mcp_io io, struct tmail_err *err);
+// `tuimail mcp [--demo]`: tmail_mcp_serve on stdin and stdout, joining tuimail.log (not for the
+// demo's agents), what failed logged as "serving an agent".
+// tuimail mcp [--demo]: serves MCP on stdin and stdout until the agent closes them, its failures
+// logged to tuimail.log as "serving an agent" (not the demo's).
+STATUS enum status tmail_mcp_run(str data_dir, bool demo, struct tmail_err *err);
+
+// --- A new release (release.c) --------------------------------------------------------------------------
+
+// The exit code at-tmux starts a pane again on, at once (EX_TEMPFAIL).
+#define TMAIL_RESTART_EXIT_CODE 75
+
+// What the open tuimail knows about a waiting release.
+struct tmail_release {
+    bool ready;        // a new release is installed: restart at the next safe moment
+    struct buf moving; // the world moves this tuimail onto another build: that build; empty for none
+    bool shown;        // the terminal shows tuimail and has the focus, as far as it has said
+    bool attached;     // a client of the world is attached to this tuimail's session, as far as it has said
+};
+// Not ready, shown and attached until told otherwise.
+void tmail_release_init(struct tmail_release *r);
+void tmail_release_drop(struct tmail_release *r);
+
+// What a restart now would take away.
+struct tmail_moment {
+    bool shown;      // the window has the focus: someone may be reading
+    bool writing;    // a message, an account, a prompt's line
+    bool asked;      // a question waits for its answer
+    bool unfinished; // changes or a draft not on the server, a sign-in, an agent's call
+};
+// Whether restarting now loses nothing and shows nobody a blink.
+bool tmail_release_safe(struct tmail_moment now);
+// `tuimail release-ready`: tells the tuimail open on data_dir and returns what to print. Never an
+// error: at-update runs it after every install, with tuimail open or not, listening or not.
+str tmail_release_tell(str data_dir);
+
 #endif
