@@ -292,6 +292,25 @@ struct tmail_agent_spents {
     size_t cap;
 };
 
+// An agent's read waiting for its message to download (app.rs's AgentRead, Wants::Text).
+struct tmail_app_agent_read {
+    struct tmail_key key;
+    size_t max;                      // the most of its text to give
+    struct tmail_agent_reply *reply; // the app's reference
+    uint64_t at;                     // platform_timer_ms when asked
+};
+struct tmail_app_agent_reads {
+    struct allocator *a;
+    struct tmail_app_agent_read *items;
+    size_t len;
+    size_t cap;
+};
+// How long a download for agents counts as on its way (past the worker's time limit for one): a
+// lost connection says nothing about it (ms).
+#define TMAIL_AGENT_DOWNLOAD_FOR_MS (6u * 60'000u)
+// How long an agent's read waits for its message to download (ms).
+#define TMAIL_AGENT_READ_WAIT_MS 60'000u
+
 struct tmail_status {
     struct buf text;
     bool error;
@@ -312,6 +331,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_previews, // account (by id): folders, uids, previews
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
+    tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -378,6 +398,10 @@ struct tmail_app {
     struct tmail_app_questions agent_asks;  // agents' changes waiting for y, the oldest first
     uint64_t next_ask;
     struct tmail_agent_spents agent_spent;
+    struct tmail_app_agent_reads agent_reads;
+    struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
+    struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
+    struct tmail_agent_spents archive_reads; // agents' reads of the archive in the last hour
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
@@ -628,6 +652,16 @@ void tmail_app_ask_agents(struct tmail_app *app);
 void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes);
 // Nothing is open that a question would cover, or take keys from.
 bool tmail_app_nothing_open(const struct tmail_app *app);
+// A message downloaded (or not) for agents' reads waiting on it: answer and bytes as the worker's
+// body event says.
+void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
+                                str bytes);
+// A thread of the app's own: run(arg) on it, which posts a tmail_app_job_done event naming id
+// (tmail_app_job_done_post) when it's done, so it's joined. id from tmail_app_job_id. False when no
+// thread could be started (arg is then still the caller's).
+uint64_t tmail_app_job_id(struct tmail_app *app);
+bool tmail_app_job_start(struct tmail_app *app, uint64_t id, void (*run)(void *arg), void *arg);
+void tmail_app_job_done_post(struct platform_queue *q, uint64_t id);
 // A folder's whole name, `Other Users/bob/Invoices` and not only `Invoices`: for questions, where
 // whose folder it is matters. Appended.
 void tmail_app_folder_path(const struct tmail_app *app, size_t i, str folder, struct buf *out);
