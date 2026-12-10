@@ -3,15 +3,16 @@
 // in the background reach it as events on its queue (tmail_app_events), never by touching it.
 //
 // Chunk 10a (ORD-362): the state, the workers' events, the list, the reader, the sidebar, flags,
-// tags, moves and undo. The composer, the setup form, the palette, help, AI agents, signing in,
-// the session's archive, links and attachments, and notifications come in chunk 11; the drawing in
-// 10b.
+// tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c). The composer, the setup form, the
+// palette, help, AI agents, signing in, the session's archive, links and attachments, and
+// notifications come in chunk 11.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
 #include "tmail.h"
 #include "tui_event.h"
 #include "tui_textarea.h"
+#include "tui_widgets.h"
 
 #include "platform/thread.h"
 
@@ -519,6 +520,54 @@ uint32_t tmail_app_unread_among(struct tmail_app *app, size_t account, str folde
 // Messages moved or deleted: the folder's counts, and the account's waiting changes.
 void tmail_app_note_removed(struct tmail_app *app, size_t account, str folder, size_t n, uint32_t unread);
 void tmail_app_take_off_list(struct tmail_app *app, const struct tmail_key *keys, size_t n);
+
+// --- Drawing (ui.c, ui_panes.c: ui/) -----------------------------------------------------------------
+
+// The whole window into buf (its area): the panes, the status bar and the popups. Keeps what the
+// next keys need of the layout (list_rows, reader_width, wide, the scrolls).
+void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf);
+
+// text cut to width columns, with "…" if it was longer. Appended, as the rest.
+void tmail_fit(str text, size_t width, struct buf *out);
+// text cut in the middle to width columns, with "…": its start and its end stay (an address's name
+// and its domain).
+void tmail_fit_middle(str text, size_t width, struct buf *out);
+// text cut to width columns from the left, with "…": what it ends with stays (a host's site).
+void tmail_fit_end(str text, size_t width, struct buf *out);
+// text cut or padded to exactly width columns.
+void tmail_pad(str text, size_t width, struct buf *out);
+// Key hints with the keys in backticks ("`Enter` open · `r` reply"): the keys bold in the accent
+// color, what they do dim. The spans borrow hints.
+void tmail_hint_spans(str hints, const struct tmail_colors *c, struct tui_line *out);
+
+// One frame being drawn: the text its spans borrow is kept until it's done.
+struct tmail_ui {
+    struct tmail_app *app;
+    struct tui_buffer *buf;
+    struct allocator *a;
+    struct tmail_bufs kept;
+};
+// As many of hints (separated by " · ") as fit in width, whole; cut with "…" if not even the first
+// fits.
+void tmail_hints_fitting(struct tmail_ui *u, str hints, size_t width, struct tui_line *out);
+// A copy of s kept for the frame.
+str tmail_ui_keep(struct tmail_ui *u, str s);
+// b's text kept for the frame; b is dropped.
+str tmail_ui_keep_buf(struct tmail_ui *u, struct buf *b);
+struct tui_style tmail_ui_fg(struct tui_color c);
+struct tui_style tmail_ui_bold(struct tui_color c);
+// A box with a round border, in the accent color when it has the keys.
+struct tui_block tmail_ui_bordered(bool focused, const struct tmail_colors *c);
+// A scrollbar on area's right border.
+void tmail_ui_scrollbar(struct tmail_ui *u, struct tui_rect area, size_t max, size_t position);
+struct tui_rect tmail_ui_centered(struct tui_rect area, uint16_t width, uint16_t height);
+// text drawn in area, scrolled; text is dropped.
+void tmail_ui_paragraph(struct tmail_ui *u, struct tui_text *text, struct tui_rect area, uint16_t scroll);
+// A line of the n spans pushed onto text.
+void tmail_ui_push(struct tui_text *text, struct allocator *a, const struct tui_span *spans, size_t n);
+void tmail_ui_sidebar(struct tmail_ui *u, struct tui_rect area);
+void tmail_ui_list(struct tmail_ui *u, struct tui_rect area);
+void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);
 
 #endif
 
