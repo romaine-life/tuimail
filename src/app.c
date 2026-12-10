@@ -307,6 +307,12 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     tmail_kept_drop(&e->replying);
     tmail_kept_drop(&e->draft_of);
     tmail_addrs_drop(&e->to);
+    for (size_t i = 0; i < e->terminal.len; i++) {
+        tui_event_drop(&e->terminal.items[i]);
+    }
+    if (e->terminal.items != nullptr) {
+        ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
+    }
     buf_drop(&e->account);
     buf_drop(&e->error);
     buf_drop(&e->raw);
@@ -649,6 +655,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     tmail_change_init(&app->change, a);
     app->confirm_at = platform_timer_ms();
     tmail_notifier_init(&app->notifier, a);
+    tmail_release_init(&app->release);
     if (!demo) {
         app->link = session_link(app);
     }
@@ -770,6 +777,7 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_keys_at_drop(&app->local_flags);
     tmail_keys_at_drop(&app->local_removed);
     tmail_notifier_drop(&app->notifier);
+    tmail_release_drop(&app->release);
 }
 
 size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account) {
@@ -929,6 +937,46 @@ void tmail_app_on_tick(struct tmail_app *app) {
         if (acc->has_last_check && elapsed(acc->last_check, every)) {
             tmail_app_check(app, i, false);
         }
+    }
+    // The window's title: "(3) tuimail" with three unread in the inboxes.
+    uint32_t unread = tmail_app_unread_inboxes(app);
+    if (app->terminal != nullptr && (!app->has_title_unread || app->title_unread != unread)) {
+        app->has_title_unread = true;
+        app->title_unread = unread;
+        struct buf t;
+        buf_init(&t, app->a);
+        if (unread > 0) {
+            buf_format(&t, "(%u) ", unread);
+        }
+        buf_put(&t, STR("tuimail"));
+        struct error err;
+        (void)tui_terminal_title(app->terminal, buf_str(&t), &err);
+        buf_drop(&t);
+    }
+}
+
+// --- A new release (release.rs) -------------------------------------------------------------------
+
+struct tmail_moment tmail_app_moment(const struct tmail_app *app) {
+    size_t waiting = 0;
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        waiting += app->accounts.items[i].waiting;
+    }
+    return (struct tmail_moment){
+        // Seen only on a client's screen (TUI-20).
+        .shown = app->release.shown && app->release.attached,
+        .writing = app->composer != nullptr || app->prompt != nullptr,
+        .asked = app->confirm != nullptr || app->agent_asks.len > 0 || app->deletes_waiting.len > 0,
+        .unfinished = waiting > 0 || app->appends.len > 0 || app->agent_reads.len > 0 ||
+                      app->agent_unsubscribes.len > 0,
+    };
+}
+
+void tmail_app_restart_if_due(struct tmail_app *app) {
+    if (app->release.ready && !app->quit && tmail_release_safe(tmail_app_moment(app))) {
+        tmail_log_note(STR("restarting onto the new release"), TMAIL_NO_ACCOUNT);
+        app->restart = true;
+        app->quit = true;
     }
 }
 
@@ -1157,6 +1205,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_quit:
         app->quit = true;
+        break;
+    case tmail_app_terminal:
+        tmail_app_on_terminal_events(app, e->terminal.items, e->terminal.len);
         break;
     }
     tmail_app_event_free(e);

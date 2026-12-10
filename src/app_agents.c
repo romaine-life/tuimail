@@ -2838,7 +2838,10 @@ void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e) 
     // at-update's word, not an agent's: it reads and changes no mail, so the agents' rules aren't
     // asked.
     if (e->request.call.tool == tmail_agent_release_ready) {
-        app->release_ready = true;
+        // The demo isn't the installed mail window.
+        if (!app->demo) {
+            app->release.ready = true;
+        }
         tmail_agent_answer_ok(e->reply, STR("{\"release\":\"ready\"}"));
         return;
     }

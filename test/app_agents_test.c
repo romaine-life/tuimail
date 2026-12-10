@@ -434,6 +434,168 @@ static void what_agents_do_and_ask_is_told_about(void) {
     tmail_app_drop(&app);
 }
 
+// The window's title says the inboxes' unread, and is set again only when that changes.
+static void the_title_counts_the_inboxes_unread(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct told t;
+    told_init(&t, &app);
+    tmail_app_on_tick(&app);
+    uint32_t unread = tmail_app_unread_inboxes(&app);
+    struct buf want;
+    buf_init(&want, alloc_heap());
+    if (unread > 0) {
+        buf_format(&want, "(%u) ", unread);
+    }
+    buf_put(&want, STR("tuimail"));
+    CHECK(t.backend.titled == 1 && str_eq(buf_str(&t.backend.title), buf_str(&want)));
+    tmail_app_on_tick(&app);
+    CHECK(t.backend.titled == 1);
+    struct tmail_folders *fs = &app.accounts.items[0].folders;
+    for (size_t k = 0; k < fs->len; k++) {
+        fs->items[k].unread = 0;
+    }
+    tmail_app_on_tick(&app);
+    CHECK(t.backend.titled == 2 && str_eq(buf_str(&t.backend.title), STR("tuimail")));
+    buf_drop(&want);
+    told_drop(&t, &app);
+    tmail_app_drop(&app);
+}
+
+// --- A new release (chunk 11, release.rs) --------------------------------------------------------
+
+// `tuimail release-ready`, as it reaches the app from the socket: answered at once.
+static bool release_ready(struct tmail_app *app) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_agent);
+    struct error err;
+    CHECK(tmail_agent_request_read(STR("{\"client\":\"tuimail release-ready\",\"call\":{\"tool\":\"release_ready\"}}"),
+                                   &e->request, alloc_heap(), &err) == status_ok);
+    struct tmail_agent_reply *reply = tmail_agent_reply_new();
+    e->reply = reply; // the answerer's reference
+    tmail_app_on_event(app, e);
+    bool ok = false;
+    struct buf out;
+    buf_init(&out, alloc_heap());
+    CHECK(tmail_agent_reply_answered(reply, &ok, &out));
+    buf_drop(&out);
+    tmail_agent_reply_unref(reply);
+    return ok;
+}
+
+static void focus(struct tmail_app *app, bool gained) {
+    struct tui_event e = {.kind = gained ? tui_event_focus_gained : tui_event_focus_lost};
+    tmail_app_on_terminal_events(app, &e, 1);
+}
+
+static void a_ready_release_waits_until_the_window_is_out_of_sight(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    app.demo = false;
+    // Nothing is ready: out of sight changes nothing.
+    focus(&app, false);
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart && !app.quit);
+    focus(&app, true);
+    // The word needs no AI agents setting: it isn't an agent's.
+    CHECK(!app.settings.agents);
+    CHECK(release_ready(&app));
+    tmail_app_restart_if_due(&app);
+    CHECK(app.release.ready);
+    CHECK(!app.restart && !app.quit); // he's looking at it
+    focus(&app, false);
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit);
+    tmail_app_drop(&app);
+}
+
+// A tuimail whose session no client is attached to is out of sight, whatever focus its terminal last
+// reported (TUI-20).
+static void a_ready_release_restarts_when_no_client_is_attached(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    app.demo = false;
+    focus(&app, true);
+    CHECK(release_ready(&app));
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart && !app.quit); // a client shows it, focused
+    app.release.attached = false;
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit); // no client is attached
+    tmail_app_drop(&app);
+}
+
+static void a_ready_release_restarts_at_once_when_already_out_of_sight(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    app.demo = false;
+    focus(&app, false);
+    CHECK(release_ready(&app));
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit);
+    tmail_app_drop(&app);
+}
+
+static void a_ready_release_waits_for_questions_and_what_is_on_its_way(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    focus(&app, false);
+    // A question waits: an agent's.
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    CHECK(release_ready(&app));
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart); // a question waits
+    tmail_app_drop(&app);
+    tmail_agent_reply_unref(reply);
+    app_new_at(&app, nullptr);
+    app.demo = false;
+    focus(&app, false);
+    CHECK(release_ready(&app));
+    app.accounts.items[0].waiting = 1;
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart); // a change hasn't reached the server
+    app.accounts.items[0].waiting = 0;
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit);
+    buf_drop(&request);
+    buf_drop(&id);
+    tmail_app_drop(&app);
+}
+
+static void the_demo_restarts_for_no_release(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    focus(&app, false);
+    CHECK(release_ready(&app));
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.release.ready && !app.restart && !app.quit);
+    tmail_app_drop(&app);
+}
+
+// What the terminal said reaches the app through its queue, as the run's reader posts it.
+static void the_terminals_events_come_through_the_queue(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_terminal);
+    e->terminal.a = alloc_heap();
+    struct tui_event *ev = DECL_PUSH(e->terminal, alloc_heap());
+    *ev = (struct tui_event){.kind = tui_event_focus_lost};
+    tmail_app_post(app.events, e);
+    CHECK(tmail_app_wait_event(&app, 1000));
+    CHECK(!app.release.shown);
+    tmail_app_drop(&app);
+}
+
 static void without_asking_a_change_is_made_at_once_and_said(void) {
     struct tmail_app app;
     app_new_at(&app, nullptr);
@@ -1641,6 +1803,13 @@ int main(void) {
     agents_save_an_attachment_read_message_lists();
     new_mail_in_the_inbox_is_told_about();
     what_agents_do_and_ask_is_told_about();
+    the_title_counts_the_inboxes_unread();
+    a_ready_release_waits_until_the_window_is_out_of_sight();
+    a_ready_release_restarts_when_no_client_is_attached();
+    a_ready_release_restarts_at_once_when_already_out_of_sight();
+    a_ready_release_waits_for_questions_and_what_is_on_its_way();
+    the_demo_restarts_for_no_release();
+    the_terminals_events_come_through_the_queue();
     an_agents_save_downloads_its_message_first_and_keeps_to_the_hour();
     CHECK(alloc_live() == before);
     return check_end("app_agents");

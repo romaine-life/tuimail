@@ -911,8 +911,12 @@ static void on_terminal(struct tmail_app *app, const struct tui_event *e) {
         tmail_app_on_key(app, e->key);
     } else if (e->kind == tui_event_paste) {
         on_paste(app, buf_str(&e->paste));
+    } else if (e->kind == tui_event_focus_gained) {
+        // The terminal says whether it shows tuimail (release.c).
+        app->release.shown = true;
+    } else if (e->kind == tui_event_focus_lost) {
+        app->release.shown = false;
     }
-    // Focus (the release's restart) is chunk 11's.
 }
 
 static bool typed(struct tui_key_event key) {
