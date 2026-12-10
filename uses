@@ -6,6 +6,8 @@ ix/auth-client
 ix/buildinfo
 # accounts.toml, settings.toml and the themes, read and written with ix/decl.
 ix/decl
+# The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55).
+ix/language
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
 ix/logline
 # TLS to mail servers and HTTP's token requests (netclient_tls: mbedTLS, the system's certificates).

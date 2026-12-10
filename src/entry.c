@@ -315,8 +315,14 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     }
     buf_drop(&note);
     buf_drop(&unlogged);
+    // When it runs in a pane of a world, the world's move to it restarts it too.
+    struct tmail_world_moves *moves = tmail_world_follow(app.events);
     enum status s = tmail_run(&app, &err);
+    tmail_world_stop(moves);
     bool restart = app.restart;
+    struct buf moving;
+    buf_init(&moving, a);
+    buf_put(&moving, buf_str(&app.release.moving));
     tmail_app_drop(&app);
     if (s != status_ok) {
         tmail_log_failed(STR("running"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
@@ -324,8 +330,20 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     tmail_log_stopped();
     if (s != status_ok) {
         print_error(str_from(err.text));
+        buf_drop(&moving);
         return 1;
     }
+    if (restart && moving.len > 0) {
+        // The world's move: this pane starts again on the new build.
+        enum status r = tmail_respawn_onto(buf_str(&moving), &err);
+        buf_drop(&moving);
+        if (r != status_ok) {
+            print_error(str_from(err.text));
+            return 1;
+        }
+        return 0;
+    }
+    buf_drop(&moving);
     // at-tmux starts the pane again on this code, on the new release.
     return restart ? TMAIL_RESTART_EXIT_CODE : 0;
 }
