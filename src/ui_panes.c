@@ -255,7 +255,8 @@ static str list_empty_text(const struct tmail_app *app) {
         return STR("Nothing found. Esc ends the search.");
     }
     if (app->accounts.len == 0) {
-        return STR("No account yet: press + to add one.");
+        // The add-account form isn't ported (ORD-362): accounts are added in the file.
+        return STR("No account yet: add one to accounts.toml (tuimail --check says where).");
     }
     bool checking = false;
     for (size_t i = 0; i < app->accounts.len; i++) {

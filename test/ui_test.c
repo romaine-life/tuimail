@@ -150,6 +150,24 @@ static bool pads(const char *text, size_t width, const char *want) {
 
 // --- mod.rs -------------------------------------------------------------------------------------------
 
+// With no account, the list says where one is added: accounts.toml, as the add-account form isn't
+// ported (the Rust said to press +).
+static void with_no_account_the_list_says_where_to_add_one(void) {
+    struct allocator *a = alloc_heap();
+    struct tmail_store store;
+    tmail_store_in_memory(&store);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, a);
+    struct tmail_app app;
+    tmail_app_init(&app, a, &store, &settings, nullptr, 0, false, nullptr, true);
+    app.icons = tmail_icons_plain;
+    struct buf shown;
+    screen(&app, 120, 20, &shown);
+    CHECK(has(&shown, "No account yet: add one to accounts.toml (tuimail --check says where)."));
+    buf_drop(&shown);
+    tmail_app_drop(&app);
+}
+
 static void text_is_cut_to_fit_with_an_ellipsis(void) {
     CHECK(fits("hello", 10, "hello"));
     CHECK(fits("hello world", 6, "hello…"));
@@ -759,6 +777,7 @@ int main(void) {
     // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
     // sqlite3_shutdown below.
     sqlite_world_memory();
+    with_no_account_the_list_says_where_to_add_one();
     text_is_cut_to_fit_with_an_ellipsis();
     an_emoji_drawn_wide_is_cut_as_wide();
     key_hints_show_their_keys_in_the_accent_color_and_fit_whole();

@@ -1,108 +1,92 @@
 # Testing and updating the running app
 
-tuimail is Rust; ratatui draws it, and the `/` palette is the shared fzt engine
-(the `fzt` crate, built in). CLAUDE.md has the commands, the security
-rules and the architecture; this file is how to check a change and how to bring
-Nelson's open window up to date.
+tuimail is C. ix/tui draws it, and the `/` palette is ix/fzt. CLAUDE.md has the rules and the
+architecture; this file is how to check a change and how the open window is brought up to date.
+PowerShell below is development tooling only.
 
-## Automated checks
+## Build and automated checks
 
-From the feature worktree:
+Build and test from the feature worktree as README.md's "Building and testing" says: Ammon builds
+the program and the tests under ASan and UBSan and runs them, each test's output in
+`out/test-address/logs/<test>.log`. The C suite also runs LeakSanitizer and ThreadSanitizer on
+Linux, clang-tidy and c-checker; run clang-tidy and c-checker too before pushing. Check each
+command's exit code, and keep local builds and tests to four cores (`-j 4`: nelsonpc is a gaming
+PC). Never install a local build.
 
-```powershell
-cargo fmt --check
-cargo clippy --locked --all-targets -j 4 -- -D warnings
-cargo test --locked -j 4
-```
+Each Rust module's tests were carried over into `test/<module>_test.c`, and each file's first lines
+say which, and which weren't. The screen is tested by drawing into a buffer in memory
+(`test/ui_test.c`), and the app by `app_test.c`'s, `app_agents_test.c`'s, `app_compose_test.c`'s
+and `app_files_test.c`'s app on the tests' made-up mail (`src/demo.c`) with no network: add a
+focused test there when what the screen shows changes. The servers are scripted (`test/script.h`)
+and the session is a stand-in (`relay_link_test.c`), so nothing reaches the internet.
 
-Keep local builds to four jobs (nelsonpc is a gaming PC), and never install a local
-build: releases come from CI. A PR runs pipeline-templates' rust suite: fmt, clippy and the
-tests on Windows; on Linux the tests with GreenMail on the job's own network, which runs
-`live.rs` (its header has the local run); cargo-audit when `Cargo.lock` changes. A merge only
-builds and releases. UI
-behavior is tested by rendering into ratatui's `TestBackend` (`ui/` tests,
-`app::tests::app()`); add a focused test there when what the screen shows changes.
+`test/live_test.c` runs against GreenMail. The suite's `check-services` job runs it on every pull
+request, through tuimail's `service-greenmail` topic, with GreenMail on the job's own network and
+its alice and bob accounts set by pipeline-templates' `services.mjs`. nelsonpc has no Docker, so
+that's where it runs; elsewhere, without `GREENMAIL_CERT`, it says so and passes. Its header has
+the local commands.
+
+The keychain tests (`secrets_test.c`, and `relay_link_test.c`'s kept sign-in) use Windows'
+Credential Manager under a random test account, removed after. Where there's no keychain (Linux,
+Windows' session 0 in CI) they say SKIPPED.
 
 ## Isolated check
 
-Never run a test build against the real data folder: it holds Nelson's accounts, his
-mail cache and, through the keychain, his passwords. `--demo` runs the real UI on
-made-up accounts and mail, connecting nowhere; a temporary `TM_DATA_DIR` keeps even
-its settings away from his. Run it on a throwaway world, never on `at`:
+Never run a test build against the real data folder: it holds Nelson's accounts, his mail cache
+and the changes `Z` lists, and his sign-ins are in the keychain. The data folder is under
+`LOCALAPPDATA`, so a test build with `LOCALAPPDATA` pointed at a new temporary folder has a data
+folder, log and one-copy lock of its own, and no accounts. Run it on a throwaway server, never on
+`at`:
 
 ```powershell
-$exe = (Resolve-Path .\target\debug\tuimail.exe).Path
-$data = Join-Path ([IO.Path]::GetTempPath()) ('tuimail-qa-' + [guid]::NewGuid().ToString('N'))
-$null = New-Item -ItemType Directory -Path $data
-tmux-throwaway start tuimail-qa -- -x 150 -y 40 -e "TM_DATA_DIR=$data" $exe --demo
-ordos -L tuimail-qa pane capture -p
+$qa = Join-Path ([IO.Path]::GetTempPath()) ('tuimail-qa-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $qa
+$env:LOCALAPPDATA = $qa
+$env:MSYS_NO_PATHCONV = '1'   # In Git Bash; otherwise `/` reaches the app as a path.
+tmux-throwaway start tuimail-qa -- -s q -x 150 -y 40
+ordos -L tuimail-qa pane respawn -k -t q '<worktree>/out/debug/bin/ix.tuimail.exe' ''
+ordos -L tuimail-qa pane capture -p -t q
 ```
 
-Allow a moment for the first frame before capturing. Check what the change touches,
-and always:
+The path takes forward slashes. Build with `--name ix/tuimail` to get that name. Before sending
+any key, confirm the capture says `No account yet`; if it shows accounts, end the server without
+typing. Allow a moment for the first frame. Check what the change touches, and always:
 
-- `/` opens the palette; typing searches it, Escape closes it, and a command runs
-  as its key would. A key read together with others while it's open is typing.
-- `/` then `info` shows Repo, Link, Version, Commit, Built, Installed and Checkout. A local
-  build says it isn't from CI; a CI build shows its commit and build time.
-- Resize to a narrow window (60 x 15) and a wide one: the reader moves beside, below
-  or in place of the list without losing the selection.
+- `/` opens the palette. Typing searches it, Escape closes it, and a command runs as its key
+  would. A key read together with others while it's open is typing.
+- `/` then `info` shows Repo, Link, Version, Built, Installed and Checkout, and any key closes it.
+- `O` opens the settings. A change there is written to the temporary folder's `settings.toml`
+  alone.
+- Resize to a narrow window (60 x 15) and a wide one: the panes move without losing the selection.
 - `q` quits, and the pane's process is gone.
 
-Shift+drag across a line and paste it in at-terminal itself to check selection: a
-`pane capture` doesn't exercise the terminal's. `q` ends the server with its only
-pane (`tmux-throwaway end tuimail-qa` if it's still up); then remove `$data` after
-checking it is the `tuimail-qa-*` folder under the temporary directory.
+Mail on the screen is the tests' to show, not this check's: the app has no made-up mail to run on
+(`--demo` isn't ported). Shift+drag across a line and paste it in at-terminal itself to check
+selection: a `pane capture` doesn't exercise the terminal's. Afterwards `tmux-throwaway end
+tuimail-qa`, then remove `$qa` by its full path, after checking it is the `tuimail-qa-*` folder
+under the temporary directory.
 
 ## Previewing a change for Nelson
 
-Run the test build as above, then put it in his window with
-`tmux-throwaway show tuimail-qa`. Before describing it, read what he will see: the
-shown pane is alive (`#{pane_dead}` is `0`) and `ordos -L tuimail-qa pane capture -p`
-shows the case being described. The turn his answer settles it, end the server.
+Run the test build as above, then put it in his window with `tmux-throwaway show tuimail-qa`.
+Before describing it, read what he will see: the shown pane is alive (`#{pane_dead}` is `0`) and
+`ordos -L tuimail-qa pane capture -p` shows the case being described. The turn his answer settles
+it, end the server.
 
-## Update the existing window after a release
+## Update the existing window
 
-Each push to main releases tuimail and starts home-sync, which installs it at
-`C:\Program Files\at-home\tuimail\current\tuimail.exe` on every home PC. The session on
-the home cluster is romaine-life/tuimail-session's, which ships on its own and takes this
-repository by tag: a change to the relay's wire reaches it only once it takes the new tag.
-Every tuimail
-already running keeps the old version until it restarts: the `mail` window on each home PC
-(they all go through the session: nelsonpc, upstairspc, treadmill, and nelsonlaptop when it
-runs one), and the `tuimail mcp` each Claude session started. Restarting all of them is mine to do, never his, and none is left on the
-old release as a limit to report.
+The C ships inside `ix.exe` once the world is born (kb c-world-birth-playbook). Until then, the
+`mail` window on each home PC and the `tuimail mcp` each Claude session starts run the last Rust
+release, installed at `C:\Program Files\at-home\tuimail\current`, and nothing merged here reaches
+them. The session on the home cluster is romaine-life/tuimail-session's, which runs the image the
+Rust last built (TUI-21). Nothing here changes it: it's out of scope until after birth (kb
+c-world-house-cluster).
 
-Under at-update (AHT-231, `at-app.json`) the `mail` window moves itself: at-update runs
-`tuimail release-ready` (the manifest's `handoff`), which tells the open tuimail over the
-agents' socket and exits 0 whether or not one is open or listening. The open tuimail
-remembers it (`release.rs`) and exits 75, which at-tmux answers by starting the pane
-again, at the first moment its window doesn't have the focus (the terminal's focus
-reports, CSI ?1004h) and nothing would be lost: no composer, account form, prompt or
-question open, no change, draft or send on its way, no sign-in in the browser, no
-agent's call unanswered. It says so in the log only (`restarting onto the new release`).
-The socket is listened on only while AI agents is on, which home-sync sets on home PCs;
-with it off, the steps below still apply.
-
-1. Confirm the new release is installed: `tuimail.exe --version` from the managed
-   path, and its Authenticode signature is `Valid` from `CN=at-terminal`.
-2. Find each PC's tuimail: here, the `mail` window of the `system` session
-   (`pane list -t system:mail -F '#{pane_id} #{pane_current_command}'`); on another
-   PC, over `ssh <pc>`, every pane running it in its `at` server
-   (`ordos -L at pane list -a -F '#{session_name}:#{tab_name} #{pane_id} #{pane_current_command}'`;
-   a PC can have more than one), with the steps below sent through `ssh` too.
-3. Capture it first. If a composer is open, a draft is unsaved or a confirmation is
-   asked, leave it and tell him; otherwise go on.
-4. `pane respawn -k -t <pane id> tuimail.exe ''` (the empty argument keeps the world
-   from running it through a shell, as `windows.conf` starts it). The new copy waits up
-   to 5 seconds for the old one's one-copy lock to go, so it isn't refused as a second
-   copy (FP-17).
-5. Read the pane back: it's alive, it runs the new version (`/` then `info`, then
-   any key to close), and his accounts are checking. Send keys one per
-   `pane send-keys` call, from PowerShell (Git Bash turns a lone `/` into a path), and
-   never `C-c`: through the world it ends tuimail rather than closing the palette.
-6. Stop every `tuimail mcp` process started before the install (its command line ends
-   in the argument `mcp`; compare its start time with the installed file's), this session's and
-   every other session's. Claude Code starts a new one at the session's next tuimail
-   call, which then answers with the new release's tools.
-7. Only then say it's updated.
+Once tuimail is in `ix.exe`, it moves onto a new release as the Rust did: `tuimail release-ready`
+tells the open tuimail over the agents' socket, and it restarts onto the release at the first
+moment its window doesn't have the focus and nothing would be lost (no composer, prompt or
+question open, no change, draft or send on its way, no sign-in in the browser, no agent's call
+unanswered). It says so in the log only (`restarting onto the new release`). The socket is listened
+on only while AI agents is on. Restarting what's left on the old release is the agent's to do,
+never Nelson's: read the pane back before saying it's updated. Never send `C-c` to it: through the
+world it ends tuimail rather than closing the palette.
