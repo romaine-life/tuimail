@@ -12,11 +12,19 @@
 // another UIDVALIDITY) to none, and a reply whose message is gone marks nothing answered once it's
 // sent. The log holds static words only (CLAUDE.md's Security), so a save's failure is logged by
 // what was being done, never by its text.
+//
+// It also lists what the OS holds for tuimail (ORD-728): the agent listener, and the listener of a
+// sign-in waiting in the browser, each kept with ix/save under a token while tuimail holds it. A
+// release hands what the newest save lists to the next build: its start takes them here, the agent
+// listener then answering on the socket it was given (tmail_app_listen_for_agents) and the sign-in
+// going on waiting for the same browser. After a crash nothing came across: the agent listener is
+// made again, and the sign-in is given up and said so.
 #include "app.h"
 
 #include "decl.h"
 #include "save.h"
 
+#include "platform/hand.h"
 #include "save/save.h"
 #include "save/save.inc"
 
@@ -24,7 +32,161 @@ struct tmail_saving {
     struct save_file file;
     struct tmail_saved_save *last; // what was written last (nullptr: nothing yet), to write only a change
     bool failed;             // a write failed, and was said
+    // The handles kept with ix/save (ORD-728), by the socket each is (-1 for none) and its token.
+    intptr_t agents_socket;
+    uint64_t agents_token;
+    intptr_t agents_taken; // the agent listener a release handed across, till it's listened on; -1
+    intptr_t sign_in_sockets[2];
+    uint64_t sign_in_tokens[2];
+    size_t sign_in_len;
 };
+
+// --- The handles (ORD-728) ------------------------------------------------------------------------
+
+static void saved_keep(struct tmail_saving *sv, intptr_t socket, uint64_t *token) {
+    struct error err;
+    if (save_handle_keep(&sv->file, (struct platform_handle){platform_handle_socket, socket}, token, &err) !=
+        status_ok) {
+        *token = 0;
+        tmail_log_failed(STR("keeping a listener for a release"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+    }
+}
+
+static void saved_forget(struct tmail_saving *sv, uint64_t *token) {
+    if (*token != 0) {
+        save_handle_forget(&sv->file, *token);
+        *token = 0;
+    }
+}
+
+// Keeps what tuimail listens on now, and forgets what it no longer does.
+static void saved_handles_keep(struct tmail_app *app, struct tmail_saving *sv) {
+    intptr_t agents = app->agents != nullptr ? tmail_agent_listener_socket(app->agents) : -1;
+    if (agents != sv->agents_socket) {
+        saved_forget(sv, &sv->agents_token);
+        sv->agents_socket = agents;
+        if (agents != -1) {
+            saved_keep(sv, agents, &sv->agents_token);
+        }
+    }
+    intptr_t sockets[2] = {-1, -1};
+    size_t n = tmail_app_sign_in_sockets(app, sockets);
+    n = n < 2 ? n : 2;
+    bool same = n == sv->sign_in_len;
+    for (size_t i = 0; same && i < n; i++) {
+        same = sockets[i] == sv->sign_in_sockets[i];
+    }
+    if (!same) {
+        for (size_t i = 0; i < sv->sign_in_len && i < 2; i++) {
+            saved_forget(sv, &sv->sign_in_tokens[i]);
+        }
+        sv->sign_in_len = n;
+        for (size_t i = 0; i < n; i++) {
+            sv->sign_in_sockets[i] = sockets[i];
+            saved_keep(sv, sockets[i], &sv->sign_in_tokens[i]);
+        }
+    }
+}
+
+static struct tmail_saved_save_handle *saved_handle_new(struct allocator *a, uint64_t token) {
+    struct tmail_saved_save_handle *h = lang_new(a, &tmail_saved_save_handle_desc);
+    h->token = token;
+    h->kind = platform_handle_socket;
+    return h;
+}
+
+// The handles kept, into out.
+static void saved_handles_fill(struct tmail_app *app, struct allocator *a, struct tmail_saved_save *out) {
+    struct tmail_saving *sv = app->saving;
+    if (sv == nullptr) {
+        return;
+    }
+    if (sv->agents_token != 0) {
+        out->agents = saved_handle_new(a, sv->agents_token);
+    }
+    struct tmail_app_sign_in_kept k;
+    if (sv->sign_in_len == 0 || !tmail_app_sign_in_kept(app, a, &k)) {
+        return;
+    }
+    struct tmail_saved_sign_in *in = lang_new(a, &tmail_saved_sign_in_desc);
+    in->account = k.account;
+    in->state = k.k.state;
+    in->verifier = k.k.verifier;
+    in->redirect = k.k.redirect;
+    in->port = k.k.port;
+    in->until_ms = k.until_ms;
+    for (size_t i = 0; i < sv->sign_in_len; i++) {
+        if (sv->sign_in_tokens[i] != 0) {
+            struct tmail_saved_save_handle *h = lang_list_push(a, &tmail_saved_save_handle_desc, &in->listeners);
+            h->token = sv->sign_in_tokens[i];
+            h->kind = platform_handle_socket;
+        }
+    }
+    out->sign_in = in;
+}
+
+// What a release handed across for what s lists, taken: the agent listener for the loop to listen
+// on, and a sign-in waiting in the browser, gone on with.
+static void saved_handles_take(struct tmail_app *app, struct tmail_saving *sv, const struct tmail_saved_save *s) {
+    struct platform_handle h;
+    if (s->agents != nullptr && save_handle_take(&sv->file, s->agents->token, platform_handle_socket, &h)) {
+        sv->agents_taken = h.value;
+        sv->agents_socket = h.value;
+        sv->agents_token = s->agents->token;
+    }
+    const struct tmail_saved_sign_in *in = s->sign_in;
+    if (in == nullptr) {
+        return;
+    }
+    struct tmail_sign_in_kept k = {
+        .state = in->state, .verifier = in->verifier, .redirect = in->redirect, .port = (uint16_t)in->port};
+    uint64_t tokens[2] = {0};
+    for (size_t i = 0; i < in->listeners.len && k.sockets_len < 2; i++) {
+        uint64_t token = in->listeners.items[i].token;
+        if (save_handle_take(&sv->file, token, platform_handle_socket, &h)) {
+            tokens[k.sockets_len] = token;
+            k.sockets[k.sockets_len++] = h.value;
+        }
+    }
+    int64_t left = in->until_ms - platform_unix_ms();
+    size_t account = 0;
+    bool went_on = false;
+    if (k.sockets_len > 0 && left > 0 && in->port <= UINT16_MAX &&
+        tmail_app_account_index(app, in->account, &account)) {
+        // Closes what came when it can't go on.
+        went_on = tmail_app_sign_in_resume(app, account, &k, in->until_ms);
+    } else {
+        for (size_t i = 0; i < k.sockets_len; i++) {
+            platform_handle_close((struct platform_handle){platform_handle_socket, k.sockets[i]});
+        }
+    }
+    if (went_on) {
+        sv->sign_in_len = k.sockets_len;
+        for (size_t i = 0; i < k.sockets_len; i++) {
+            sv->sign_in_sockets[i] = k.sockets[i];
+            sv->sign_in_tokens[i] = tokens[i];
+        }
+        tmail_app_info(app, STR("Still waiting for your browser to finish signing in"));
+        return;
+    }
+    // Not gone on with: what came is closed, and forgotten.
+    for (size_t i = 0; i < k.sockets_len; i++) {
+        save_handle_forget(&sv->file, tokens[i]);
+    }
+    if (left > 0) {
+        tmail_app_error(app, STR("A sign-in waiting in your browser was lost: sign in again"));
+    }
+}
+
+intptr_t tmail_saved_agents_taken(struct tmail_app *app) {
+    struct tmail_saving *sv = app->saving;
+    if (sv == nullptr) {
+        return -1;
+    }
+    intptr_t taken = sv->agents_taken;
+    sv->agents_taken = -1;
+    return taken;
+}
 
 // --- Filling it from the app ----------------------------------------------------------------------
 
@@ -211,6 +373,7 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
         }
     }
     out->composer = saved_composer_new(app, a);
+    saved_handles_fill(app, a, out);
 }
 
 // --- Restoring it -----------------------------------------------------------------------------------
@@ -428,6 +591,8 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
 
 enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err) {
     struct tmail_saving *sv = ALLOC_ZEROED(app->a, struct tmail_saving, 1);
+    sv->agents_socket = -1;
+    sv->agents_taken = -1;
     bool held = false;
     enum status s = path.len == 0 ? save_open(STR(TMAIL_SAVE_APP), tmail_saved_save_declaration, &sv->file, &held, err)
                                   : save_open_at(path, tmail_saved_save_declaration, &sv->file, &held, err);
@@ -450,6 +615,7 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
         return status_ok;
     }
     tmail_saved_restore(app, saved);
+    saved_handles_take(app, sv, saved);
     sv->last = saved;
     return status_ok;
 }
@@ -457,6 +623,7 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
 void tmail_saved_checkpoint(struct tmail_app *app) {
     struct tmail_saving *sv = app->saving;
     if (sv == nullptr) return;
+    saved_handles_keep(app, sv);
     struct tmail_saved_save *now = lang_new(app->a, &tmail_saved_save_desc);
     tmail_saved_fill(app, app->a, now);
     if (sv->last != nullptr && lang_equal(&tmail_saved_save_desc, sv->last, now)) {
@@ -483,6 +650,10 @@ void tmail_saved_close(struct tmail_app *app) {
     struct error err;
     if (save_flush(&sv->file, &err) != status_ok) {
         tmail_log_failed(STR("saving"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+    }
+    // An agent listener handed across that nothing listened on is closed.
+    if (sv->agents_taken != -1) {
+        platform_handle_close((struct platform_handle){platform_handle_socket, sv->agents_taken});
     }
     save_close(&sv->file);
     lang_free(app->a, &tmail_saved_save_desc, sv->last);

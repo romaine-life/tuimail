@@ -337,6 +337,44 @@ static void an_agent_is_answered_only_while_tuimail_listens(void) {
     buf_drop(&dir);
 }
 
+// A listener a release handed across (ORD-728): adopted at its socket, it answers agents as one
+// listened on here would, and is the socket it was given.
+static void a_listener_handed_across_answers_agents(void) {
+    struct buf dir;
+    buf_init(&dir, alloc_heap());
+    test_folder(&dir, "ad");
+    struct buf socket;
+    buf_init(&socket, alloc_heap());
+    tmail_agent_socket(buf_str(&dir), false, &socket);
+    struct platform_unix_listener raw;
+    struct error e;
+    CHECK(platform_unix_listen(buf_str(&socket), &raw, &e) == status_ok);
+    intptr_t given = atomic_load(&raw.socket);
+    struct stand_in s;
+    stand_in_init(&s);
+    struct tmail_agent_listener *l = nullptr;
+    struct tmail_err err;
+    CHECK(tmail_agent_adopt(buf_str(&socket), (struct tmail_agent_sink){.self = &s, .ask = stand_in_ask}, given, &l,
+                            &err) == status_ok);
+    struct tmail_agent_request r;
+    request_of(&r, "Claude Code");
+    bool ok = false;
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    if (l != nullptr) {
+        CHECK(tmail_agent_listener_socket(l) == given);
+        CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, nullptr, &ok, &answer, &err) == status_ok);
+        CHECK(ok && str_eq(buf_str(&answer), STR("[1,2]")));
+        tmail_agent_listener_stop(l);
+    }
+    tmail_agent_request_drop(&r);
+    buf_drop(&answer);
+    stand_in_drop(&s);
+    buf_drop(&socket);
+    test_remove_folder(buf_str(&dir));
+    buf_drop(&dir);
+}
+
 static void a_socket_path_too_long_is_said_so(void) {
     struct buf path;
     buf_init(&path, alloc_heap());
@@ -402,6 +440,7 @@ int main(void) {
     a_nameless_agent_is_still_named();
     asking_where_nothing_listens_says_so();
     an_agent_is_answered_only_while_tuimail_listens();
+    a_listener_handed_across_answers_agents();
     a_socket_path_too_long_is_said_so();
     release_ready_tells_the_open_tuimail();
     only_out_of_sight_with_nothing_open_is_safe();

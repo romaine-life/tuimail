@@ -1415,6 +1415,24 @@ STATUS enum status tmail_oauth_callback(str method, str target, str state, enum 
 STATUS enum status tmail_sign_in_code(struct tmail_sign_in *s, uint64_t ms, struct buf *code, struct tmail_err *err);
 uint16_t tmail_sign_in_port(const struct tmail_sign_in *s);
 str tmail_sign_in_state(const struct tmail_sign_in *s);
+// What a sign-in waiting in the browser needs to go on in the next build after a release (saved.c,
+// ORD-728): the state the browser brings back, the PKCE verifier the code is traded with, where
+// the browser was sent back to, and the listener's sockets (127.0.0.1's, then [::1]'s) at port.
+struct tmail_sign_in_kept {
+    str state;
+    str verifier;
+    str redirect;
+    uint16_t port;
+    intptr_t sockets[2];
+    size_t sockets_len; // 0: not listening
+    uint64_t wait_ms;   // for resume: how long the browser has left to come back
+};
+// s's, its strings borrowed from it until it's freed; under the lock its waiting thread takes.
+void tmail_sign_in_keep(struct tmail_sign_in *s, struct tmail_sign_in_kept *out);
+// Goes on with a sign-in a release handed across (k's sockets, now this process's, which s owns
+// from here, even on a failure), waiting k->wait_ms for the browser; finished as one started is.
+STATUS enum status tmail_sign_in_resume(const struct tmail_oauth_client *client, const struct tmail_sign_in_kept *k,
+                                        struct tmail_sign_in **out, struct tmail_err *err);
 // Tokens from the token endpoint's answer, checked: the provider's refusal is classed by its error
 // code alone (sign_in_again for invalid_grant), never its words.
 STATUS enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t status, str body,
@@ -2103,7 +2121,15 @@ struct tmail_agent_listener;
 // there, it fails with *held set (the Rust's Held: listen again once that one has ended).
 STATUS enum status tmail_agent_listen(str path, struct tmail_agent_sink sink, struct tmail_agent_listener **out,
                                       bool *held, struct tmail_err *err);
-// Stops: ends every connection open, waits for them, and removes the socket.
+// Listens on socket, a listening socket at path this process already holds: the one a tuimail
+// before a release listened on, handed across (saved.c, ORD-728). The socket file is left as it
+// is, so agents find no gap. It owns socket from now on, closing it if it fails.
+STATUS enum status tmail_agent_adopt(str path, struct tmail_agent_sink sink, intptr_t socket,
+                                     struct tmail_agent_listener **out, struct tmail_err *err);
+// The socket l listens on, for a release to hand across (ix/save's save_handle_keep); still l's.
+intptr_t tmail_agent_listener_socket(struct tmail_agent_listener *l);
+// Stops: ends every connection open, waits for them, and removes the socket file, unless another
+// tuimail answers there now (one a release handed this socket to, or one started since).
 void tmail_agent_listener_stop(struct tmail_agent_listener *l);
 
 // Asks under way together, so they can be stopped at once (`tuimail mcp` at its end).

@@ -18,6 +18,7 @@
 #include "tmail.h"
 
 #include <platform/core.h>
+#include <platform/hand.h>
 #include <platform/ipc.h>
 #include <platform/thread.h>
 
@@ -306,8 +307,8 @@ enum status tmail_oauth_challenge(str verifier, struct buf *out, struct tmail_er
 // keep the browser's return waiting.
 #define OAUTH_SERVED 16
 
-enum status tmail_oauth_loopback(struct serve_server *server, serve_handler *handler, void *ctx,
-                                 struct tmail_err *err) {
+// The listener's options: its sockets taken (a release's, ORD-728), when there are any.
+static struct serve_options oauth_serve_options(const intptr_t *taken, size_t taken_len, uint16_t port) {
     struct serve_options o = {
         .v6_too = true,
         .max_head = OAUTH_MAX_HEAD,
@@ -315,7 +316,18 @@ enum status tmail_oauth_loopback(struct serve_server *server, serve_handler *han
         .write_ms = OAUTH_REQUEST_MS,
         .max_open = OAUTH_SERVED,
         .thread = "tuimail-sign-in",
+        .taken_len = taken_len < 2 ? taken_len : 2,
+        .taken_port = port,
     };
+    for (size_t i = 0; i < o.taken_len; i++) {
+        o.taken[i] = taken[i];
+    }
+    return o;
+}
+
+enum status tmail_oauth_loopback(struct serve_server *server, serve_handler *handler, void *ctx,
+                                 struct tmail_err *err) {
+    struct serve_options o = oauth_serve_options(nullptr, 0, 0);
     struct error e;
     if (serve_start(server, &o, handler, ctx, &e) != status_ok) {
         tmail_fail(err, tmail_class_word(tmail_class_io, STR("Other")), "cannot listen for the browser: %s", e.text);
@@ -419,6 +431,7 @@ struct tmail_sign_in {
     struct buf verifier;
     struct buf state;
     struct buf redirect;
+    uint64_t wait_ms;           // how long the browser has to come back
     struct serve_server server; // the browser's listener
     bool listening;
     bool torn_down;
@@ -528,11 +541,10 @@ void tmail_sign_in_free(struct tmail_sign_in *s) {
     ALLOC_DROP(alloc_heap(), s, 1);
 }
 
-enum status tmail_sign_in_start(const struct tmail_oauth_client *client, str email, struct tmail_sign_in **out,
-                                struct tmail_err *err) {
-    *out = nullptr;
+// A sign-in for client, not yet listening.
+static struct tmail_sign_in *oauth_sign_in_new(const struct tmail_oauth_client *client) {
     struct tmail_sign_in *s = ALLOC(alloc_heap(), struct tmail_sign_in, 1);
-    *s = (struct tmail_sign_in){.provider = client->provider};
+    *s = (struct tmail_sign_in){.provider = client->provider, .wait_ms = TMAIL_SIGN_IN_FOR_MS};
     buf_init(&s->url, alloc_heap());
     buf_init(&s->client_id, alloc_heap());
     buf_init(&s->client_secret, alloc_heap());
@@ -543,6 +555,53 @@ enum status tmail_sign_in_start(const struct tmail_oauth_client *client, str ema
     buf_put(&s->client_secret, client->secret);
     s->answers = platform_queue_new(alloc_heap(), sizeof(struct oauth_answer));
     s->torn_down = false;
+    return s;
+}
+
+enum status tmail_sign_in_resume(const struct tmail_oauth_client *client, const struct tmail_sign_in_kept *k,
+                                 struct tmail_sign_in **out, struct tmail_err *err) {
+    *out = nullptr;
+    if (k->sockets_len == 0 || k->state.len == 0 || k->verifier.len == 0 || k->redirect.len == 0) {
+        for (size_t i = 0; i < k->sockets_len && i < 2; i++) {
+            platform_handle_close((struct platform_handle){platform_handle_socket, k->sockets[i]});
+        }
+        tmail_fail(err, TMAIL_CLASS(other), "the sign-in didn't come across whole");
+        return status_failed;
+    }
+    struct tmail_sign_in *s = oauth_sign_in_new(client);
+    s->wait_ms = k->wait_ms;
+    buf_put(&s->verifier, k->verifier);
+    buf_put(&s->state, k->state);
+    buf_put(&s->redirect, k->redirect);
+    // The state first: the listener's threads read it from the start.
+    struct serve_options o = oauth_serve_options(k->sockets, k->sockets_len, k->port);
+    struct error e;
+    s->listening = serve_start(&s->server, &o, oauth_handle, s, &e) == status_ok;
+    if (!s->listening) {
+        tmail_fail(err, tmail_class_word(tmail_class_io, STR("Other")), "cannot listen for the browser: %s", e.text);
+        tmail_sign_in_free(s);
+        return status_failed;
+    }
+    *out = s;
+    return status_ok;
+}
+
+void tmail_sign_in_keep(struct tmail_sign_in *s, struct tmail_sign_in_kept *out) {
+    *out = (struct tmail_sign_in_kept){
+        .state = buf_str(&s->state),
+        .verifier = buf_str(&s->verifier),
+        .redirect = buf_str(&s->redirect),
+        .port = s->server.port,
+    };
+    if (s->listening && !s->torn_down) {
+        out->sockets_len = serve_sockets(&s->server, out->sockets);
+    }
+}
+
+enum status tmail_sign_in_start(const struct tmail_oauth_client *client, str email, struct tmail_sign_in **out,
+                                struct tmail_err *err) {
+    *out = nullptr;
+    struct tmail_sign_in *s = oauth_sign_in_new(client);
     // The state first: the listener's threads read it from the start.
     if (tmail_oauth_random_token(&s->verifier, err) != status_ok ||
         tmail_oauth_random_token(&s->state, err) != status_ok) {
@@ -756,7 +815,7 @@ enum status tmail_oauth_refresh(const struct tmail_oauth_client *client, str ref
 enum status tmail_sign_in_finish(struct tmail_sign_in *s, struct tmail_tokens *out, struct tmail_err *err) {
     struct buf code;
     buf_init(&code, alloc_heap());
-    if (tmail_sign_in_code(s, TMAIL_SIGN_IN_FOR_MS, &code, err) != status_ok) {
+    if (tmail_sign_in_code(s, s->wait_ms, &code, err) != status_ok) {
         tmail_secret_drop(&code);
         return status_failed;
     }

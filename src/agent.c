@@ -845,6 +845,37 @@ static bool answers(str path) {
     return mine;
 }
 
+// A listener at path, not yet listening.
+static struct tmail_agent_listener *agent_listener_new(str path, struct tmail_agent_sink sink) {
+    struct tmail_agent_listener *l = ALLOC_ZEROED(alloc_heap(), struct tmail_agent_listener, 1);
+    buf_init(&l->path, alloc_heap());
+    buf_put(&l->path, path);
+    l->sink = sink;
+    atomic_init(&l->socket.socket, -1);
+    platform_mutex_init(&l->lock);
+    platform_cond_init(&l->stopped);
+    return l;
+}
+
+static void agent_listener_free(struct tmail_agent_listener *l) {
+    platform_cond_finish(&l->stopped);
+    platform_mutex_finish(&l->lock);
+    buf_drop(&l->path);
+    ALLOC_DROP(alloc_heap(), l, 1);
+}
+
+// Accepts on l's socket from a thread of its own; on a failure the socket is closed and l freed.
+STATUS static enum status agent_accepting(struct tmail_agent_listener *l, struct tmail_err *err) {
+    struct error e;
+    if (platform_thread_start(accept_run, l, 0, "tuimail agents", &l->accept, &e) != status_ok) {
+        tmail_fail_from(err, TMAIL_CLASS(other), &e);
+        platform_unix_listener_close(&l->socket);
+        agent_listener_free(l);
+        return status_failed;
+    }
+    return status_ok;
+}
+
 enum status tmail_agent_listen(str path, struct tmail_agent_sink sink, struct tmail_agent_listener **out,
                                bool *held, struct tmail_err *err) {
     *out = nullptr;
@@ -868,37 +899,39 @@ enum status tmail_agent_listen(str path, struct tmail_agent_sink sink, struct tm
         tmail_fail(err, TMAIL_CLASS(other), "the data folder's path is too long for agents to reach tuimail through it");
         return status_failed;
     }
-    struct tmail_agent_listener *l = ALLOC_ZEROED(alloc_heap(), struct tmail_agent_listener, 1);
-    buf_init(&l->path, alloc_heap());
-    buf_put(&l->path, path);
-    l->sink = sink;
-    platform_mutex_init(&l->lock);
-    platform_cond_init(&l->stopped);
+    struct tmail_agent_listener *l = agent_listener_new(path, sink);
     struct error e;
     if (platform_unix_listen(path, &l->socket, &e) != status_ok) {
         tmail_fail_from(err, TMAIL_CLASS(other), &e);
         tmail_err_context(err, STR("cannot listen for agents"));
-        platform_cond_finish(&l->stopped);
-        platform_mutex_finish(&l->lock);
-        buf_drop(&l->path);
-        ALLOC_DROP(alloc_heap(), l, 1);
+        agent_listener_free(l);
         return status_failed;
     }
 #ifndef _WIN32
     (void)platform_file_chmod(path, 0600, &e);
 #endif
-    if (platform_thread_start(accept_run, l, 0, "tuimail agents", &l->accept, &e) != status_ok) {
-        tmail_fail_from(err, TMAIL_CLASS(other), &e);
-        platform_unix_listener_close(&l->socket);
+    if (agent_accepting(l, err) != status_ok) {
         (void)platform_file_remove(path, &e);
-        platform_cond_finish(&l->stopped);
-        platform_mutex_finish(&l->lock);
-        buf_drop(&l->path);
-        ALLOC_DROP(alloc_heap(), l, 1);
         return status_failed;
     }
     *out = l;
     return status_ok;
+}
+
+enum status tmail_agent_adopt(str path, struct tmail_agent_sink sink, intptr_t socket,
+                              struct tmail_agent_listener **out, struct tmail_err *err) {
+    *out = nullptr;
+    struct tmail_agent_listener *l = agent_listener_new(path, sink);
+    atomic_store(&l->socket.socket, socket);
+    if (agent_accepting(l, err) != status_ok) {
+        return status_failed;
+    }
+    *out = l;
+    return status_ok;
+}
+
+intptr_t tmail_agent_listener_socket(struct tmail_agent_listener *l) {
+    return atomic_load(&l->socket.socket);
 }
 
 void tmail_agent_listener_stop(struct tmail_agent_listener *l) {
@@ -933,10 +966,7 @@ void tmail_agent_listener_stop(struct tmail_agent_listener *l) {
         struct error e;
         (void)platform_file_remove(buf_str(&l->path), &e);
     }
-    platform_cond_finish(&l->stopped);
-    platform_mutex_finish(&l->lock);
-    buf_drop(&l->path);
-    ALLOC_DROP(alloc_heap(), l, 1);
+    agent_listener_free(l);
 }
 
 // --- Asking -----------------------------------------------------------------------------------------------
