@@ -4,8 +4,9 @@
 // preserve_order), nulls kept.
 //
 // Chunk 11a (ORD-456): the reads; 11b (ORD-460): the changes (agent_plan, agent_apply, the
-// questions). Reading a message, saving an attachment, the archive and unsubscribing come after
-// them, and until then are refused as tuimail not doing them yet.
+// questions); 11c (ORD-469): reading a message (agent_read, agent_download) and the session's
+// archive. Saving an attachment and unsubscribing come after them, and until then are refused as
+// tuimail not doing them yet.
 #include "app.h"
 
 #include <platform/core.h>
@@ -696,6 +697,575 @@ static void agents_changes(struct tmail_app *app, const struct tmail_agent_chang
     tmail_changes_drop(&changes);
 }
 
+// --- Reading a message, and the archive --------------------------------------------------------------
+
+// Said where there's no archive to search: tuimail here doesn't go through its session. (The Rust's
+// has a run of spaces in the middle, from a wrapped line: one here, ORD-362.)
+#define AGENTS_NO_ARCHIVE "The archive is the session's, and this tuimail doesn't go through it (the session setting)"
+
+static size_t agents_chars(str text) {
+    size_t n = 0;
+    for (size_t k = 0; k < text.len; k++) {
+        n += ((unsigned char)text.ptr[k] & 0xC0) != 0x80;
+    }
+    return n;
+}
+
+static size_t agents_max_chars(const struct tmail_agent_read_args *args) {
+    size_t max = args->max_chars.some ? args->max_chars.value : TMAIL_AGENT_TEXT_CHARS;
+    return max < 200 ? 200 : max > TMAIL_AGENT_MAX_TEXT_CHARS ? TMAIL_AGENT_MAX_TEXT_CHARS : max;
+}
+
+static void agents_addresses(struct decl_json_writer *w, const struct tmail_addrs *list, struct buf *scratch) {
+    decl_json_array_begin(w);
+    for (size_t k = 0; k < list->len; k++) {
+        buf_clear(scratch);
+        tmail_addr_display(&list->items[k], scratch);
+        decl_json_string(w, buf_str(scratch));
+    }
+    decl_json_array_end(w);
+}
+
+// A message read for an agent, made on a thread of its own from a copy of the bytes (mail.rs's
+// in_background: laying out HTML), which answers the reply itself.
+struct agents_read_job {
+    struct platform_queue *q;
+    uint64_t job;
+    struct tmail_agent_reply *reply;
+    size_t max;
+    struct buf raw;
+    // The archive's: read through the link first (link, number), dated by its own head.
+    struct tmail_session_link *link;
+    int64_t number;
+    // What the app knows of it (here: account and the rest; the archive's: id alone).
+    struct buf id;
+    bool archived;
+    struct buf account;
+    struct buf folder;
+    bool has_message; // the cache has its summary: date, tags, unread, starred
+    int64_t date;
+    struct tmail_bufs tags;
+    bool unread;
+    bool starred;
+};
+
+static struct agents_read_job *agents_read_job_new(struct tmail_app *app, struct tmail_agent_reply *reply,
+                                                   size_t max) {
+    struct allocator *a = alloc_heap();
+    struct agents_read_job *j = ALLOC_ZEROED(a, struct agents_read_job, 1);
+    j->q = platform_queue_ref(app->events);
+    j->job = tmail_app_job_id(app);
+    j->reply = reply;
+    j->max = max;
+    buf_init(&j->raw, a);
+    buf_init(&j->id, a);
+    buf_init(&j->account, a);
+    buf_init(&j->folder, a);
+    j->tags = (struct tmail_bufs){.a = a};
+    return j;
+}
+
+static void agents_read_job_free(struct agents_read_job *j) {
+    platform_queue_unref(j->q);
+    if (j->reply != nullptr) {
+        tmail_agent_reply_unref(j->reply);
+    }
+    buf_drop(&j->raw);
+    buf_drop(&j->id);
+    buf_drop(&j->account);
+    buf_drop(&j->folder);
+    tmail_bufs_drop(&j->tags);
+    ALLOC_DROP(alloc_heap(), j, 1);
+}
+
+// agent_text: the message's header with who it's from and to, its subject, attachments and text,
+// links in full; keys sorted, as serde_json writes them. False (out: why) when it can't be read.
+static bool agents_text(const struct agents_read_job *j, struct buf *out) {
+    struct allocator *a = alloc_heap();
+    struct tmail_parsed parsed;
+    if (!tmail_parse(buf_str(&j->raw), &parsed, a)) {
+        tmail_parsed_drop(&parsed);
+        buf_put(out, STR("This message couldn't be read"));
+        return false;
+    }
+    struct buf text;
+    buf_init(&text, a);
+    tmail_plain_text(&parsed, &text);
+    bool cut = agents_chars(buf_str(&text)) > j->max;
+    int64_t date = j->date;
+    bool has_date = !j->archived && j->has_message;
+    if (j->archived) {
+        struct tmail_summary summary;
+        tmail_summarize(buf_str(&j->raw), &summary, a);
+        date = summary.date;
+        has_date = true;
+        tmail_summary_drop(&summary);
+    }
+    struct buf scratch;
+    buf_init(&scratch, a);
+    struct decl_json_writer w;
+    decl_json_writer_init(&w, out, decl_json_compact);
+    decl_json_object_begin(&w);
+    if (!j->archived) {
+        decl_json_key(&w, STR("account"));
+        decl_json_string(&w, buf_str(&j->account));
+    }
+    decl_json_key(&w, STR("attachments"));
+    decl_json_array_begin(&w);
+    for (size_t k = 0; k < parsed.attachments.len; k++) {
+        const struct tmail_attachment *at = &parsed.attachments.items[k];
+        decl_json_object_begin(&w);
+        decl_json_key(&w, STR("index"));
+        decl_json_u64(&w, k);
+        decl_json_key(&w, STR("name"));
+        decl_json_string(&w, buf_str(&at->name));
+        decl_json_key(&w, STR("size"));
+        buf_clear(&scratch);
+        tmail_size_said(at->size, &scratch);
+        decl_json_string(&w, buf_str(&scratch));
+        decl_json_object_end(&w);
+    }
+    decl_json_array_end(&w);
+    // Everything the sender wrote.
+    decl_json_key(&w, STR("cc"));
+    agents_addresses(&w, &parsed.cc, &scratch);
+    decl_json_key(&w, STR("cut"));
+    decl_json_bool(&w, cut);
+    decl_json_key(&w, STR("date"));
+    if (has_date) {
+        agents_date(&w, date);
+    } else {
+        decl_json_null(&w);
+    }
+    if (!j->archived) {
+        decl_json_key(&w, STR("folder"));
+        decl_json_string(&w, buf_str(&j->folder));
+    }
+    decl_json_key(&w, STR("from"));
+    agents_addresses(&w, &parsed.from, &scratch);
+    decl_json_key(&w, STR("id"));
+    decl_json_string(&w, buf_str(&j->id));
+    decl_json_key(&w, STR("reply_to"));
+    agents_addresses(&w, &parsed.reply_to, &scratch);
+    if (!j->archived) {
+        decl_json_key(&w, STR("starred"));
+        if (j->has_message) {
+            decl_json_bool(&w, j->starred);
+        } else {
+            decl_json_null(&w);
+        }
+    }
+    decl_json_key(&w, STR("subject"));
+    decl_json_string(&w, buf_str(&parsed.summary.subject));
+    if (!j->archived) {
+        decl_json_key(&w, STR("tags"));
+        if (j->has_message) {
+            decl_json_array_begin(&w);
+            for (size_t k = 0; k < j->tags.len; k++) {
+                decl_json_string(&w, buf_str(&j->tags.items[k]));
+            }
+            decl_json_array_end(&w);
+        } else {
+            decl_json_null(&w);
+        }
+    }
+    decl_json_key(&w, STR("text"));
+    decl_json_string(&w, tmail_first_chars(buf_str(&text), j->max));
+    decl_json_key(&w, STR("to"));
+    agents_addresses(&w, &parsed.to, &scratch);
+    if (!j->archived) {
+        decl_json_key(&w, STR("unread"));
+        if (j->has_message) {
+            decl_json_bool(&w, j->unread);
+        } else {
+            decl_json_null(&w);
+        }
+    }
+    decl_json_object_end(&w);
+    buf_drop(&scratch);
+    buf_drop(&text);
+    tmail_parsed_drop(&parsed);
+    return true;
+}
+
+static void agents_read_run(void *arg) {
+    struct agents_read_job *j = arg;
+    struct buf out;
+    buf_init(&out, alloc_heap());
+    bool ok = true;
+    if (j->link != nullptr) {
+        enum tmail_answer answer = tmail_answer_failed;
+        tmail_session_link_read_archived(j->link, j->number, &answer, &j->raw);
+        if (answer == tmail_answer_gone) {
+            buf_put(&out, STR("The archive has no such message"));
+            ok = false;
+        } else if (answer == tmail_answer_failed) {
+            buf_put(&out, buf_str(&j->raw));
+            ok = false;
+        }
+    }
+    if (ok) {
+        ok = agents_text(j, &out);
+    }
+    agents_answer(j->reply, ok, &out);
+    buf_drop(&out);
+    uint64_t id = j->job;
+    struct platform_queue *q = platform_queue_ref(j->q);
+    agents_read_job_free(j);
+    tmail_app_job_done_post(q, id);
+    platform_queue_unref(q);
+}
+
+// Starts j, or answers that it couldn't be (j freed either way).
+static void agents_read_start(struct tmail_app *app, struct agents_read_job *j) {
+    if (!tmail_app_job_start(app, j->job, agents_read_run, j)) {
+        tmail_agent_answer_error(j->reply, STR("This message couldn't be read"));
+        agents_read_job_free(j);
+    }
+}
+
+// agent_render: a message here, its bytes raw, laid out for an agent on a thread of its own.
+static void agents_render(struct tmail_app *app, const struct tmail_key *key, str raw, size_t max,
+                          struct tmail_agent_reply *reply) {
+    struct agents_read_job *j = agents_read_job_new(app, reply, max);
+    buf_put(&j->raw, raw);
+    str folder = buf_str(&key->folder);
+    tmail_app_agent_id(app, key->account, folder, key->uid, &j->id);
+    tmail_account_shown_name(&app->accounts.items[key->account].account, &j->account);
+    tmail_app_folder_name(app, key->account, folder, &j->folder);
+    struct tmail_message m;
+    bool found = false;
+    struct tmail_err err;
+    if (tmail_store_message(&app->store, buf_str(&app->accounts.items[key->account].id), folder, key->uid, &m, &found,
+                            app->a, &err) == status_ok &&
+        found) {
+        j->has_message = true;
+        j->date = m.summary.date;
+        for (size_t k = 0; k < m.flags.tags.len; k++) {
+            tmail_bufs_push(&j->tags, buf_str(&m.flags.tags.items[k]), alloc_heap());
+        }
+        j->unread = !m.flags.seen;
+        j->starred = m.flags.flagged;
+        tmail_message_drop(&m);
+    }
+    agents_read_start(app, j);
+}
+
+static void agents_since(struct tmail_agent_spents *list, uint64_t within) {
+    uint64_t now = platform_timer_ms();
+    size_t kept = 0;
+    for (size_t k = 0; k < list->len; k++) {
+        if (now - list->items[k].at < within) {
+            list->items[kept++] = list->items[k];
+        }
+    }
+    list->len = kept;
+}
+
+// Downloads a message for agents: once, joined by every read waiting for it (a retry after an
+// answer in time ran out too), within the hourly limits.
+static bool agents_download(struct tmail_app *app, const struct tmail_key *key, struct buf *why) {
+    uint64_t now = platform_timer_ms();
+    size_t kept = 0;
+    struct tmail_keys_at *downloads = &app->agent_downloads;
+    for (size_t k = 0; k < downloads->len; k++) {
+        if (now - downloads->items[k].at < (uint64_t)TMAIL_AGENT_DOWNLOAD_FOR_MS) {
+            downloads->items[kept++] = downloads->items[k];
+        } else {
+            buf_drop(&downloads->items[k].key.folder);
+        }
+    }
+    downloads->len = kept;
+    str folder = buf_str(&key->folder);
+    uint64_t since = 0;
+    if (tmail_keys_at_find(downloads, key->account, folder, key->uid, &since)) {
+        return true;
+    }
+    agents_since(&app->agent_fetched, 3'600'000u);
+    size_t size = 0;
+    struct tmail_message m;
+    bool found = false;
+    struct tmail_err err;
+    if (tmail_store_message(&app->store, buf_str(&app->accounts.items[key->account].id), folder, key->uid, &m, &found,
+                            app->a, &err) == status_ok &&
+        found) {
+        size = m.size;
+        tmail_message_drop(&m);
+    }
+    uint64_t bytes = 0;
+    for (size_t k = 0; k < app->agent_fetched.len; k++) {
+        bytes += app->agent_fetched.items[k].count;
+    }
+    if (app->agent_fetched.len >= TMAIL_AGENT_DOWNLOADS_PER_HOUR || bytes + size > TMAIL_AGENT_DOWNLOAD_BYTES_PER_HOUR) {
+        buf_put(why, STR("Agents have downloaded as much mail as they may this hour: wait, or ask the user to open it"));
+        return false;
+    }
+    *DECL_PUSH(app->agent_fetched, app->a) = (struct tmail_agent_spent){.at = now, .count = size};
+    tmail_keys_at_put(downloads, key->account, folder, key->uid, now, app->a);
+    struct tmail_request r;
+    tmail_request_init(&r, tmail_request_body, app->a);
+    buf_put(&r.folder, folder);
+    r.uid = key->uid;
+    r.uidvalidity = tmail_app_uidvalidity(app, key->account, folder);
+    tmail_app_send(app, key->account, &r);
+    return true;
+}
+
+// read_message (agent_read): from the cache, or downloaded first.
+static void agents_read(struct tmail_app *app, const struct tmail_agent_read_args *args,
+                        struct tmail_agent_reply *reply) {
+    struct tmail_key key;
+    if (!tmail_app_agent_key(app, buf_str(&args->id), &key)) {
+        tmail_agent_answer_error(
+            reply, STR("That isn't a message tuimail has now (it moved, or its folder changed): search again"));
+        tmail_agent_reply_unref(reply);
+        return;
+    }
+    size_t max = agents_max_chars(args);
+    struct buf raw;
+    buf_init(&raw, app->a);
+    bool found = false;
+    struct tmail_err err;
+    struct buf why;
+    buf_init(&why, app->a);
+    if (tmail_store_body(&app->store, buf_str(&app->accounts.items[key.account].id), buf_str(&key.folder), key.uid,
+                         &raw, &found, &err) == status_ok &&
+        found) {
+        agents_render(app, &key, buf_str(&raw), max, reply);
+        buf_drop(&key.folder);
+    } else if (app->demo) {
+        tmail_agent_answer_error(reply, STR("This message's text isn't on this computer"));
+        tmail_agent_reply_unref(reply);
+        buf_drop(&key.folder);
+    } else if (!agents_download(app, &key, &why)) {
+        tmail_agent_answer_error(reply, buf_str(&why));
+        tmail_agent_reply_unref(reply);
+        buf_drop(&key.folder);
+    } else {
+        *DECL_PUSH(app->agent_reads, app->a) =
+            (struct tmail_app_agent_read){.key = key, .max = max, .reply = reply, .at = platform_timer_ms()};
+    }
+    buf_drop(&why);
+    buf_drop(&raw);
+}
+
+void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
+                                str bytes) {
+    struct tmail_keys_at *downloads = &app->agent_downloads;
+    for (size_t k = 0; k < downloads->len; k++) {
+        const struct tmail_key *d = &downloads->items[k].key;
+        if (d->account == i && d->uid == uid && str_eq(buf_str(&d->folder), folder)) {
+            buf_drop(&downloads->items[k].key.folder);
+            downloads->items[k] = downloads->items[--downloads->len];
+            break;
+        }
+    }
+    size_t kept = 0;
+    for (size_t k = 0; k < app->agent_reads.len; k++) {
+        struct tmail_app_agent_read *read = &app->agent_reads.items[k];
+        if (read->key.account != i || read->key.uid != uid || !str_eq(buf_str(&read->key.folder), folder)) {
+            app->agent_reads.items[kept++] = *read;
+            continue;
+        }
+        switch (answer) {
+        case tmail_answer_found:
+            agents_render(app, &read->key, bytes, read->max, read->reply);
+            break;
+        case tmail_answer_gone:
+            tmail_agent_answer_error(read->reply, STR("This message is gone from the server"));
+            tmail_agent_reply_unref(read->reply);
+            break;
+        case tmail_answer_failed:
+            tmail_agent_answer_error(read->reply, bytes);
+            tmail_agent_reply_unref(read->reply);
+            break;
+        }
+        buf_drop(&read->key.folder);
+    }
+    app->agent_reads.len = kept;
+}
+
+// Reads nobody waits for any more, or whose message didn't download in time: answered.
+static void agents_reads_late(struct tmail_app *app) {
+    uint64_t now = platform_timer_ms();
+    size_t kept = 0;
+    for (size_t k = 0; k < app->agent_reads.len; k++) {
+        struct tmail_app_agent_read *read = &app->agent_reads.items[k];
+        if (now - read->at < TMAIL_AGENT_READ_WAIT_MS && !tmail_agent_reply_gone(read->reply)) {
+            app->agent_reads.items[kept++] = *read;
+            continue;
+        }
+        tmail_agent_answer_error(read->reply, STR("The message didn't download in time: tuimail may be offline"));
+        tmail_agent_reply_unref(read->reply);
+        buf_drop(&read->key.folder);
+    }
+    app->agent_reads.len = kept;
+}
+
+// read_archived (agent_read_archived): within the hourly limit, read through the session.
+static void agents_read_archived(struct tmail_app *app, const struct tmail_agent_read_args *args,
+                                 struct tmail_agent_reply *reply) {
+    int64_t n = 0;
+    if (!tmail_agent_archived_number(buf_str(&args->id), &n)) {
+        tmail_agent_answer_error(reply, STR("That isn't an archived message's id: search_archive gives them"));
+        tmail_agent_reply_unref(reply);
+        return;
+    }
+    if (app->link == nullptr) {
+        tmail_agent_answer_error(reply, STR(AGENTS_NO_ARCHIVE));
+        tmail_agent_reply_unref(reply);
+        return;
+    }
+    agents_since(&app->archive_reads, 3'600'000u);
+    if (app->archive_reads.len >= TMAIL_AGENT_ARCHIVE_READS_PER_HOUR) {
+        tmail_agent_answer_error(reply, STR("Agents have read as many archived messages as they may this hour"));
+        tmail_agent_reply_unref(reply);
+        return;
+    }
+    *DECL_PUSH(app->archive_reads, app->a) = (struct tmail_agent_spent){.at = platform_timer_ms(), .count = 1};
+    struct agents_read_job *j = agents_read_job_new(app, reply, agents_max_chars(args));
+    j->archived = true;
+    j->link = app->link;
+    j->number = n;
+    buf_put(&j->id, buf_str(&args->id));
+    agents_read_start(app, j);
+}
+
+// search_archive (agent_search_archive): the session's archive, searched on a thread of its own.
+struct agents_archive_search {
+    struct platform_queue *q;
+    uint64_t job;
+    struct tmail_agent_reply *reply;
+    struct tmail_session_link *link;
+    struct buf query;
+    size_t limit;
+    struct tmail_bufs ids;   // the accounts' ids,
+    struct tmail_bufs names; // and their names
+};
+
+// A folder's name as shown, from its name on the server, without its account's folder list.
+static void agents_shown_folder(str folder, struct buf *out) {
+    struct buf decoded;
+    buf_init(&decoded, alloc_heap());
+    if (!tmail_utf7_decode(folder, &decoded)) {
+        buf_clear(&decoded);
+        buf_put(&decoded, folder);
+    }
+    tmail_one_line(buf_str(&decoded), 60, out);
+    buf_drop(&decoded);
+}
+
+static void agents_archive_search_run(void *arg) {
+    struct agents_archive_search *s = arg;
+    struct allocator *a = alloc_heap();
+    struct tmail_founds found = {.a = a};
+    bool failed = false;
+    struct buf out;
+    buf_init(&out, a);
+    tmail_session_link_search_archive(s->link, buf_str(&s->query), &found, &failed, &out);
+    if (!failed) {
+        struct buf text;
+        buf_init(&text, a);
+        struct decl_json_writer w;
+        decl_json_writer_init(&w, &out, decl_json_compact);
+        decl_json_object_begin(&w);
+        decl_json_key(&w, STR("messages"));
+        decl_json_array_begin(&w);
+        for (size_t k = 0; k < found.len && k < s->limit; k++) {
+            const struct tmail_found *f = &found.items[k];
+            decl_json_object_begin(&w);
+            decl_json_key(&w, STR("date"));
+            agents_date(&w, f->date);
+            decl_json_key(&w, STR("from"));
+            decl_json_string(&w, buf_str(&f->sender));
+            decl_json_key(&w, STR("id"));
+            buf_clear(&text);
+            tmail_agent_archive_id(f->id, &text);
+            decl_json_string(&w, buf_str(&text));
+            decl_json_key(&w, STR("places"));
+            decl_json_array_begin(&w);
+            for (size_t p = 0; p < f->places.len; p++) {
+                const struct tmail_place *place = &f->places.items[p];
+                str account = buf_str(&place->account);
+                for (size_t n = 0; n < s->ids.len; n++) {
+                    if (str_eq(buf_str(&s->ids.items[n]), account)) {
+                        account = buf_str(&s->names.items[n]);
+                        break;
+                    }
+                }
+                decl_json_object_begin(&w);
+                decl_json_key(&w, STR("account"));
+                decl_json_string(&w, account);
+                decl_json_key(&w, STR("folder"));
+                buf_clear(&text);
+                agents_shown_folder(buf_str(&place->folder), &text);
+                decl_json_string(&w, buf_str(&text));
+                decl_json_key(&w, STR("still_there"));
+                decl_json_bool(&w, place->still);
+                decl_json_object_end(&w);
+            }
+            decl_json_array_end(&w);
+            decl_json_key(&w, STR("subject"));
+            decl_json_string(&w, buf_str(&f->subject));
+            decl_json_object_end(&w);
+        }
+        decl_json_array_end(&w);
+        decl_json_object_end(&w);
+        buf_drop(&text);
+    }
+    agents_answer(s->reply, !failed, &out);
+    buf_drop(&out);
+    tmail_founds_drop(&found);
+    tmail_agent_reply_unref(s->reply);
+    buf_drop(&s->query);
+    tmail_bufs_drop(&s->ids);
+    tmail_bufs_drop(&s->names);
+    uint64_t id = s->job;
+    struct platform_queue *q = s->q;
+    ALLOC_DROP(a, s, 1);
+    tmail_app_job_done_post(q, id);
+    platform_queue_unref(q);
+}
+
+static void agents_search_archive(struct tmail_app *app, const struct tmail_agent_archive_search_args *args,
+                                  struct tmail_agent_reply *reply) {
+    if (app->link == nullptr) {
+        tmail_agent_answer_error(reply, STR(AGENTS_NO_ARCHIVE));
+        tmail_agent_reply_unref(reply);
+        return;
+    }
+    struct allocator *a = alloc_heap();
+    struct agents_archive_search *s = ALLOC_ZEROED(a, struct agents_archive_search, 1);
+    s->q = platform_queue_ref(app->events);
+    s->job = tmail_app_job_id(app);
+    s->reply = reply;
+    s->link = app->link;
+    buf_init(&s->query, a);
+    buf_put(&s->query, buf_str(&args->query));
+    size_t limit = args->limit.some ? args->limit.value : 20;
+    s->limit = limit < 1 ? 1 : limit > TMAIL_AGENT_MAX_RESULTS ? TMAIL_AGENT_MAX_RESULTS : limit;
+    s->ids = (struct tmail_bufs){.a = a};
+    s->names = (struct tmail_bufs){.a = a};
+    struct buf name;
+    buf_init(&name, a);
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        buf_clear(&name);
+        tmail_account_shown_name(&app->accounts.items[i].account, &name);
+        tmail_bufs_push(&s->ids, buf_str(&app->accounts.items[i].id), a);
+        tmail_bufs_push(&s->names, buf_str(&name), a);
+    }
+    buf_drop(&name);
+    if (!tmail_app_job_start(app, s->job, agents_archive_search_run, s)) {
+        tmail_agent_answer_error(reply, STR("The archive couldn't be searched"));
+        tmail_agent_reply_unref(reply);
+        platform_queue_unref(s->q);
+        buf_drop(&s->query);
+        tmail_bufs_drop(&s->ids);
+        tmail_bufs_drop(&s->names);
+        ALLOC_DROP(a, s, 1);
+    }
+}
+
 // --- Changes ----------------------------------------------------------------------------------------
 
 // What an agent's change does (app.rs's Action; unsubscribing is chunk 11d's).
@@ -1308,6 +1878,7 @@ static void agents_change(struct tmail_app *app, struct tmail_agent_request *req
 }
 
 void tmail_app_ask_agents(struct tmail_app *app) {
+    agents_reads_late(app);
     uint64_t now = platform_timer_ms();
     size_t k = 0;
     while (k < app->agent_asks.len) {
@@ -1409,12 +1980,24 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
     case tmail_agent_release_ready:
         buf_put(&out, STR("That isn't something tuimail does"));
         break;
-    // Reading a message, attachments, the archive and unsubscribing: chunk 11's later pieces
-    // (ORD-362).
     case tmail_agent_read_message:
-    case tmail_agent_unsubscribe:
-    case tmail_agent_search_archive:
+        agents_read(app, tmail_agent_read_of(call), reply);
+        tmail_agent_request_drop(request);
+        buf_drop(&out);
+        return;
     case tmail_agent_read_archived:
+        agents_read_archived(app, tmail_agent_read_of(call), reply);
+        tmail_agent_request_drop(request);
+        buf_drop(&out);
+        return;
+    case tmail_agent_search_archive:
+        agents_search_archive(app, tmail_agent_archive_search_of(call), reply);
+        tmail_agent_request_drop(request);
+        buf_drop(&out);
+        return;
+    // Saving an attachment (with the attachments picker's saving) and unsubscribing: chunk 11's
+    // later pieces (ORD-362).
+    case tmail_agent_unsubscribe:
     case tmail_agent_save_attachment:
         buf_put(&out, STR("That isn't something this tuimail does yet"));
         break;

@@ -413,6 +413,28 @@ static bool job_start(struct tmail_app *app, struct job_input *in) {
     return true;
 }
 
+uint64_t tmail_app_job_id(struct tmail_app *app) {
+    return ++app->next_job;
+}
+
+bool tmail_app_job_start(struct tmail_app *app, uint64_t id, void (*run)(void *arg), void *arg) {
+    struct platform_thread *t = nullptr;
+    struct error e;
+    if (platform_thread_start(run, arg, 0, "tuimail-agent", &t, &e) != status_ok) {
+        return false;
+    }
+    struct tmail_job *j = DECL_PUSH(app->jobs, app->a);
+    j->id = id;
+    j->thread = t;
+    return true;
+}
+
+void tmail_app_job_done_post(struct platform_queue *q, uint64_t id) {
+    struct tmail_app_event *e = app_event_new(tmail_app_job_done);
+    e->job = id;
+    tmail_app_post(q, e);
+}
+
 static void job_join(struct tmail_app *app, uint64_t id) {
     for (size_t i = 0; i < app->jobs.len; i++) {
         if (app->jobs.items[i].id == id) {
@@ -581,6 +603,10 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .demo = demo,
         .agent_asks = {.a = a},
         .agent_spent = {.a = a},
+        .agent_reads = {.a = a},
+        .agent_downloads = {.a = a},
+        .agent_fetched = {.a = a},
+        .archive_reads = {.a = a},
     };
     *store = (struct tmail_store){0};
     *settings = (struct tmail_settings){0};
@@ -636,6 +662,20 @@ void tmail_app_drop(struct tmail_app *app) {
     }
     if (app->agent_spent.a != nullptr) {
         ALLOC_DROP(app->agent_spent.a, app->agent_spent.items, app->agent_spent.cap);
+    }
+    for (size_t k = 0; k < app->agent_reads.len; k++) {
+        buf_drop(&app->agent_reads.items[k].key.folder);
+        tmail_agent_reply_unref(app->agent_reads.items[k].reply);
+    }
+    if (app->agent_reads.a != nullptr) {
+        ALLOC_DROP(app->agent_reads.a, app->agent_reads.items, app->agent_reads.cap);
+    }
+    tmail_keys_at_drop(&app->agent_downloads);
+    if (app->agent_fetched.a != nullptr) {
+        ALLOC_DROP(app->agent_fetched.a, app->agent_fetched.items, app->agent_fetched.cap);
+    }
+    if (app->archive_reads.a != nullptr) {
+        ALLOC_DROP(app->archive_reads.a, app->archive_reads.items, app->archive_reads.cap);
     }
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
@@ -996,6 +1036,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_agent:
         tmail_app_on_agent_event(app, e);
         break;
+    case tmail_app_job_done:
+        job_join(app, e->job);
+        break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));
         break;
@@ -1137,6 +1180,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
     case tmail_answer_found: {
         str raw = buf_str(&e->bytes);
         tmail_app_stored(STR("save_body"), tmail_store_save_body(&app->store, id, folder, e->uid, raw, &err), &err);
+        tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, raw);
         struct tmail_bufs folders = {0};
         struct tmail_u32s uids = {0};
         struct tmail_bufs raws = {0};
@@ -1156,6 +1200,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
         break;
     }
     case tmail_answer_gone:
+        tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, STR(""));
         if (reading) {
             buf_clear(&r->error);
             buf_put(&r->error, STR("This message is gone from the server"));
@@ -1163,6 +1208,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
         }
         break;
     case tmail_answer_failed:
+        tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, buf_str(&e->bytes));
         if (reading) {
             buf_clear(&r->error);
             put(&r->error, &e->bytes);

@@ -1,4 +1,4 @@
-// app.rs's tests of agents' reads (chunk 11a) and changes (11b) carried over: an app on the demo's first account and
+// app.rs's tests of agents' reads (chunk 11a), changes (11b) and reading messages (11c) carried over: an app on the demo's first account and
 // mail, in memory, connecting nowhere, asked as `tuimail mcp` would ask it.
 #include "../src/app.h"
 
@@ -18,6 +18,7 @@ struct asked {
     uint32_t older_below;
     size_t syncs;
     char sync_folder[64];
+    size_t bodies;
 };
 static struct asked asked;
 
@@ -27,6 +28,8 @@ static void on_sent(void *self, size_t account, const struct tmail_request *r) {
     if (r->kind == tmail_request_older) {
         asked.older++;
         asked.older_below = r->below;
+    } else if (r->kind == tmail_request_body) {
+        asked.bodies++;
     } else if (r->kind == tmail_request_sync) {
         asked.syncs++;
         size_t n = r->folder.len < sizeof asked.sync_folder - 1 ? r->folder.len : sizeof asked.sync_folder - 1;
@@ -472,6 +475,183 @@ static void an_agents_name_never_hides_its_question(void) {
     tmail_app_drop(&app);
 }
 
+// --- Reading (chunk 11c) -------------------------------------------------------------------------------
+
+// The answer to reply, waited for (handling the app's events meanwhile) up to 5 s.
+static bool answer_of(struct tmail_app *app, struct tmail_agent_reply *reply, bool *ok, struct buf *out) {
+    buf_clear(out);
+    for (int waited = 0; waited < 200; waited++) {
+        if (tmail_agent_reply_answered(reply, ok, out)) {
+            return true;
+        }
+        (void)tmail_app_wait_event(app, 25);
+    }
+    return tmail_agent_reply_answered(reply, ok, out);
+}
+
+static void agents_read_the_cache_and_a_message_with_links_in_full(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"search_messages\",\"unread_only\":true}}",
+                    &answer));
+    yyjson_doc *doc = parsed(&answer);
+    yyjson_val *messages = yyjson_obj_get(yyjson_doc_get_root(doc), "messages");
+    CHECK(yyjson_arr_size(messages) == 2);
+    yyjson_val *first = yyjson_arr_get(messages, 0);
+    CHECK(string_is(yyjson_obj_get(first, "subject"), "Lunch tomorrow?"));
+    // Previews show links in full too: the demo's lunch mail has one in its first lines.
+    CHECK(strstr(yyjson_get_str(yyjson_obj_get(first, "preview")), "https://ramen.example.com/menu") != nullptr);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_message\",\"id\":\"%s\"}}",
+               yyjson_get_str(yyjson_obj_get(first, "id")));
+    buf_put_byte(&request, 0);
+    yyjson_doc_free(doc);
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    bool ok = false;
+    CHECK(answer_of(&app, reply, &ok, &answer) && ok);
+    doc = parsed(&answer);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    CHECK(strstr(yyjson_get_str(yyjson_obj_get(root, "text")), "https://ramen.example.com/menu") != nullptr);
+    CHECK(string_is(yyjson_obj_get(yyjson_arr_get(yyjson_obj_get(root, "attachments"), 0), "name"), "menu.pdf"));
+    CHECK(yyjson_get_bool(yyjson_obj_get(root, "unread")));
+    CHECK(!yyjson_get_bool(yyjson_obj_get(root, "cut")));
+    yyjson_doc_free(doc);
+    // Keys sorted, as serde_json writes a json! object.
+    CHECK(str_starts_with(buf_str(&answer), STR("{\"account\":")));
+    CHECK(!app.items.items[0].message.flags.seen); // not marked read
+    tmail_agent_reply_unref(reply);
+    buf_drop(&request);
+    buf_drop(&answer);
+    tmail_app_drop(&app);
+}
+
+static void agents_reads_download_a_message_once_and_within_limits(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    str id = buf_str(&app.accounts.items[0].id);
+    str raw = STR("From: a@b.c\r\nSubject: Not here yet\r\nMessage-ID: <n@b.c>\r\n\r\nhi\r\n");
+    struct tmail_header header;
+    tmail_header_init(&header, alloc_heap());
+    tmail_summarize(raw, &header.summary, alloc_heap());
+    header.uid = 77001;
+    header.size = 4000;
+    struct tmail_err err;
+    CHECK(tmail_store_add_headers(&app.store, id, STR("INBOX"), &header, 1, &err) == status_ok);
+    tmail_summary_drop(&header.summary);
+    struct buf handle;
+    buf_init(&handle, alloc_heap());
+    tmail_app_agent_id(&app, 0, STR("INBOX"), 77001, &handle);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_message\",\"id\":\"%.*s\"}}",
+               (int)handle.len, handle.ptr);
+    buf_put_byte(&request, 0);
+    struct tmail_agent_reply *waiting[8];
+    for (size_t k = 0; k < 8; k++) {
+        waiting[k] = agent_call(&app, request.ptr);
+    }
+    CHECK(asked.bodies == 1); // one download for every read
+    // Over the hour's bytes: refused, not downloaded.
+    *DECL_PUSH(app.agent_fetched, app.a) =
+        (struct tmail_agent_spent){.at = platform_timer_ms(), .count = TMAIL_AGENT_DOWNLOAD_BYTES_PER_HOUR};
+    tmail_keys_at_drop(&app.agent_downloads);
+    app.agent_downloads = (struct tmail_keys_at){.a = app.a};
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    bool ok = true;
+    struct tmail_agent_reply *refused_now = agent_call(&app, request.ptr);
+    CHECK(tmail_agent_reply_answered(refused_now, &ok, &answer) && !ok);
+    tmail_agent_reply_unref(refused_now);
+    CHECK(asked.bodies == 1);
+    // Downloaded: every read waiting for it is answered with it.
+    tmail_app_agent_downloaded(&app, 0, STR("INBOX"), 77001, tmail_answer_found, raw);
+    for (size_t k = 0; k < 8; k++) {
+        CHECK(answer_of(&app, waiting[k], &ok, &answer) && ok);
+        CHECK(str_find(buf_str(&answer), STR("\"subject\":\"Not here yet\"")) < answer.len);
+        tmail_agent_reply_unref(waiting[k]);
+    }
+    CHECK(app.agent_reads.len == 0);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&handle);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+static void an_agents_read_waits_a_minute_at_most(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    str id = buf_str(&app.accounts.items[0].id);
+    struct tmail_header header;
+    tmail_header_init(&header, alloc_heap());
+    tmail_summarize(STR("From: a@b.c\r\nSubject: Later\r\n\r\n"), &header.summary, alloc_heap());
+    header.uid = 77002;
+    struct tmail_err err;
+    CHECK(tmail_store_add_headers(&app.store, id, STR("INBOX"), &header, 1, &err) == status_ok);
+    tmail_summary_drop(&header.summary);
+    struct buf handle;
+    buf_init(&handle, alloc_heap());
+    tmail_app_agent_id(&app, 0, STR("INBOX"), 77002, &handle);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_message\",\"id\":\"%.*s\"}}",
+               (int)handle.len, handle.ptr);
+    buf_put_byte(&request, 0);
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    CHECK(app.agent_reads.len == 1);
+    app.agent_reads.items[0].at = platform_timer_ms() - TMAIL_AGENT_READ_WAIT_MS;
+    tmail_app_on_tick(&app);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    bool ok = true;
+    CHECK(tmail_agent_reply_answered(reply, &ok, &answer) && !ok);
+    CHECK(str_eq(buf_str(&answer), STR("The message didn't download in time: tuimail may be offline")));
+    tmail_agent_reply_unref(reply);
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&handle);
+    app.demo = true;
+    tmail_app_drop(&app);
+}
+
+static void the_archive_is_the_sessions(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    const char *no_archive =
+        "The archive is the session's, and this tuimail doesn't go through it (the session setting)";
+    CHECK(!agent_now(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"search_archive\",\"query\":\"x\"}}",
+                     &answer));
+    CHECK(str_eq(buf_str(&answer), str_from(no_archive)));
+    struct buf archived;
+    buf_init(&archived, alloc_heap());
+    tmail_agent_archive_id(5, &archived);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    buf_format(&request, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_archived\",\"id\":\"%.*s\"}}",
+               (int)archived.len, archived.ptr);
+    buf_put_byte(&request, 0);
+    CHECK(!agent_now(&app, request.ptr, &answer));
+    CHECK(str_eq(buf_str(&answer), str_from(no_archive)));
+    CHECK(!agent_now(&app, "{\"client\":\"Claude Code\",\"call\":{\"tool\":\"read_archived\",\"id\":\"nope\"}}",
+                     &answer));
+    CHECK(str_eq(buf_str(&answer), STR("That isn't an archived message's id: search_archive gives them")));
+    buf_drop(&request);
+    buf_drop(&archived);
+    buf_drop(&answer);
+    tmail_app_drop(&app);
+}
+
 static void agents_page_through_a_search_with_next(void) {
     struct tmail_app app;
     app_new_at(&app, nullptr);
@@ -804,6 +984,10 @@ int main(void) {
     without_asking_a_change_is_made_at_once_and_said();
     agents_never_delete_and_keep_to_the_rules();
     an_agents_name_never_hides_its_question();
+    agents_read_the_cache_and_a_message_with_links_in_full();
+    agents_reads_download_a_message_once_and_within_limits();
+    an_agents_read_waits_a_minute_at_most();
+    the_archive_is_the_sessions();
     agents_turned_off_elsewhere_are_off_here();
     CHECK(alloc_live() == before);
     return check_end("app_agents");
