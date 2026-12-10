@@ -937,9 +937,11 @@ void tmail_app_on_tick(struct tmail_app *app) {
     struct buf body;
     buf_init(&title, app->a);
     buf_init(&body, app->a);
-    if (tmail_notifier_due(&app->notifier, platform_timer_ms(), &title, &body) && app->terminal != nullptr) {
+    if (tmail_notifier_due(&app->notifier, platform_timer_ms(), &title, &body) && app->terminal != nullptr &&
+        app->settings.notifications != tmail_notifications_off) {
         // Between frames; a terminal that can't take it misses one notification, as the Rust's
-        // write did.
+        // write did. Off is checked here as well as by the escape backend's code, since a native
+        // pane's notification is a message the code doesn't reach.
         struct error err;
         (void)tui_terminal_notify(app->terminal, buf_str(&title), buf_str(&body), &err);
     }

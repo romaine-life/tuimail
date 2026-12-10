@@ -8,6 +8,7 @@
 
 #include "platform.h"
 #include "tui_event.h"
+#include "tui_native.h"
 #include "tui_term.h"
 
 #define TICK_MS 250u
@@ -58,11 +59,14 @@ static void run_reader(void *arg) {
     }
 }
 
-// The terminal as it was: the modes off, raw mode off and the alternate screen left.
-static void run_restore(void) {
+// The terminal as it was: the modes off, raw mode off and the alternate screen left; a native pane
+// hung up.
+static void run_restore(bool native) {
     struct error err;
-    (void)tui_term_execute(tui_cmd_disable_focus_change, &err);
-    (void)tui_term_execute(tui_cmd_disable_bracketed_paste, &err);
+    if (!native) {
+        (void)tui_term_execute(tui_cmd_disable_focus_change, &err);
+        (void)tui_term_execute(tui_cmd_disable_bracketed_paste, &err);
+    }
     tui_restore();
 }
 
@@ -108,15 +112,18 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
 enum status tmail_run(struct tmail_app *app, struct error *err) {
     struct tui_terminal terminal;
     struct tui_escape_backend backend;
-    if (tui_init(&terminal, &backend, app->a, err) != status_ok) {
+    // A native pane in a world (kb c-world-native-panes-now), else the terminal.
+    if (tui_init_native(&terminal, &backend, app->a, err) != status_ok) {
         tui_restore();
         return status_failed;
     }
+    bool native = terminal.backend != &backend.base;
     // A pasted path arrives as one event instead of keystrokes; the terminal says when its window
-    // loses and gets the focus: a waiting release restarts only out of sight (release.c).
-    if (tui_term_execute(tui_cmd_enable_bracketed_paste, err) != status_ok ||
-        tui_term_execute(tui_cmd_enable_focus_change, err) != status_ok) {
-        run_restore();
+    // loses and gets the focus: a waiting release restarts only out of sight (release.c). A native
+    // pane's pastes and focus come as messages already.
+    if (!native && (tui_term_execute(tui_cmd_enable_bracketed_paste, err) != status_ok ||
+                    tui_term_execute(tui_cmd_enable_focus_change, err) != status_ok)) {
+        run_restore(native);
         tui_terminal_drop(&terminal);
         tui_escape_backend_drop(&backend);
         return status_failed;
@@ -135,7 +142,7 @@ enum status tmail_run(struct tmail_app *app, struct error *err) {
         error_set(err, "couldn't read the terminal: %s", why.text);
         app->terminal = nullptr;
         app->notify_code = nullptr;
-        run_restore();
+        run_restore(native);
         tui_terminal_drop(&terminal);
         tui_escape_backend_drop(&backend);
         return status_failed;
@@ -148,7 +155,7 @@ enum status tmail_run(struct tmail_app *app, struct error *err) {
     atomic_store(&run_reader_stop, true);
     tui_event_wake();
     platform_thread_join(reader);
-    run_restore();
+    run_restore(native);
     tui_terminal_drop(&terminal);
     tui_escape_backend_drop(&backend);
     tui_event_close();
