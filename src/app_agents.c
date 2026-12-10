@@ -3,11 +3,12 @@
 // Answers are JSON as serde_json writes the Rust's json! values: an object's keys sorted (no
 // preserve_order), nulls kept.
 //
-// Chunk 11a (ORD-456): the reads. Changes (agent_plan, agent_apply and the questions), reading a
-// message, saving an attachment, the archive and unsubscribing come after it, and until then are
-// refused as tuimail not doing them yet.
+// Chunk 11a (ORD-456): the reads; 11b (ORD-460): the changes (agent_plan, agent_apply, the
+// questions). Reading a message, saving an attachment, the archive and unsubscribing come after
+// them, and until then are refused as tuimail not doing them yet.
 #include "app.h"
 
+#include <platform/core.h>
 #include <platform/system.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -695,6 +696,684 @@ static void agents_changes(struct tmail_app *app, const struct tmail_agent_chang
     tmail_changes_drop(&changes);
 }
 
+// --- Changes ----------------------------------------------------------------------------------------
+
+// What an agent's change does (app.rs's Action; unsubscribing is chunk 11d's).
+enum agents_action : uint8_t {
+    agents_seen,
+    agents_flagged,
+    agents_tag,
+    agents_move,
+    agents_undo,
+};
+
+// An agent's change, checked: what it does to which messages.
+struct agents_plan {
+    enum agents_action action;
+    bool on;
+    struct buf tag;
+    struct tmail_groups groups;
+    struct tmail_bufs targets; // moves: where each group goes
+    struct buf what;           // what it does: "move 3 messages to Trash"
+    size_t trash;              // how many it moves to Trash (or Junk)
+    struct tmail_change undo;  // agents_undo's, when has_undo
+    bool has_undo;
+};
+
+static void agents_plan_init(struct agents_plan *p, struct allocator *a) {
+    *p = (struct agents_plan){.groups = {.a = a}, .targets = {.a = a}};
+    buf_init(&p->tag, a);
+    buf_init(&p->what, a);
+}
+
+static void agents_plan_drop(struct agents_plan *p) {
+    buf_drop(&p->tag);
+    tmail_groups_drop(&p->groups);
+    tmail_bufs_drop(&p->targets);
+    buf_drop(&p->what);
+    if (p->has_undo) {
+        tmail_change_drop(&p->undo);
+    }
+}
+
+// How many messages it changes.
+static size_t agents_plan_count(const struct agents_plan *p) {
+    if (p->action == agents_undo) {
+        return p->undo.messages.len;
+    }
+    size_t n = 0;
+    for (size_t g = 0; g < p->groups.len; g++) {
+        n += p->groups.items[g].uids.len;
+    }
+    return n;
+}
+
+static void agents_spent_recent(struct tmail_app *app) {
+    uint64_t now = platform_timer_ms();
+    size_t kept = 0;
+    for (size_t k = 0; k < app->agent_spent.len; k++) {
+        if (now - app->agent_spent.items[k].at < 3'600'000u) {
+            app->agent_spent.items[kept++] = app->agent_spent.items[k];
+        }
+    }
+    app->agent_spent.len = kept;
+}
+
+static void agents_spend(struct tmail_app *app, size_t count, size_t trash) {
+    *DECL_PUSH(app->agent_spent, app->a) =
+        (struct tmail_agent_spent){.at = platform_timer_ms(), .count = count, .trash = trash};
+}
+
+// The messages agents' ids name, each still the message it was.
+static bool agents_groups(struct tmail_app *app, const struct buf *ids, size_t n, struct tmail_groups *out,
+                          struct buf *why) {
+    if (n == 0) {
+        buf_put(why, STR("No message ids were given"));
+        return false;
+    }
+    if (n > TMAIL_AGENT_MAX_IDS) {
+        buf_format(why, "At most %u messages a call", TMAIL_AGENT_MAX_IDS);
+        return false;
+    }
+    struct tmail_keys keys = {.a = app->a};
+    for (size_t k = 0; k < n; k++) {
+        struct tmail_key key;
+        if (!tmail_app_agent_key(app, buf_str(&ids[k]), &key)) {
+            buf_format(why, "Id %zu isn't a message tuimail has now (it moved, or its folder changed): search again",
+                       k + 1);
+            tmail_keys_drop(&keys);
+            return false;
+        }
+        bool seen = false;
+        for (size_t j = 0; j < keys.len && !seen; j++) {
+            seen = keys.items[j].account == key.account && keys.items[j].uid == key.uid &&
+                   str_eq(buf_str(&keys.items[j].folder), buf_str(&key.folder));
+        }
+        if (seen) {
+            buf_drop(&key.folder);
+        } else {
+            *DECL_PUSH(keys, app->a) = key;
+        }
+    }
+    tmail_app_grouped(keys.items, keys.len, out, app->a);
+    for (size_t g = 0; g < out->len; g++) {
+        out->items[g].uidvalidity = tmail_app_uidvalidity(app, out->items[g].account, buf_str(&out->items[g].folder));
+    }
+    tmail_keys_drop(&keys);
+    return true;
+}
+
+static void agents_messages(const struct agents_plan *p, struct buf *out) {
+    tmail_plural(agents_plan_count(p), STR("message"), out);
+}
+
+static str agents_folder_of_role(const struct tmail_app_account *acc, enum tmail_folder_role role) {
+    const struct tmail_folder *f = tmail_app_folder_for(acc, role);
+    return f == nullptr ? (str){0} : buf_str(&f->name);
+}
+
+static bool agents_plan_moves(struct tmail_app *app, str folder, struct agents_plan *p, struct buf *why) {
+    for (size_t g = 0; g < p->groups.len; g++) {
+        const struct tmail_group *group = &p->groups.items[g];
+        struct buf to;
+        buf_init(&to, app->a);
+        if (!tmail_app_agent_folder(app, group->account, folder, &to, why)) {
+            buf_drop(&to);
+            return false;
+        }
+        enum tmail_folder_role role = tmail_folder_none;
+        (void)tmail_app_role_of(app, group->account, buf_str(&to), &role);
+        const char *refused = nullptr;
+        if (role == tmail_folder_trash) {
+            refused = "Use move_to_trash for Trash";
+        } else if (role == tmail_folder_junk) {
+            refused = "Use mark_spam for Junk";
+        } else if (role == tmail_folder_drafts || role == tmail_folder_sent) {
+            // What's there is the user's own writing: a message there opens as their draft (and
+            // saving it deletes it), or shows as sent by them.
+            refused = "Drafts and Sent hold what the user wrote: agents don't move mail there";
+        }
+        if (refused != nullptr) {
+            buf_put(why, str_from(refused));
+            buf_drop(&to);
+            return false;
+        }
+        if (str_eq(buf_str(&to), buf_str(&group->folder))) {
+            buf_put(why, STR("They're in "));
+            tmail_app_folder_name(app, group->account, buf_str(&to), why);
+            buf_put(why, STR(" already"));
+            buf_drop(&to);
+            return false;
+        }
+        tmail_bufs_push(&p->targets, buf_str(&to), app->a);
+        buf_drop(&to);
+    }
+    // Every place it goes, by its whole name: whose folder it is shows.
+    struct tmail_bufs places = {.a = app->a};
+    struct buf name;
+    buf_init(&name, app->a);
+    for (size_t g = 0; g < p->groups.len; g++) {
+        buf_clear(&name);
+        tmail_app_folder_path(app, p->groups.items[g].account, buf_str(&p->targets.items[g]), &name);
+        if (!tmail_bufs_has(&places, buf_str(&name))) {
+            tmail_bufs_push(&places, buf_str(&name), app->a);
+        }
+    }
+    buf_drop(&name);
+    buf_put(&p->what, STR("move "));
+    agents_messages(p, &p->what);
+    buf_put(&p->what, STR(" to "));
+    for (size_t k = 0; k < places.len; k++) {
+        if (k > 0) {
+            buf_put(&p->what, STR(" and "));
+        }
+        buf_put(&p->what, buf_str(&places.items[k]));
+    }
+    tmail_bufs_drop(&places);
+    p->action = agents_move;
+    return true;
+}
+
+static bool agents_plan_spam(struct tmail_app *app, bool spam, struct agents_plan *p, struct buf *why) {
+    for (size_t g = 0; g < p->groups.len; g++) {
+        const struct tmail_group *group = &p->groups.items[g];
+        const struct tmail_app_account *acc = &app->accounts.items[group->account];
+        str junk = agents_folder_of_role(acc, tmail_folder_junk);
+        if (junk.ptr == nullptr) {
+            tmail_account_shown_name(&acc->account, why);
+            buf_put(why, STR(" has no Junk folder"));
+            return false;
+        }
+        bool in_junk = str_eq(buf_str(&group->folder), junk);
+        if (spam && in_junk) {
+            buf_put(why, STR("They're in Junk already"));
+            return false;
+        }
+        if (!spam && !in_junk) {
+            buf_put(why, STR("Only mail in Junk can be marked not spam"));
+            return false;
+        }
+        tmail_bufs_push(&p->targets, spam ? junk : tmail_app_inbox(acc), app->a);
+    }
+    buf_put(&p->what, STR("mark "));
+    agents_messages(p, &p->what);
+    buf_put(&p->what, spam ? STR(" as spam (to Junk)") : STR(" as not spam (back to the inbox)"));
+    p->action = agents_move;
+    return true;
+}
+
+static bool agents_plan_trash(struct tmail_app *app, struct agents_plan *p, struct buf *why) {
+    for (size_t g = 0; g < p->groups.len; g++) {
+        const struct tmail_group *group = &p->groups.items[g];
+        const struct tmail_app_account *acc = &app->accounts.items[group->account];
+        // Without a Trash, d deletes for good: never for agents.
+        str trash = agents_folder_of_role(acc, tmail_folder_trash);
+        if (trash.ptr == nullptr) {
+            tmail_account_shown_name(&acc->account, why);
+            buf_put(why, STR(" has no Trash folder, so nothing can be moved there"));
+            return false;
+        }
+        // From Trash, d deletes for good: only the user does.
+        if (str_eq(buf_str(&group->folder), trash)) {
+            tmail_plural(group->uids.len, STR("message"), why);
+            buf_put(why, STR(" in Trash already: only the user deletes mail for good"));
+            return false;
+        }
+        tmail_bufs_push(&p->targets, trash, app->a);
+    }
+    buf_put(&p->what, STR("move "));
+    agents_messages(p, &p->what);
+    buf_put(&p->what, STR(" to Trash"));
+    p->action = agents_move;
+    p->trash = agents_plan_count(p);
+    return true;
+}
+
+static bool agents_plan_undo(struct tmail_app *app, int64_t id, struct agents_plan *p, struct buf *why) {
+    bool found = false;
+    struct tmail_err err;
+    if (tmail_store_change(&app->store, id, &p->undo, &found, app->a, &err) != status_ok || !found) {
+        buf_put(why, STR("No change has that id (they're kept 30 days)"));
+        return false;
+    }
+    p->has_undo = true;
+    if (p->undo.undone) {
+        buf_put(why, STR("That change was undone already"));
+        return false;
+    }
+    if (p->undo.who.len == 0) {
+        buf_put(why, STR("That change is the user's: only they undo it"));
+        return false;
+    }
+    buf_put(&p->what, STR("undo this: "));
+    tmail_app_describe(app, &p->undo, &p->what);
+    // Undoing a move out of Trash or Junk puts mail back there.
+    if (p->undo.what == tmail_what_move) {
+        for (size_t k = 0; k < p->undo.messages.len; k++) {
+            const struct tmail_changed *m = &p->undo.messages.items[k];
+            size_t i = 0;
+            enum tmail_folder_role role = tmail_folder_none;
+            if (tmail_app_account_index(app, buf_str(&m->account), &i) &&
+                tmail_app_role_of(app, i, buf_str(&m->folder), &role) &&
+                (role == tmail_folder_trash || role == tmail_folder_junk)) {
+                p->trash++;
+            }
+        }
+    }
+    p->action = agents_undo;
+    return true;
+}
+
+// An agent's change, checked against the rules: which messages (ids still meaning them), where to,
+// never deleting, within the limits. p is initialized by the caller and dropped by it.
+static bool agents_plan(struct tmail_app *app, struct tmail_agent_call *call, struct agents_plan *p,
+                        struct buf *why) {
+    bool ok = false;
+    switch (call->tool) {
+    case tmail_agent_mark_read: {
+        const struct tmail_agent_read_flag_args *args = tmail_agent_read_flag_of(call);
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why);
+        if (ok) {
+            p->action = agents_seen;
+            p->on = args->read;
+            buf_put(&p->what, STR("mark "));
+            agents_messages(p, &p->what);
+            buf_put(&p->what, args->read ? STR(" read") : STR(" unread"));
+        }
+        break;
+    }
+    case tmail_agent_star: {
+        const struct tmail_agent_star_args *args = tmail_agent_star_of(call);
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why);
+        if (ok) {
+            p->action = agents_flagged;
+            p->on = args->starred;
+            buf_put(&p->what, args->starred ? STR("star ") : STR("take the star off "));
+            agents_messages(p, &p->what);
+        }
+        break;
+    }
+    case tmail_agent_set_tag: {
+        const struct tmail_agent_tag_args *args = tmail_agent_tag_of(call);
+        if (!tmail_tag_normalize(buf_str(&args->tag), &p->tag)) {
+            buf_format(why, "A tag is one word of letters, digits, - _ or . (at most %d characters)", TMAIL_MAX_TAG);
+            break;
+        }
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why);
+        if (ok) {
+            p->action = agents_tag;
+            p->on = args->on;
+            if (args->on) {
+                buf_put(&p->what, STR("tag "));
+                agents_messages(p, &p->what);
+                buf_put_byte(&p->what, ' ');
+                buf_put(&p->what, buf_str(&p->tag));
+            } else {
+                buf_put(&p->what, STR("take "));
+                buf_put(&p->what, buf_str(&p->tag));
+                buf_put(&p->what, STR(" off "));
+                agents_messages(p, &p->what);
+            }
+        }
+        break;
+    }
+    case tmail_agent_move_messages: {
+        const struct tmail_agent_move_args *args = tmail_agent_move_of(call);
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why) &&
+             agents_plan_moves(app, buf_str(&args->folder), p, why);
+        break;
+    }
+    case tmail_agent_mark_spam: {
+        const struct tmail_agent_spam_args *args = tmail_agent_spam_of(call);
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why) &&
+             agents_plan_spam(app, args->spam, p, why);
+        break;
+    }
+    case tmail_agent_move_to_trash: {
+        const struct tmail_agent_ids_args *args = tmail_agent_ids_of(call);
+        ok = agents_groups(app, args->ids.items, args->ids.len, &p->groups, why) && agents_plan_trash(app, p, why);
+        break;
+    }
+    case tmail_agent_undo_change:
+        ok = agents_plan_undo(app, tmail_agent_undo_of(call)->change, p, why);
+        break;
+    case tmail_agent_list_accounts:
+    case tmail_agent_list_folders:
+    case tmail_agent_search_messages:
+    case tmail_agent_read_message:
+    case tmail_agent_list_changes:
+    case tmail_agent_unsubscribe:
+    case tmail_agent_search_archive:
+    case tmail_agent_read_archived:
+    case tmail_agent_save_attachment:
+    case tmail_agent_release_ready:
+        buf_put(why, STR("That doesn't change mail"));
+        break;
+    }
+    if (!ok) {
+        return false;
+    }
+    // Moves to Trash by way of another tool count as Trash too, and so do moves to Junk (which
+    // servers empty on their own).
+    if (p->trash == 0 && p->action == agents_move) {
+        for (size_t g = 0; g < p->groups.len; g++) {
+            enum tmail_folder_role role = tmail_folder_none;
+            if (tmail_app_role_of(app, p->groups.items[g].account, buf_str(&p->targets.items[g]), &role) &&
+                (role == tmail_folder_trash || role == tmail_folder_junk)) {
+                p->trash += p->groups.items[g].uids.len;
+            }
+        }
+    }
+    size_t spent = 0;
+    size_t trashed = 0;
+    for (size_t k = 0; k < app->agent_spent.len; k++) {
+        spent += app->agent_spent.items[k].count;
+        trashed += app->agent_spent.items[k].trash;
+    }
+    size_t most = tmail_settings_agent_changes_per_hour(&app->settings);
+    if (spent + agents_plan_count(p) > most) {
+        buf_format(why,
+                   "Agents have changed %zu messages in the last hour, and %zu is the most (the "
+                   "agent_changes_per_hour setting): wait, or ask the user to do it",
+                   spent, most);
+        return false;
+    }
+    if (trashed + p->trash > TMAIL_AGENT_TRASH_PER_HOUR) {
+        buf_format(why,
+                   "Agents have moved %zu messages to Trash in the last hour, and %u is the most: wait, or ask the "
+                   "user to do it",
+                   trashed, TMAIL_AGENT_TRASH_PER_HOUR);
+        return false;
+    }
+    return true;
+}
+
+// The messages a change is for, as the question shows them: who from and the subject, a few.
+static void agents_plan_lines(struct tmail_app *app, const struct agents_plan *p, struct tmail_bufs *out) {
+    struct tmail_keys keys = {.a = app->a};
+    for (size_t g = 0; g < p->groups.len; g++) {
+        const struct tmail_group *group = &p->groups.items[g];
+        for (size_t k = 0; k < group->uids.len; k++) {
+            tmail_keys_add(&keys, group->account, buf_str(&group->folder), group->uids.items[k], app->a);
+        }
+    }
+    // An undo: the messages its change changed, where they are now.
+    for (size_t k = 0; p->action == agents_undo && k < p->undo.messages.len; k++) {
+        const struct tmail_changed *m = &p->undo.messages.items[k];
+        size_t i = 0;
+        if (!tmail_app_account_index(app, buf_str(&m->account), &i)) {
+            continue;
+        }
+        if (p->undo.what != tmail_what_move) {
+            tmail_keys_add(&keys, i, buf_str(&m->folder), m->uid, app->a);
+        } else if (app->demo) {
+            tmail_keys_add(&keys, i, buf_str(&m->moved_to), m->new_uid, app->a);
+        } else {
+            struct tmail_message found;
+            bool has = false;
+            struct tmail_err err;
+            if (tmail_store_message_with_id(&app->store, buf_str(&m->account), buf_str(&m->moved_to),
+                                            buf_str(&m->message_id), &found, &has, app->a, &err) == status_ok &&
+                has) {
+                tmail_keys_add(&keys, i, buf_str(&m->moved_to), found.uid, app->a);
+                tmail_message_drop(&found);
+            }
+        }
+    }
+    struct buf line;
+    buf_init(&line, app->a);
+    for (size_t k = 0; k < keys.len && k < 5; k++) {
+        const struct tmail_key *key = &keys.items[k];
+        struct tmail_message m;
+        bool found = false;
+        struct tmail_err err;
+        if (tmail_store_message(&app->store, buf_str(&app->accounts.items[key->account].id), buf_str(&key->folder),
+                                key->uid, &m, &found, app->a, &err) != status_ok ||
+            !found) {
+            continue;
+        }
+        // The address, not a name the sender chose: anyone can call themselves anything.
+        buf_clear(&line);
+        buf_put(&line, buf_str(&m.summary.from.addr));
+        buf_put(&line, STR(" · "));
+        buf_put(&line, m.summary.subject.len == 0 ? STR("(no subject)") : buf_str(&m.summary.subject));
+        buf_put(&line, STR(" · "));
+        tmail_app_folder_path(app, key->account, buf_str(&key->folder), &line);
+        tmail_bufs_push(out, buf_str(&line), app->a);
+        tmail_message_drop(&m);
+    }
+    size_t count = p->action == agents_undo ? p->undo.messages.len : keys.len;
+    if (count > 5) {
+        buf_clear(&line);
+        buf_format(&line, "and %zu more", count - 5);
+        tmail_bufs_push(out, buf_str(&line), app->a);
+    }
+    buf_drop(&line);
+    tmail_keys_drop(&keys);
+}
+
+// Makes an agent's change, as the user's keys would: kept as a change that's the agent's, which z
+// undoes. out: the answer's JSON, or why not.
+static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out) {
+    int64_t before = 0;
+    (void)tmail_app_keep_change(app, &before);
+    size_t count = agents_plan_count(p);
+    struct decl_json_writer w;
+    switch (p->action) {
+    case agents_undo: {
+        struct buf what;
+        buf_init(&what, app->a);
+        tmail_app_describe(app, &p->undo, &what);
+        if (!tmail_app_undo(app, &p->undo)) {
+            // Said why on the status line.
+            buf_put(out, app->has_status ? buf_str(&app->status.text) : STR("That change can't be undone"));
+            buf_drop(&what);
+            return false;
+        }
+        agents_spend(app, count, 0);
+        tmail_app_infof(app, "%.*s undid this: %.*s", (int)who.len, who.ptr, (int)what.len, what.ptr);
+        decl_json_writer_init(&w, out, decl_json_compact);
+        decl_json_object_begin(&w);
+        decl_json_key(&w, STR("done"));
+        struct buf done;
+        buf_init(&done, app->a);
+        buf_put(&done, STR("undid this: "));
+        buf_put(&done, buf_str(&what));
+        decl_json_string(&w, buf_str(&done));
+        decl_json_object_end(&w);
+        buf_drop(&done);
+        buf_drop(&what);
+        return true;
+    }
+    case agents_seen:
+    case agents_flagged: {
+        struct tmail_keys keys = {.a = app->a};
+        for (size_t g = 0; g < p->groups.len; g++) {
+            const struct tmail_group *group = &p->groups.items[g];
+            for (size_t k = 0; k < group->uids.len; k++) {
+                tmail_keys_add(&keys, group->account, buf_str(&group->folder), group->uids.items[k], app->a);
+            }
+        }
+        tmail_app_change_flag(app, keys.items, keys.len,
+                              p->action == agents_seen ? tmail_flag_seen : tmail_flag_flagged, p->on);
+        tmail_keys_drop(&keys);
+        break;
+    }
+    case agents_tag:
+        (void)tmail_app_change_tag(app, &p->groups, buf_str(&p->tag), p->on);
+        break;
+    case agents_move:
+        for (size_t g = 0; g < p->groups.len; g++) {
+            const struct tmail_group *group = &p->groups.items[g];
+            tmail_app_move_messages(app, group->account, buf_str(&group->folder), group->uids.items, group->uids.len,
+                                    buf_str(&p->targets.items[g]));
+        }
+        break;
+    }
+    if (app->has_change) {
+        buf_clear(&app->change.who);
+        buf_put(&app->change.who, who);
+    }
+    int64_t id = 0;
+    bool kept = tmail_app_keep_change(app, &id);
+    agents_spend(app, count, p->trash);
+    struct buf done;
+    buf_init(&done, app->a);
+    struct tmail_change change;
+    bool found = false;
+    struct tmail_err err;
+    if (kept && tmail_store_change(&app->store, id, &change, &found, app->a, &err) == status_ok && found) {
+        tmail_app_describe(app, &change, &done);
+        tmail_change_drop(&change);
+    } else {
+        buf_put(&done, buf_str(&p->what));
+    }
+    tmail_app_infof(app, "%.*s: %.*s · z undoes", (int)who.len, who.ptr, (int)done.len, done.ptr);
+    decl_json_writer_init(&w, out, decl_json_compact);
+    decl_json_object_begin(&w);
+    decl_json_key(&w, STR("change"));
+    if (kept) {
+        decl_json_i64(&w, id);
+    } else {
+        decl_json_null(&w);
+    }
+    decl_json_key(&w, STR("done"));
+    decl_json_string(&w, buf_str(&done));
+    decl_json_object_end(&w);
+    buf_drop(&done);
+    return true;
+}
+
+void tmail_app_question_drop(struct tmail_app_question *ask) {
+    buf_drop(&ask->who);
+    buf_drop(&ask->what);
+    tmail_bufs_drop(&ask->which);
+    tmail_agent_request_drop(&ask->request);
+    if (ask->reply != nullptr) {
+        tmail_agent_reply_unref(ask->reply);
+    }
+}
+
+// Takes ask n off the list, into out.
+static void agents_ask_take(struct tmail_app *app, size_t n, struct tmail_app_question *out) {
+    *out = app->agent_asks.items[n];
+    for (size_t k = n + 1; k < app->agent_asks.len; k++) {
+        app->agent_asks.items[k - 1] = app->agent_asks.items[k];
+    }
+    app->agent_asks.len--;
+}
+
+// An agent's change (app.rs's on_agent, call.changes()): checked, then asked about or made.
+static void agents_change(struct tmail_app *app, struct tmail_agent_request *request, struct tmail_agent_reply *reply) {
+    struct buf who;
+    buf_init(&who, app->a);
+    tmail_agent_shown_client(buf_str(&request->client), &who);
+    agents_spent_recent(app);
+    struct agents_plan plan;
+    agents_plan_init(&plan, app->a);
+    struct buf out;
+    buf_init(&out, app->a);
+    if (!agents_plan(app, &request->call, &plan, &out)) {
+        tmail_agent_answer_error(reply, buf_str(&out));
+    } else if (app->settings.confirm_agents) {
+        // Said in a notification too once notify.rs is ported (ORD-362); until then the question.
+        struct tmail_app_question *ask = DECL_PUSH(app->agent_asks, app->a);
+        *ask = (struct tmail_app_question){
+            .id = ++app->next_ask,
+            .which = {.a = app->a},
+            .undoable = true,
+            .request = *request,
+            .reply = reply,
+            .at = platform_timer_ms(),
+        };
+        *request = (struct tmail_agent_request){0};
+        reply = nullptr;
+        ask->who = who;
+        buf_init(&who, app->a);
+        buf_init(&ask->what, app->a);
+        buf_put(&ask->what, buf_str(&plan.what));
+        agents_plan_lines(app, &plan, &ask->which);
+        tmail_app_ask_agents(app);
+    } else {
+        bool ok = agents_apply(app, buf_str(&who), &plan, &out);
+        agents_answer(reply, ok, &out);
+    }
+    buf_drop(&out);
+    agents_plan_drop(&plan);
+    buf_drop(&who);
+    tmail_agent_request_drop(request);
+    if (reply != nullptr) {
+        tmail_agent_reply_unref(reply);
+    }
+}
+
+void tmail_app_ask_agents(struct tmail_app *app) {
+    uint64_t now = platform_timer_ms();
+    size_t k = 0;
+    while (k < app->agent_asks.len) {
+        struct tmail_app_question *ask = &app->agent_asks.items[k];
+        if (!tmail_agent_reply_gone(ask->reply) && now - ask->at < (uint64_t)TMAIL_AGENT_ASK_FOR_MS) {
+            k++;
+            continue;
+        }
+        struct tmail_app_question late;
+        agents_ask_take(app, k, &late);
+        tmail_agent_answer_error(late.reply, STR("The user didn't answer in time"));
+        if (app->confirm != nullptr && app->confirm->kind == tmail_confirm_agent && app->confirm->ask == late.id) {
+            tmail_app_confirm_close(app);
+        }
+        tmail_app_question_drop(&late);
+    }
+    if (tmail_app_nothing_open(app) && app->agent_asks.len > 0) {
+        struct tmail_confirm c = {.kind = tmail_confirm_agent, .ask = app->agent_asks.items[0].id};
+        buf_init(&c.folder, app->a);
+        tmail_app_ask(app, &c);
+    }
+}
+
+bool tmail_app_nothing_open(const struct tmail_app *app) {
+    // The composer and help come in chunk 11's later pieces.
+    return app->confirm == nullptr && app->prompt == nullptr && app->picker == nullptr;
+}
+
+void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes) {
+    size_t n = 0;
+    while (n < app->agent_asks.len && app->agent_asks.items[n].id != id) {
+        n++;
+    }
+    if (n == app->agent_asks.len) {
+        return;
+    }
+    struct tmail_app_question ask;
+    agents_ask_take(app, n, &ask);
+    struct buf out;
+    buf_init(&out, app->a);
+    bool ok = false;
+    if (yes) {
+        agents_spent_recent(app);
+        struct agents_plan plan;
+        agents_plan_init(&plan, app->a);
+        ok = agents_plan(app, &ask.request.call, &plan, &out) && agents_apply(app, buf_str(&ask.who), &plan, &out);
+        agents_plan_drop(&plan);
+    } else {
+        tmail_app_infof(app, "%.*s wasn't let %.*s", (int)ask.who.len, ask.who.ptr, (int)ask.what.len, ask.what.ptr);
+        buf_put(&out, STR("The user said no. Don't do it another way, or ask again unless they want it."));
+    }
+    agents_answer(ask.reply, ok, &out);
+    buf_drop(&out);
+    tmail_app_question_drop(&ask);
+}
+
+void tmail_app_folder_path(const struct tmail_app *app, size_t i, str folder, struct buf *out) {
+    const struct tmail_folder *f =
+        i < app->accounts.len ? agents_folder_named(&app->accounts.items[i], folder) : nullptr;
+    if (f != nullptr && f->role != tmail_folder_inbox) {
+        tmail_one_line(buf_str(&f->shown), 80, out);
+    } else {
+        tmail_app_folder_name(app, i, folder, out);
+    }
+}
+
 // --- Asked ------------------------------------------------------------------------------------------
 
 void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *request, struct tmail_agent_reply *reply) {
@@ -703,6 +1382,16 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
     buf_init(&out, app->a);
     bool ok = false;
     switch (call->tool) {
+    case tmail_agent_mark_read:
+    case tmail_agent_star:
+    case tmail_agent_set_tag:
+    case tmail_agent_move_messages:
+    case tmail_agent_mark_spam:
+    case tmail_agent_move_to_trash:
+    case tmail_agent_undo_change:
+        buf_drop(&out);
+        agents_change(app, request, reply);
+        return;
     case tmail_agent_list_accounts:
         agents_accounts(app, &out);
         ok = true;
@@ -720,16 +1409,9 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
     case tmail_agent_release_ready:
         buf_put(&out, STR("That isn't something tuimail does"));
         break;
-    // Changes, reads of a message, attachments, the archive and unsubscribing: chunk 11's later
-    // pieces (ORD-362).
+    // Reading a message, attachments, the archive and unsubscribing: chunk 11's later pieces
+    // (ORD-362).
     case tmail_agent_read_message:
-    case tmail_agent_mark_read:
-    case tmail_agent_star:
-    case tmail_agent_set_tag:
-    case tmail_agent_move_messages:
-    case tmail_agent_mark_spam:
-    case tmail_agent_move_to_trash:
-    case tmail_agent_undo_change:
     case tmail_agent_unsubscribe:
     case tmail_agent_search_archive:
     case tmail_agent_read_archived:
@@ -739,6 +1421,8 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
     }
     agents_answer(reply, ok, &out);
     buf_drop(&out);
+    tmail_agent_request_drop(request);
+    tmail_agent_reply_unref(reply);
 }
 
 void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e) {
@@ -752,7 +1436,12 @@ void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e) 
     // Answered only while agents are let in: turned off in another tuimail, or in settings.toml,
     // counts too.
     if (tmail_app_agents_allowed(app)) {
-        tmail_app_on_agent(app, &e->request, e->reply);
+        // Taken from the event: a change asked about keeps them until the user answers.
+        struct tmail_agent_request request = e->request;
+        e->request = (struct tmail_agent_request){0};
+        struct tmail_agent_reply *reply = e->reply;
+        e->reply = nullptr;
+        tmail_app_on_agent(app, &request, reply);
     } else {
         tmail_agent_answer_error(e->reply, STR("The user turned AI agents off"));
     }

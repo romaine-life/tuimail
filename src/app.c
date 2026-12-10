@@ -579,6 +579,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .reader_rows = 20,
         .list_rows = 20,
         .demo = demo,
+        .agent_asks = {.a = a},
+        .agent_spent = {.a = a},
     };
     *store = (struct tmail_store){0};
     *settings = (struct tmail_settings){0};
@@ -625,6 +627,15 @@ void tmail_app_drop(struct tmail_app *app) {
     if (app->agents != nullptr) {
         tmail_agent_listener_stop(app->agents);
         app->agents = nullptr;
+    }
+    for (size_t k = 0; k < app->agent_asks.len; k++) {
+        tmail_app_question_drop(&app->agent_asks.items[k]);
+    }
+    if (app->agent_asks.a != nullptr) {
+        ALLOC_DROP(app->agent_asks.a, app->agent_asks.items, app->agent_asks.cap);
+    }
+    if (app->agent_spent.a != nullptr) {
+        ALLOC_DROP(app->agent_spent.a, app->agent_spent.items, app->agent_spent.cap);
     }
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
@@ -801,6 +812,7 @@ void tmail_app_on_tick(struct tmail_app *app) {
     if (!app->settings.agents && app->agents != nullptr) {
         tmail_app_listen_for_agents(app);
     }
+    tmail_app_ask_agents(app);
     if (app->has_status) {
         uint64_t keep = app->status.error ? TMAIL_ERROR_FOR : TMAIL_STATUS_FOR;
         if (elapsed(app->status.at, keep)) {

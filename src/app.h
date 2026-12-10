@@ -36,6 +36,8 @@
 #define TMAIL_LOCAL_FLAGS_WIN 30'000u
 // A question takes no answer this soon after it opens (ms): a key meant for what was there.
 #define TMAIL_CONFIRM_GRACE 300u
+// An agent's question comes up on its own, maybe while keys are being pressed: it waits longer (ms).
+#define TMAIL_AGENT_GRACE 1500u
 // An agent's question waits longer (ms).
 #define TMAIL_AGENT_GRACE 1500u
 // Every folder's counts are asked for every this many checks.
@@ -239,9 +241,11 @@ enum tmail_confirm_kind : uint8_t {
     tmail_confirm_delete_forever, // from Trash, or with no Trash
     tmail_confirm_delete,         // to Trash, with confirm_delete on
     tmail_confirm_quit,           // with waiting changes not yet on the server
+    tmail_confirm_agent,          // an agent's change (ask: its tmail_app_question's id)
 };
 struct tmail_confirm {
     enum tmail_confirm_kind kind;
+    uint64_t ask;
     size_t account;
     struct buf folder;
     uint32_t uidvalidity;
@@ -255,6 +259,38 @@ struct tmail_confirms {
     size_t cap;
 };
 void tmail_confirm_drop(struct tmail_confirm *c);
+
+// An agent's change waiting for the user's y (app.rs's AgentAsk).
+struct tmail_app_question {
+    uint64_t id;
+    struct buf who;          // the agent, as it calls itself
+    struct buf what;         // what it would do: "move 3 messages to Trash"
+    struct tmail_bufs which; // the messages: sender and subject, a line each (a few)
+    bool undoable;           // z can undo it (an unsubscribe can't be)
+    struct tmail_agent_request request;
+    struct tmail_agent_reply *reply; // the app's reference
+    uint64_t at;                     // platform_timer_ms when asked
+};
+struct tmail_app_questions {
+    struct allocator *a;
+    struct tmail_app_question *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_app_question_drop(struct tmail_app_question *ask);
+
+// Agents' changes in the last hour: when, how many messages, how many of them to Trash or Junk.
+struct tmail_agent_spent {
+    uint64_t at;
+    size_t count;
+    size_t trash;
+};
+struct tmail_agent_spents {
+    struct allocator *a;
+    struct tmail_agent_spent *items;
+    size_t len;
+    size_t cap;
+};
 
 struct tmail_status {
     struct buf text;
@@ -339,6 +375,9 @@ struct tmail_app {
     uint64_t next_job;
     struct tmail_app_sent sent;
     struct tmail_agent_listener *agents; // listening for AI agents
+    struct tmail_app_questions agent_asks;  // agents' changes waiting for y, the oldest first
+    uint64_t next_ask;
+    struct tmail_agent_spents agent_spent;
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
@@ -578,8 +617,20 @@ void tmail_app_listen_for_agents(struct tmail_app *app);
 // tuimail, or a hand edit, may have turned it off since). Off there is off here too, and
 // listening stops at the next tick.
 bool tmail_app_agents_allowed(struct tmail_app *app);
-// Answers an agent's request (reply: the caller's reference stays the caller's).
+// Answers an agent's request, taking it and the reply reference: a change asked about is kept
+// until the user answers.
 void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *request, struct tmail_agent_reply *reply);
+// Answers what nobody waits for any more, or the user didn't answer in time, and asks about the next
+// change when nothing else is open.
+void tmail_app_ask_agents(struct tmail_app *app);
+// The user's answer to an agent's change: made if yes (checked again: mail may have changed while
+// it waited).
+void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes);
+// Nothing is open that a question would cover, or take keys from.
+bool tmail_app_nothing_open(const struct tmail_app *app);
+// A folder's whole name, `Other Users/bob/Invoices` and not only `Invoices`: for questions, where
+// whose folder it is matters. Appended.
+void tmail_app_folder_path(const struct tmail_app *app, size_t i, str folder, struct buf *out);
 // An agent's request from the queue: release_ready, else answered if agents are let in.
 void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e);
 // A folder of another user's, a shared or a public namespace (tmail_imap_foreign): agents see and
