@@ -725,11 +725,19 @@ static void u_shows_where_a_web_page_goes_first(void) {
     after_grace(&app);
     press(&app, 'y');
     CHECK(status_is(&app, "Would open https://lists.example.org/u?id=42"));
-    // An address gets mail to write: the composer's, not here yet.
+    // An address gets mail to write, from the account the message came to.
     buf_clear(&p->unsubscribe);
     buf_put(&p->unsubscribe, STR("mailto:leave@lists.example"));
     press(&app, 'U');
-    CHECK(app.confirm == nullptr && status_is(&app, "Writing mail isn't something this tuimail does yet"));
+    CHECK(app.confirm == nullptr && app.composer != nullptr && app.composer->kind == tmail_compose_new);
+    CHECK(app.composer->account == app.reader->account);
+    struct tmail_draft draft;
+    tmail_composer_draft(app.composer, &draft);
+    CHECK(str_eq(buf_str(&draft.to), STR("leave@lists.example")));
+    CHECK(str_eq(buf_str(&draft.subject), STR("unsubscribe")));
+    CHECK(str_eq(buf_str(&draft.body), STR("unsubscribe\n")));
+    tmail_draft_drop(&draft);
+    tmail_app_composer_close(&app);
     p->has_unsubscribe = false;
     press(&app, 'U');
     CHECK(status_is(&app, "This message doesn't say how to unsubscribe"));

@@ -340,7 +340,14 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     if (item == nullptr) {
         return;
     }
-    // A draft opens in the composer (chunk 11); until then, in the reader.
+    // A draft opens in the composer.
+    enum tmail_folder_role role = tmail_folder_none;
+    if (enter && tmail_app_role_of(app, item->account, buf_str(&item->message.folder), &role) &&
+        role == tmail_folder_drafts) {
+        tmail_app_start_from(app, item->account, buf_str(&item->message.folder), item->message.uid,
+                             tmail_pending_edit_draft);
+        return;
+    }
     struct tmail_app_reader *r = app->reader;
     // Open already; Enter downloads again one that failed.
     if (r != nullptr && r->account == item->account && r->uid == item->message.uid &&

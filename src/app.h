@@ -183,7 +183,8 @@ struct tmail_app_reader {
 
 enum tmail_prompt_kind : uint8_t {
     tmail_prompt_search,
-    tmail_prompt_tag, // a new tag for the app's tagging
+    tmail_prompt_tag,    // a new tag for the app's tagging
+    tmail_prompt_attach, // a file for the composer: its full path
 };
 struct tmail_app_sink;
 struct tmail_prompt {
@@ -331,6 +332,8 @@ enum tmail_confirm_kind : uint8_t {
     tmail_confirm_quit,           // with waiting changes not yet on the server
     tmail_confirm_agent,          // an agent's change (ask: its tmail_app_question's id)
     tmail_confirm_open_link,      // a list's unsubscribe page (url), U's or an agent's (asked_by)
+    tmail_confirm_send,           // the composer's message (print), to every one of recipients, with files
+    tmail_confirm_close_composer, // something written: y keeps it in Drafts, n throws it away
 };
 struct tmail_confirm {
     enum tmail_confirm_kind kind;
@@ -343,6 +346,10 @@ struct tmail_confirm {
     struct buf url;
     struct buf asked_by; // the agent that asked, when asked
     bool asked;
+    uint64_t print;           // what a send's y sends: tmail_app_send_print of the draft and account
+    struct buf subject;       // a send's, trimmed
+    struct tmail_bufs recipients; // a send's, Bcc too
+    struct tmail_bufs files;      // a send's files, by name
 };
 struct tmail_confirms {
     struct allocator *a;
@@ -462,6 +469,11 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
     tmail_app_unsubscribed, // job, batch, n: an agent's one click or message to a list (mailed), done
                             // (ok) or why not (error); the message's raw, from account (its id)
+    tmail_app_drafted,      // job: a reply, forward or saved draft to write, for account (its id):
+                            // draft (has_draft; else it couldn't be read), compose_kind, replying,
+                            // draft_of
+    tmail_app_sent,         // job: the composer's message sent from account (its id), or why not
+                            // (error); the copy for Sent (raw), to, replying, draft_of
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -485,7 +497,13 @@ struct tmail_app_event {
     size_t n;
     bool ok;
     bool mailed;
+    bool has_draft;
+    enum tmail_compose_kind compose_kind;
     struct buf raw;
+    struct tmail_draft draft;
+    struct tmail_kept replying;
+    struct tmail_kept draft_of;
+    struct tmail_addrs to;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -497,6 +515,35 @@ void tmail_app_post(struct platform_queue *q, struct tmail_app_event *e);
 struct tmail_app_sent {
     void *self;
     void (*sent)(void *self, size_t account, const struct tmail_request *r);
+};
+
+// A reply, forward or draft to edit waiting for its message's text to download (app.rs's Pending).
+enum tmail_pending_kind : uint8_t {
+    tmail_pending_reply,
+    tmail_pending_reply_all,
+    tmail_pending_forward,
+    tmail_pending_edit_draft,
+};
+struct tmail_app_pending {
+    bool has;
+    enum tmail_pending_kind kind;
+    size_t account;
+    struct buf folder;
+    uint32_t uid;
+};
+
+// What an append was for (app.rs's Append): a copy for Sent, or a draft (draft_of: the saved one it
+// replaces, deleted once it's in).
+struct tmail_app_append {
+    uint64_t id;
+    bool draft;
+    struct tmail_kept draft_of;
+};
+struct tmail_app_appends {
+    struct allocator *a;
+    struct tmail_app_append *items;
+    size_t len;
+    size_t cap;
 };
 
 // A thread making something in the background, by its number.
@@ -524,6 +571,9 @@ struct tmail_app {
     uint64_t renders;
     uint64_t moved_at; // the cursor moved, when has_moved_at
     struct tmail_prompt *prompt;
+    struct tmail_composer *composer;  // the message being written
+    struct tmail_app_pending pending; // a reply waiting for its message
+    struct tmail_app_appends appends; // appends waiting for the server, by id
     struct tmail_picker *picker;
     struct tmail_confirm *confirm;
     uint64_t confirm_at;
@@ -809,6 +859,41 @@ void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw);
 void tmail_app_unsubscribe_here(struct tmail_app *app);
 // Opens url, an http or https link, outside (a mailto: one writes mail, with the composer).
 void tmail_app_open_link(struct tmail_app *app, str url);
+
+// --- Writing (app_compose.c) ---------------------------------------------------------------------
+
+// Opens the composer on draft (copied), from account, in place of any open.
+void tmail_app_compose(struct tmail_app *app, size_t account, enum tmail_compose_kind kind,
+                       const struct tmail_draft *draft);
+void tmail_app_composer_close(struct tmail_app *app);
+// c: a new message, from the account where you are.
+void tmail_app_compose_new(struct tmail_app *app);
+// r, a, f, and a draft opened: from the message, once its text is here.
+void tmail_app_start_from(struct tmail_app *app, size_t account, str folder, uint32_t uid,
+                          enum tmail_pending_kind kind);
+void tmail_app_reply(struct tmail_app *app, enum tmail_pending_kind kind);
+void tmail_app_pending_drop(struct tmail_app *app);
+// A message's text downloaded (raw), or not (why): what a pending reply was waiting for.
+void tmail_app_pending_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid, bool found, str raw,
+                                  str why);
+void tmail_app_on_composer_key(struct tmail_app *app, struct tui_key_event key);
+// What a send's y is for: the draft from account.
+uint64_t tmail_app_send_print(const struct tmail_draft *draft, size_t account);
+// Ctrl-s; confirmed (when has_confirmed) is what the user said yes to.
+void tmail_app_send_message(struct tmail_app *app, bool has_confirmed, uint64_t confirmed);
+// Ctrl-d: keeps what's written in Drafts and closes the composer.
+void tmail_app_save_draft(struct tmail_app *app);
+// The attach prompt's path.
+void tmail_app_attach(struct tmail_app *app, str path);
+// A paste into the composer: a file dropped on the window attaches it (outside the text).
+void tmail_app_composer_paste(struct tmail_app *app, str pasted);
+void tmail_app_on_drafted(struct tmail_app *app, struct tmail_app_event *e);
+void tmail_app_on_sent(struct tmail_app *app, struct tmail_app_event *e);
+// The server took (or didn't: error) append id into folder.
+void tmail_app_on_appended(struct tmail_app *app, uint64_t id, bool failed, str error);
+// An append's id, noting what it's for (draft_of taken, when draft).
+uint64_t tmail_app_next_append(struct tmail_app *app, bool draft, struct tmail_kept *draft_of);
+void tmail_app_appends_drop(struct tmail_app_appends *list);
 bool tmail_app_job_start(struct tmail_app *app, uint64_t id, void (*run)(void *arg), void *arg);
 void tmail_app_job_done_post(struct platform_queue *q, uint64_t id);
 // A folder's whole name, `Other Users/bob/Invoices` and not only `Invoices`: for questions, where
