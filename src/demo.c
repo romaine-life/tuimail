@@ -22,14 +22,6 @@ void tmail_demo_accounts(struct tmail_accounts *out, struct allocator *a) {
     set(&work->host, "imap.example.org", a);
     set(&work->smtp_host, "smtp.example.org", a);
     set(&work->signature, "Sam", a);
-    struct tmail_account *home = DECL_PUSH(*out, a);
-    tmail_account_init(home, a);
-    set(&home->name, "home", a);
-    set(&home->email, "sam@home.example", a);
-    set(&home->display_name, "Sam Taylor", a);
-    home->protocol = tmail_protocol_pop3;
-    set(&home->host, "pop.home.example", a);
-    set(&home->smtp_host, "smtp.home.example", a);
 }
 
 static constexpr int64_t MINUTE = 60;
@@ -210,7 +202,7 @@ static void add(struct tmail_store *store, str account, const char *folder, cons
     }
     uint32_t uid = 0;
     struct tmail_err err;
-    (void)tmail_store_add_local(store, account, str_from(folder), buf_str(&raw), &flags, nullptr, &uid, &err);
+    (void)tmail_store_add_local(store, account, str_from(folder), buf_str(&raw), &flags, &uid, &err);
     tmail_flags_drop(&flags);
     buf_drop(&raw);
 }
@@ -260,12 +252,12 @@ static void counts(struct tmail_store *store, str account, const char *const *fo
     }
 }
 
-void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *accounts, size_t n) {
+void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *account) {
     struct allocator *a = alloc_heap();
     int64_t now = (int64_t)(platform_unix_ms() / 1000);
     struct buf work;
     buf_init(&work, a);
-    tmail_account_id(&accounts[0], &work);
+    tmail_account_id(account, &work);
     static const struct {
         const char *name;
         enum tmail_folder_role role;
@@ -303,29 +295,6 @@ void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *acco
     const struct demo_message website = {demo_plain, "Dana Lee <dana@example.com>", "New landing page", 9 * DAY,
                                          "Draft is up for review.", {0}, {{0}}, READ};
     add(store, buf_str(&work), "Projects/Website", &website, me, now, a);
-    if (n > 1) {
-        struct buf home;
-        buf_init(&home, a);
-        tmail_account_id(&accounts[1], &home);
-        struct tmail_folders local = {0};
-        tmail_local_folders(&local, a);
-        (void)tmail_store_set_folders(store, buf_str(&home), local.items, local.len, &err);
-        tmail_folders_drop(&local);
-        static const char to[] = "Sam Taylor <sam@home.example>";
-        const struct demo_message mom = {demo_plain, "Mom <mom@family.example>", "Call me when you land", 5 * HOUR,
-                                         "Safe travels! Call me when you land.\n\nLove, Mom", {0}, {{0}}, {0}};
-        add(store, buf_str(&home), "INBOX", &mom, to, now, a);
-        const struct demo_message bank = {
-            demo_html, "Example Bank <statements@bank.example>", "Your statement is ready", 2 * DAY,
-            "<p>Your October statement is ready.</p><p><a href=\"https://bank.example/statements\">Sign in to see "
-            "it</a></p>",
-            {0}, {{0}}, {.seen = true, .tag = "bills"}};
-        add(store, buf_str(&home), "INBOX", &bank, to, now, a);
-        previews(store, buf_str(&home), a);
-        static const char *const home_folders[] = {"INBOX", "Drafts", "Sent", "Archive", "Trash"};
-        counts(store, buf_str(&home), home_folders, sizeof home_folders / sizeof home_folders[0]);
-        buf_drop(&home);
-    }
     static const char *const all[] = {"INBOX", "Drafts", "Sent", "Archive", "Junk", "Trash", "Projects",
                                       "Projects/Website"};
     counts(store, buf_str(&work), all, sizeof all / sizeof all[0]);

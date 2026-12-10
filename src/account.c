@@ -116,9 +116,8 @@ uint16_t tmail_account_port(const struct tmail_account *account) {
     bool tls = account->security == tmail_security_tls;
     switch (account->protocol) {
     case tmail_protocol_imap:
+    case tmail_protocol_pop3: // refused (tmail_account_problem)
         return tls ? 993 : 143;
-    case tmail_protocol_pop3:
-        return tls ? 995 : 110;
     }
     return 993;
 }
@@ -172,6 +171,16 @@ static bool account_has_control(str s) {
 }
 
 bool tmail_account_problem(const struct tmail_account *account, struct buf *out) {
+    // Dropped from the port (ORD-362): what's left reads over IMAP and signs in with OAuth2.
+    if (account->protocol == tmail_protocol_pop3) {
+        buf_put(out, STR("POP3 isn't supported: tuimail reads mail over IMAP only (protocol = \"imap\")"));
+        return true;
+    }
+    if (account->auth != tmail_auth_oauth2) {
+        buf_put(out, STR("tuimail signs in with Microsoft or Google only (auth = \"oauth2\"): passwords and app "
+                         "passwords aren't supported"));
+        return true;
+    }
     if (!tmail_valid_address(tmail_trim(buf_str(&account->email)))) {
         buf_put(out, STR("its email address isn't one"));
         return true;
@@ -245,8 +254,7 @@ bool tmail_account_problem(const struct tmail_account *account, struct buf *out)
     bool needs_command = account->password == tmail_password_command ||
                          (account->auth == tmail_auth_oauth2 && !tmail_oauth_built_in(account));
     if (needs_command) {
-        buf_put(out, STR("password_command isn't supported in this tuimail (ORD-166): use password = \"keychain\" "
-                         "or \"ask\""));
+        buf_put(out, STR("password_command isn't supported in this tuimail (ORD-166)"));
         return true;
     }
     if (account->certificate.some) {
@@ -544,53 +552,14 @@ struct account_provider {
 #define STARTTLS tmail_security_starttls
 #define SERVER(host, port, security) {STR(host), (port), (security)}
 
+// Only the providers tuimail signs in with (ORD-362: the others needed app passwords).
 static const struct account_provider account_providers[] = {
     {"gmail.com googlemail.com",
-     {SERVER("imap.gmail.com", 993, TLS), SERVER("pop.gmail.com", 995, TLS), SERVER("smtp.gmail.com", 465, TLS),
-      STR("Gmail needs an app password: myaccount.google.com/apppasswords")}},
+     {SERVER("imap.gmail.com", 993, TLS), SERVER("smtp.gmail.com", 465, TLS),
+      STR("Gmail signs in with Google: see OAuth2 in tuimail's README")}},
     {"outlook.com hotmail.com live.com msn.com outlook.de hotmail.co.uk hotmail.fr live.co.uk",
-     {SERVER("outlook.office365.com", 993, TLS), SERVER("outlook.office365.com", 995, TLS),
-      SERVER("smtp-mail.outlook.com", 587, STARTTLS),
+     {SERVER("outlook.office365.com", 993, TLS), SERVER("smtp-mail.outlook.com", 587, STARTTLS),
       STR("Outlook.com allows only OAuth2: see OAuth2 in tuimail's README")}},
-    {"icloud.com me.com mac.com",
-     {SERVER("imap.mail.me.com", 993, TLS), SERVER("imap.mail.me.com", 993, TLS),
-      SERVER("smtp.mail.me.com", 587, STARTTLS), STR("iCloud needs an app-specific password: account.apple.com")}},
-    {"yahoo.com ymail.com rocketmail.com yahoo.co.uk yahoo.fr",
-     {SERVER("imap.mail.yahoo.com", 993, TLS), SERVER("pop.mail.yahoo.com", 995, TLS),
-      SERVER("smtp.mail.yahoo.com", 465, TLS), STR("Yahoo needs an app password: Account security → App passwords")}},
-    {"aol.com",
-     {SERVER("imap.aol.com", 993, TLS), SERVER("pop.aol.com", 995, TLS), SERVER("smtp.aol.com", 465, TLS),
-      STR("AOL needs an app password: Account security → App passwords")}},
-    {"fastmail.com fastmail.fm",
-     {SERVER("imap.fastmail.com", 993, TLS), SERVER("pop.fastmail.com", 995, TLS),
-      SERVER("smtp.fastmail.com", 465, TLS), STR("Fastmail needs an app password: Settings → Privacy & Security")}},
-    {"proton.me protonmail.com pm.me protonmail.ch",
-     {SERVER("127.0.0.1", 1143, STARTTLS), SERVER("127.0.0.1", 1143, STARTTLS), SERVER("127.0.0.1", 1025, STARTTLS),
-      STR("Proton needs Proton Mail Bridge running; use the password it shows, and its exported certificate "
-          "(certificate in accounts.toml)")}},
-    {"zoho.com zohomail.com",
-     {SERVER("imap.zoho.com", 993, TLS), SERVER("pop.zoho.com", 995, TLS), SERVER("smtp.zoho.com", 465, TLS),
-      STR("")}},
-    {"gmx.com gmx.net gmx.de",
-     {SERVER("imap.gmx.net", 993, TLS), SERVER("pop.gmx.net", 995, TLS), SERVER("mail.gmx.net", 587, STARTTLS),
-      STR("GMX: turn on IMAP/POP3 access in GMX's settings first")}},
-    {"web.de",
-     {SERVER("imap.web.de", 993, TLS), SERVER("pop3.web.de", 995, TLS), SERVER("smtp.web.de", 587, STARTTLS),
-      STR("WEB.DE: turn on IMAP/POP3 access in WEB.DE's settings first")}},
-    {"yandex.com yandex.ru ya.ru",
-     {SERVER("imap.yandex.com", 993, TLS), SERVER("pop.yandex.com", 995, TLS), SERVER("smtp.yandex.com", 465, TLS),
-      STR("Yandex needs an app password")}},
-    {"mail.ru inbox.ru list.ru bk.ru",
-     {SERVER("imap.mail.ru", 993, TLS), SERVER("pop.mail.ru", 995, TLS), SERVER("smtp.mail.ru", 465, TLS),
-      STR("Mail.ru needs a password for external apps")}},
-    {"posteo.de posteo.net",
-     {SERVER("posteo.de", 993, TLS), SERVER("posteo.de", 995, TLS), SERVER("posteo.de", 465, TLS), STR("")}},
-    {"mailbox.org",
-     {SERVER("imap.mailbox.org", 993, TLS), SERVER("pop3.mailbox.org", 995, TLS), SERVER("smtp.mailbox.org", 465, TLS),
-      STR("")}},
-    {"comcast.net",
-     {SERVER("imap.comcast.net", 993, TLS), SERVER("mail.comcast.net", 995, TLS),
-      SERVER("smtp.comcast.net", 587, STARTTLS), STR("")}},
 };
 
 #undef TLS
@@ -630,7 +599,7 @@ bool tmail_preset(str email, struct tmail_preset *out) {
     return found;
 }
 
-str tmail_account_guess(str email, enum tmail_protocol protocol, struct tmail_account *out, struct allocator *a) {
+str tmail_account_guess(str email, struct tmail_account *out, struct allocator *a) {
     tmail_account_init(out, a);
     str trimmed = tmail_trim(email);
     size_t at = account_last_at(trimmed);
@@ -646,32 +615,29 @@ str tmail_account_guess(str email, enum tmail_protocol protocol, struct tmail_ac
     buf_init(&out->host, a);
     buf_init(&out->smtp_host, a);
     if (tmail_preset(trimmed, &preset)) {
-        incoming = protocol == tmail_protocol_imap ? preset.imap : preset.pop3;
+        incoming = preset.imap;
         smtp = preset.smtp;
         note = preset.note;
         buf_put(&out->host, incoming.host);
         buf_put(&out->smtp_host, smtp.host);
     } else {
-        bool imap = protocol == tmail_protocol_imap;
-        incoming = (struct tmail_server){.port = imap ? 993 : 995, .security = tmail_security_tls};
+        incoming = (struct tmail_server){.port = 993, .security = tmail_security_tls};
         smtp = (struct tmail_server){.port = 465, .security = tmail_security_tls};
-        buf_format(&out->host, "%s.%.*s", imap ? "imap" : "pop", (int)domain.len, domain.ptr);
+        buf_format(&out->host, "imap.%.*s", (int)domain.len, domain.ptr);
         buf_format(&out->smtp_host, "smtp.%.*s", (int)domain.len, domain.ptr);
         note = STR("These servers are a guess: check them with your provider");
     }
-    str d = buf_str(&domain);
-    bool oauth = str_eq(d, STR("outlook.com")) || str_eq(d, STR("hotmail.com")) || str_eq(d, STR("live.com")) ||
-                 str_eq(d, STR("msn.com"));
     buf_drop(&domain);
     buf_init(&out->email, a);
     buf_put(&out->email, trimmed);
-    out->protocol = protocol;
+    out->protocol = tmail_protocol_imap;
     out->port.some = true;
     out->port.value = incoming.port;
     out->security = incoming.security;
     out->smtp_port.some = true;
     out->smtp_port.value = smtp.port;
     out->smtp_security = smtp.security;
-    out->auth = oauth ? tmail_auth_oauth2 : tmail_auth_password;
+    // The one way left to sign in (ORD-362).
+    out->auth = tmail_auth_oauth2;
     return note;
 }

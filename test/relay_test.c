@@ -270,14 +270,6 @@ static void requests_are_the_rusts_bytes(void) {
     put(&r->folder, "INBOX");
     put(&r->query, "tag:work boat");
     check_to("req-search", &m);
-
-    r = req(&m, tmail_request_pop);
-    tmail_bufs_push(&r->seen, STR("only"), A);
-    tmail_bufs_push(&r->remove, STR("r1"), A);
-    tmail_bufs_push(&r->remove, STR("r2"), A);
-    r->count = 50;
-    r->first_check = true;
-    check_to("req-pop", &m);
 }
 
 static void folder(struct tmail_folders *list, const char *name, const char *shown, const char *delimiter,
@@ -429,15 +421,6 @@ static void events_are_the_rusts_bytes(void) {
     e = ev(&m, tmail_event_changed);
     put(&e->folder, "INBOX");
     check_from("ev-changed", &m);
-
-    e = ev(&m, tmail_event_popped);
-    tmail_bufs_push(&e->popped.new_ids, STR("id1"), A);
-    tmail_bufs_push(&e->popped.new_raws, STR("raw"), A);
-    tmail_bufs_push(&e->popped.skipped, STR("big"), A);
-    tmail_bufs_push(&e->popped.on_server, STR("id1"), A);
-    tmail_bufs_push(&e->popped.deleted, STR("old"), A);
-    e->popped.more = true;
-    check_from("ev-popped", &m);
 }
 
 static void answers_are_the_rusts_bytes(void) {
@@ -527,6 +510,15 @@ static void what_isnt_a_relay_message_is_refused(void) {
     for (size_t n = 0; n < whole.len; n++) {
         CHECK(from_refused(str_slice(buf_str(&whole), 0, n)));
     }
+    // POP3 is dropped (ORD-362): the Rust's POP3 request and its answer, the last kinds of each,
+    // aren't read.
+    struct buf pop;
+    from_hex(frame_of("req-pop"), &pop);
+    CHECK(to_refused(buf_str(&pop)));
+    buf_drop(&pop);
+    from_hex(frame_of("ev-popped"), &pop);
+    CHECK(from_refused(buf_str(&pop)));
+    buf_drop(&pop);
     // Bytes after a message are passed over, as postcard's from_bytes does.
     buf_put(&whole, STR("more"));
     CHECK(!from_refused(buf_str(&whole)));

@@ -175,12 +175,6 @@ static void put_request(struct buf *out, const struct tmail_request *r) {
         put_buf(out, &r->folder);
         put_buf(out, &r->query);
         break;
-    case tmail_request_pop:
-        put_bufs(out, &r->seen);
-        put_bufs(out, &r->remove);
-        put_varint(out, r->count);
-        put_bool(out, r->first_check);
-        break;
     }
 }
 
@@ -298,19 +292,6 @@ static void put_event(struct buf *out, const struct tmail_event *e) {
         put_buf(out, &e->what);
         put_buf(out, &e->error);
         break;
-    case tmail_event_popped: {
-        const struct tmail_popped *p = &e->popped;
-        put_varint(out, p->new_ids.len);
-        for (size_t i = 0; i < p->new_ids.len; i++) {
-            put_buf(out, &p->new_ids.items[i]);
-            put_buf(out, &p->new_raws.items[i]);
-        }
-        put_bufs(out, &p->skipped);
-        put_bufs(out, &p->on_server);
-        put_bufs(out, &p->deleted);
-        put_bool(out, p->more);
-        break;
-    }
     }
 }
 
@@ -585,7 +566,7 @@ static void get_folder(struct reader *r, struct tmail_folder *f) {
 }
 
 static void get_request(struct reader *r, struct tmail_request *q) {
-    q->kind = (enum tmail_request_kind)get_variant(r, tmail_request_pop + 1);
+    q->kind = (enum tmail_request_kind)get_variant(r, tmail_request_search + 1);
     if (!r->ok) {
         return;
     }
@@ -660,12 +641,6 @@ static void get_request(struct reader *r, struct tmail_request *q) {
         get_text(r, &q->folder);
         get_text(r, &q->query);
         break;
-    case tmail_request_pop:
-        get_texts(r, &q->seen);
-        get_texts(r, &q->remove);
-        q->count = get_u32(r);
-        q->first_check = get_bool(r);
-        break;
     }
 }
 
@@ -711,25 +686,9 @@ static void get_synced(struct reader *r, struct tmail_synced *s) {
     s->total = get_u32(r);
 }
 
-static void get_popped(struct reader *r, struct tmail_popped *p) {
-    size_t n = get_len(r);
-    for (size_t i = 0; r->ok && i < n; i++) {
-        struct buf *id = DECL_PUSH(p->new_ids, r->a);
-        buf_init(id, r->a);
-        get_text(r, id);
-        struct buf *raw = DECL_PUSH(p->new_raws, r->a);
-        buf_init(raw, r->a);
-        get_bytes(r, raw);
-    }
-    get_texts(r, &p->skipped);
-    get_texts(r, &p->on_server);
-    get_texts(r, &p->deleted);
-    p->more = get_bool(r);
-}
-
 static void get_event(struct reader *r, struct tmail_event *e) {
     // Made first whatever comes, so the caller drops what was read when the rest fails.
-    enum tmail_event_kind kind = (enum tmail_event_kind)get_variant(r, tmail_event_popped + 1);
+    enum tmail_event_kind kind = (enum tmail_event_kind)get_variant(r, tmail_event_changed + 1);
     tmail_event_init(e, r->ok ? kind : tmail_event_state, r->a);
     if (!r->ok) {
         return;
@@ -808,9 +767,6 @@ static void get_event(struct reader *r, struct tmail_event *e) {
     case tmail_event_failed:
         get_text(r, &e->what);
         get_text(r, &e->error);
-        break;
-    case tmail_event_popped:
-        get_popped(r, &e->popped);
         break;
     }
 }

@@ -1,9 +1,10 @@
-// secrets.rs, ported: passwords kept in the system's keychain or typed in tuimail and kept in
-// memory; for accounts that sign in with Microsoft or Google here (oauth.c), the refresh token
-// instead, in the keychain, and access tokens got with it, in memory.
+// secrets.rs, ported for accounts that sign in with Microsoft or Google here (oauth.c): the refresh
+// token in the keychain, and access tokens got with it, in memory.
 //
-// Not as the Rust (ORD-362, ORD-166): password_command is never run, so an account whose password
-// would come from a command fails at once (accounts.toml's check refuses it before it gets here).
+// Not as the Rust (ORD-362, ORD-166): passwords are dropped. None is kept in the keychain, asked
+// for or got from password_command; accounts.toml's check refuses such accounts before they get
+// here. A password set in memory (tmail_credentials_set) is for the tests alone, which log in to
+// GreenMail and the stand-in servers with IMAP LOGIN and SMTP AUTH PLAIN.
 // The keychain is Windows' Credential Manager through ix/platform, under the names the keyring
 // crate gave its entries; Linux has none yet, as the Rust without a Secret Service.
 #include <mbedtls/platform_util.h>
@@ -112,16 +113,15 @@ struct tmail_credentials {
     size_t number;
     // The keychain can be used.
     bool keychain;
-    // Where a login's password or refresh token is kept once it worked, instead of the keychain.
+    // Where a login's refresh token is kept once it worked, instead of the keychain.
     bool has_keeper;
     struct tmail_keeper keeper;
-    // The password in memory, held across a keychain read so it's read once.
+    // The tests' password, in memory.
     struct platform_mutex secret_lock;
     bool has_secret;
     struct buf secret;
-    // The server refused the password the keychain gave: it isn't read from there again until a
-    // new one is typed, so a wrong password isn't tried again and again (which can lock the
-    // account).
+    // The server refused the login: its refresh token isn't read from the keychain again until the
+    // user signs in again, so it isn't tried again and again.
     atomic_bool keychain_refused;
     // Signing in here: the tokens got, held only a moment (never while a refresh is out), with how
     // many sign-ins set them, so a refresh that ends after a sign-in doesn't replace its tokens.
@@ -202,15 +202,11 @@ bool tmail_credentials_uses_command(const struct tmail_credentials *c) {
 }
 
 bool tmail_credentials_uses_keychain(const struct tmail_credentials *c) {
-    return c->keychain && c->account.password == tmail_password_keychain && !tmail_credentials_uses_command(c);
+    return c->keychain && c->account.password == tmail_password_keychain && tmail_credentials_signs_in(c);
 }
 
 void tmail_credentials_keychain_key(const struct tmail_credentials *c, struct buf *out) {
-    if (tmail_credentials_signs_in(c)) {
-        tmail_token_key(buf_str(&c->id), out);
-    } else {
-        buf_put(out, buf_str(&c->id));
-    }
+    tmail_token_key(buf_str(&c->id), out);
 }
 
 static bool secrets_is_refused(struct tmail_credentials *c) {
@@ -329,30 +325,15 @@ enum status tmail_credentials_get(struct tmail_credentials *c, struct buf *secre
         return secrets_access_token(c, secret, err);
     }
     if (tmail_credentials_uses_command(c)) {
-        tmail_fail(err, TMAIL_CLASS(other),
-                   "password_command isn't supported in this tuimail (ORD-166): use password = \"keychain\" or "
-                   "\"ask\"");
+        tmail_fail(err, TMAIL_CLASS(other), "password_command isn't supported in this tuimail (ORD-166)");
         return status_failed;
     }
+    // The tests' password, if they set one (ORD-362).
     platform_mutex_lock(&c->secret_lock);
     if (c->has_secret) {
         buf_put(secret, buf_str(&c->secret));
         platform_mutex_unlock(&c->secret_lock);
         return status_ok;
-    }
-    if (tmail_credentials_uses_keychain(c) && !secrets_is_refused(c)) {
-        bool found = false;
-        if (tmail_keychain_get(buf_str(&c->id), &c->secret, &found, err) != status_ok) {
-            buf_clear(&c->secret);
-            platform_mutex_unlock(&c->secret_lock);
-            return status_failed;
-        }
-        if (found) {
-            c->has_secret = true;
-            buf_put(secret, buf_str(&c->secret));
-            platform_mutex_unlock(&c->secret_lock);
-            return status_ok;
-        }
     }
     platform_mutex_unlock(&c->secret_lock);
     return secrets_need_password(err);
@@ -411,8 +392,8 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
     if (!tmail_credentials_uses_keychain(c) && !c->has_keeper) {
         return status_ok;
     }
-    // What to keep: the refresh token that came with the access token the server took, or the
-    // password it took, and nothing a login hasn't used.
+    // What to keep: the refresh token that came with the access token the server took, and nothing
+    // a login hasn't used. A password never (ORD-362).
     struct buf kept;
     buf_init(&kept, alloc_heap());
     bool have = false;
@@ -423,13 +404,6 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
             have = true;
         }
         platform_mutex_unlock(&c->tokens_lock);
-    } else {
-        platform_mutex_lock(&c->secret_lock);
-        if (c->has_secret && str_eq(buf_str(&c->secret), used)) {
-            buf_put(&kept, buf_str(&c->secret));
-            have = true;
-        }
-        platform_mutex_unlock(&c->secret_lock);
     }
     enum status st = status_ok;
     if (have && c->has_keeper) {

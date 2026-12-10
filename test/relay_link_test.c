@@ -241,13 +241,13 @@ static void an_accounts_requests_reach_the_session_and_its_events_come_back(void
     struct tmail_worker *w =
         tmail_session_link_spawn(link, creds, nullptr, (struct tmail_sink){.self = &events, .event = to_events});
     CHECK(tmail_worker_is_remote(w));
-    tmail_worker_use_password(w, STR("password"));
+    tmail_worker_give_sign_in(w, STR("refresh"));
     ask(w, tmail_request_folders);
     struct tmail_event e;
     if (until(&events, offline_no_server, &e)) {
         tmail_event_drop(&e);
     }
-    // The session was told, in order: the account is open, the password typed here, the request.
+    // The session was told, in order: the account is open, the sign-in made here, the request.
     struct tmail_to_session heard;
     if (stand_in_next_heard(&session, &heard)) {
         CHECK(heard.kind == tmail_to_session_open && str_eq(buf_str(&heard.account), STR("a@example.com")));
@@ -255,7 +255,7 @@ static void an_accounts_requests_reach_the_session_and_its_events_come_back(void
     }
     if (stand_in_next_heard(&session, &heard)) {
         CHECK(heard.kind == tmail_to_session_credential && str_eq(buf_str(&heard.account), STR("a@example.com")) &&
-              str_eq(buf_str(&heard.text), STR("password")));
+              str_eq(buf_str(&heard.text), STR("refresh")));
         tmail_to_session_drop(&heard);
     }
     if (stand_in_next_heard(&session, &heard)) {
@@ -286,7 +286,7 @@ static void a_request_made_before_the_link_connects_waits_for_it(void) {
         tmail_session_link_spawn(link, creds, nullptr, (struct tmail_sink){.self = &events, .event = to_events});
     // Asked at once, as the app does as it starts, before the link has connected: it waits for
     // the session rather than failing, and the session answers it.
-    tmail_worker_use_password(w, STR("password"));
+    tmail_worker_give_sign_in(w, STR("refresh"));
     ask(w, tmail_request_folders);
     struct tmail_event e;
     if (until(&events, connecting_not_failed, &e)) {

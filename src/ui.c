@@ -322,8 +322,6 @@ static str ui_hints(const struct tmail_app *app) {
         switch (app->prompt->kind) {
         case tmail_prompt_search:
             return STR("`Enter` search · `Esc` cancel · `Ctrl-u` clear");
-        case tmail_prompt_password:
-            return STR("`Enter` log in · `Esc` later");
         case tmail_prompt_tag:
             return STR("`Enter` tag · `Esc` cancel");
         }
@@ -490,13 +488,6 @@ static void ui_prompt(struct tmail_ui *u, struct tui_rect area) {
     switch (app->prompt->kind) {
     case tmail_prompt_search:
         buf_format(&label, " %.*s Search ", (int)app->icons.search.len, app->icons.search.ptr);
-        break;
-    case tmail_prompt_password:
-        buf_put(&label, STR(" Password for "));
-        if (app->prompt->account < app->accounts.len) {
-            tmail_fit(buf_str(&app->accounts.items[app->prompt->account].account.email), 50, &label);
-        }
-        buf_put_byte(&label, ' ');
         break;
     case tmail_prompt_tag:
         buf_put(&label, STR(" New tag: one word, like work or receipts "));

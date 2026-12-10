@@ -708,6 +708,7 @@ enum status tmail_imap_login(struct tmail_imap *im, str shown, str user, str sec
     if (auth == tmail_auth_oauth2) {
         result = imap_xoauth2(im, &cmd, user, secret, err);
     } else {
+        // A password: the tests' alone (GreenMail, the stand-ins); users sign in (ORD-362).
         struct buf line;
         buf_init(&line, alloc_heap());
         buf_put(&line, STR("LOGIN "));

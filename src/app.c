@@ -1,5 +1,5 @@
 // The app's state and the workers' events (app.rs's App: new, add_account, on_tick, check,
-// on_event, on_worker, on_synced, on_popped). The list and the changes are in app_list.c, keys in
+// on_event, on_worker, on_synced). The list and the changes are in app_list.c, keys in
 // app_keys.c.
 #include "app.h"
 
@@ -470,10 +470,6 @@ str tmail_app_inbox(const struct tmail_app_account *acc) {
     return f != nullptr ? buf_str(&f->name) : STR("INBOX");
 }
 
-bool tmail_app_is_pop(const struct tmail_app_account *acc) {
-    return acc->account.protocol == tmail_protocol_pop3;
-}
-
 void tmail_prompt_text(const struct tmail_prompt *p, struct buf *out) {
     tui_textarea_text(&p->input, out, STR(""));
 }
@@ -486,9 +482,6 @@ struct tmail_prompt *tmail_app_prompt_new(struct tmail_app *app, enum tmail_prom
     tui_textarea_init(&p->input, app->a, &text, 1);
     tui_textarea_move_cursor(&p->input, TUI_MOVE(end));
     tui_textarea_set_cursor_line_style(&p->input, tui_style());
-    if (kind == tmail_prompt_password) {
-        tui_textarea_set_mask_char(&p->input, 0x2022); // •
-    }
     return p;
 }
 
@@ -598,7 +591,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         app->link = session_link(app);
     }
     for (size_t i = 0; i < n; i++) {
-        (void)tmail_app_add_account(app, &accounts[i], nullptr);
+        (void)tmail_app_add_account(app, &accounts[i]);
     }
     // No accounts: the setup form opens (chunk 11).
     if (app->accounts.len > 0) {
@@ -674,7 +667,7 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_bufs_drop(&app->announced.subjects);
 }
 
-size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account, const str *password) {
+size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account) {
     struct allocator *a = app->a;
     struct tmail_app_account *acc = DECL_PUSH(app->accounts, a);
     size_t index = app->accounts.len - 1;
@@ -684,13 +677,6 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
     tmail_account_id(account, &acc->id);
     str id = buf_str(&acc->id);
     struct tmail_err err;
-    if (tmail_app_is_pop(acc)) {
-        struct tmail_folders local = {0};
-        tmail_local_folders(&local, a);
-        tmail_app_stored(STR("set_folders"), tmail_store_set_folders(&app->store, id, local.items, local.len, &err),
-                         &err);
-        tmail_folders_drop(&local);
-    }
     if (tmail_store_folders(&app->store, id, &acc->folders, a, &err) != status_ok) {
         tmail_folders_drop(&acc->folders);
     }
@@ -704,10 +690,6 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
         if (ok) {
             struct tmail_credentials *creds = tmail_credentials_new(&acc->account, app->keychain);
             tmail_credentials_numbered(creds, number);
-            // Set before the worker can ask for it.
-            if (password != nullptr) {
-                tmail_credentials_set(creds, *password);
-            }
             struct tmail_app_sink *sink = ALLOC_ZEROED(alloc_heap(), struct tmail_app_sink, 1);
             sink->q = platform_queue_ref(app->events);
             buf_init(&sink->account, alloc_heap());
@@ -715,10 +697,6 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
             struct tmail_sink s = {.self = sink, .event = sink_event};
             if (app->link != nullptr) {
                 acc->worker = tmail_session_link_spawn(app->link, creds, trust, s);
-                // A password typed in the add-account form: the session's to use.
-                if (password != nullptr) {
-                    tmail_worker_use_password(acc->worker, *password);
-                }
             } else if (tmail_worker_spawn(creds, trust, s, &acc->worker, &err) != status_ok) {
                 acc->worker = nullptr;
                 ok = false;
@@ -851,10 +829,6 @@ void tmail_app_check(struct tmail_app *app, size_t i, bool all) {
     struct tmail_app_account *acc = &app->accounts.items[i];
     acc->last_check = platform_timer_ms();
     acc->has_last_check = true;
-    if (tmail_app_is_pop(acc)) {
-        tmail_app_pop_check(app, i);
-        return;
-    }
     // Every folder's counts take a command each: not every time.
     if (all || acc->checks % TMAIL_FOLDERS_EVERY == 0) {
         struct tmail_request r;
@@ -877,37 +851,9 @@ void tmail_app_check(struct tmail_app *app, size_t i, bool all) {
     buf_drop(&inbox);
 }
 
-void tmail_app_pop_check(struct tmail_app *app, size_t i) {
-    struct tmail_app_account *acc = &app->accounts.items[i];
-    if (tmail_bufs_has(&acc->syncing, STR("INBOX"))) {
-        // One at a time: two would download the same mail.
-        acc->pop_again = true;
-        return;
-    }
-    str id = buf_str(&acc->id);
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_pop, app->a);
-    struct tmail_err err;
-    if (tmail_store_pop_seen(&app->store, id, &r.seen, app->a, &err) != status_ok) {
-        bufs_clear(&r.seen);
-    }
-    if (tmail_store_pop_removals(&app->store, id, &r.remove, app->a, &err) != status_ok) {
-        bufs_clear(&r.remove);
-    }
-    r.count = tmail_settings_fetch_count(&app->settings);
-    // Unsure, it's not a first check: that would leave mail behind.
-    bool checked = true;
-    if (tmail_store_pop_checked(&app->store, id, &checked, &err) != status_ok) {
-        checked = true;
-    }
-    r.first_check = !checked;
-    tmail_bufs_push(&acc->syncing, STR("INBOX"), app->a);
-    tmail_app_send(app, i, &r);
-}
-
 void tmail_app_sync_folder(struct tmail_app *app, size_t i, str folder) {
     struct tmail_app_account *acc = &app->accounts.items[i];
-    if (app->demo || tmail_app_is_pop(acc)) {
+    if (app->demo) {
         return;
     }
     struct tmail_request r;
@@ -935,7 +881,7 @@ void tmail_app_send(struct tmail_app *app, size_t i, struct tmail_request *r) {
     }
     // Counted at once, until the worker says how many wait: one still on its way to a worker busy
     // with a long download would otherwise not count when quitting asks.
-    if (tmail_request_changes(r) && !tmail_app_is_pop(acc)) {
+    if (tmail_request_changes(r)) {
         acc->waiting++;
     }
     tmail_worker_ask(acc->worker, r);
@@ -1051,22 +997,9 @@ static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state)
     // missed, as at start.
     bool remote = acc->worker != nullptr && tmail_worker_is_remote(acc->worker);
     bool back = state->kind == tmail_state_connecting && acc->state.kind == tmail_state_offline && remote;
+    // Signing in is the one way left (ORD-362: no password prompt, no password_command).
     if (state->kind == tmail_state_need_password) {
-        bool signs_in = tmail_oauth_built_in(&acc->account);
-        bool from_command =
-            acc->account.password == tmail_password_command || acc->account.auth == tmail_auth_oauth2;
-        if (signs_in) {
-            tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len,
-                             name.ptr);
-        } else if (from_command) {
-            tmail_app_errorf(app, "%.*s: the server refused password_command's password; R tries again",
-                             (int)name.len, name.ptr);
-        } else if (app->prompt == nullptr && !acc->password_put_off) {
-            app->prompt = tmail_app_prompt_new(app, tmail_prompt_password, i, STR(""));
-            if (state->refused) {
-                tmail_app_errorf(app, "%.*s: the server refused the password", (int)name.len, name.ptr);
-            }
-        }
+        tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len, name.ptr);
     }
     if (state->kind != tmail_state_online && state->kind != tmail_state_connecting) {
         bufs_clear(&acc->syncing);
@@ -1318,10 +1251,6 @@ void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e)
         break;
     case tmail_event_failed: {
         bufs_clear(&acc->syncing);
-        if (acc->pop_again) {
-            acc->pop_again = false;
-            tmail_app_pop_check(app, i);
-        }
         if (str_eq(buf_str(&e->error), STR("offline"))) {
             break;
         }
@@ -1335,9 +1264,6 @@ void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e)
     }
     case tmail_event_changed:
         tmail_app_sync_folder(app, i, buf_str(&e->folder));
-        break;
-    case tmail_event_popped:
-        tmail_app_on_popped(app, i, &e->popped);
         break;
     }
     tmail_event_drop(e);
@@ -1510,99 +1436,6 @@ void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_syn
     buf_drop(&idb);
 }
 
-void tmail_app_on_popped(struct tmail_app *app, size_t i, const struct tmail_popped *popped) {
-    struct allocator *a = app->a;
-    struct tmail_app_account *acc = &app->accounts.items[i];
-    struct buf idb;
-    buf_init(&idb, a);
-    put(&idb, &acc->id);
-    str id = buf_str(&idb);
-    struct tmail_err err;
-    bufs_clear(&acc->syncing);
-    bool checked = true;
-    if (tmail_store_pop_checked(&app->store, id, &checked, &err) != status_ok) {
-        checked = true;
-    }
-    bool first = !acc->popped_once && !checked;
-    struct tmail_bufs seen = {0};
-    if (tmail_store_pop_seen(&app->store, id, &seen, a, &err) != status_ok) {
-        tmail_bufs_drop(&seen);
-    }
-    struct tmail_u32s added = {0};
-    struct tmail_bufs folders = {0};
-    struct tmail_bufs raws = {0};
-    struct tmail_summary *summaries = ALLOC(a, struct tmail_summary, popped->new_ids.len + 1);
-    size_t summarized = 0;
-    struct tmail_flags none = {0};
-    for (size_t k = 0; k < popped->new_ids.len; k++) {
-        str pop_id = buf_str(&popped->new_ids.items[k]);
-        str raw = buf_str(&popped->new_raws.items[k]);
-        // Downloaded already, by a check that ran at the same time.
-        if (tmail_bufs_has(&seen, pop_id)) {
-            continue;
-        }
-        uint32_t uid = 0;
-        if (tmail_store_add_local(&app->store, id, STR("INBOX"), raw, &none, &pop_id, &uid, &err) == status_ok) {
-            tmail_u32s_push(&added, uid, a);
-            tmail_summarize(raw, &summaries[summarized++], a);
-            tmail_bufs_push(&folders, STR("INBOX"), a);
-            tmail_bufs_push(&raws, raw, a);
-        }
-    }
-    tmail_bufs_drop(&seen);
-    tmail_app_make_previews(app, i, &folders, &added, &raws);
-    tmail_bufs_drop(&folders);
-    tmail_bufs_drop(&raws);
-    struct tmail_addr *senders = ALLOC(a, struct tmail_addr, summarized + 1);
-    for (size_t k = 0; k < summarized; k++) {
-        senders[k] = summaries[k].from;
-    }
-    tmail_app_stored(STR("remember"),
-                     tmail_store_remember(&app->store, senders, summarized, false, platform_unix_ms() / 1000, &err),
-                     &err);
-    ALLOC_DROP(a, senders, summarized + 1);
-    tmail_app_stored(STR("pop_skip_all"),
-                     tmail_store_pop_skip_all(&app->store, id, popped->skipped.items, popped->skipped.len, &err),
-                     &err);
-    struct tmail_bufs keep = {0};
-    for (size_t k = 0; k < popped->on_server.len; k++) {
-        str on = buf_str(&popped->on_server.items[k]);
-        if (!tmail_bufs_has(&popped->deleted, on) && !tmail_bufs_has(&keep, on)) {
-            tmail_bufs_push(&keep, on, a);
-        }
-    }
-    tmail_app_stored(STR("pop_forget"), tmail_store_pop_forget(&app->store, id, keep.items, keep.len, &err), &err);
-    tmail_bufs_drop(&keep);
-    tmail_app_stored(STR("set_pop_checked"), tmail_store_set_pop_checked(&app->store, id, &err), &err);
-    acc = &app->accounts.items[i];
-    acc->popped_once = true;
-    for (size_t k = 0; k < summarized; k++) {
-        if (!first) {
-            announce_one(app, i, &summaries[k]);
-        }
-        tmail_summary_drop(&summaries[k]);
-    }
-    ALLOC_DROP(a, summaries, popped->new_ids.len + 1);
-    bool again = popped->more || acc->pop_again;
-    acc->pop_again = false;
-    if (!acc->account.leave_on_server && added.len > 0) {
-        // Taken off the server at the next check, now that they're kept.
-        tmail_app_stored(STR("mark_pop_removal"),
-                         tmail_store_mark_pop_removal(&app->store, id, STR("INBOX"), added.items, added.len, &err),
-                         &err);
-        again = true;
-    }
-    tmail_u32s_drop(&added);
-    tmail_app_refresh_counts(app, i, STR("INBOX"));
-    if (tmail_app_shows(app, i, STR("INBOX"))) {
-        tmail_app_reload(app);
-    }
-    if (again) {
-        tmail_app_pop_check(app, i);
-    }
-    buf_drop(&idb);
-}
-
 void tmail_app_refresh_counts(struct tmail_app *app, size_t i, str folder) {
     struct tmail_app_account *acc = &app->accounts.items[i];
     str id = buf_str(&acc->id);
@@ -1632,7 +1465,7 @@ bool tmail_app_shows(const struct tmail_app *app, size_t i, str folder) {
 
 void tmail_app_redo_deletes(struct tmail_app *app, size_t i) {
     struct tmail_app_account *acc = &app->accounts.items[i];
-    if (app->demo || tmail_app_is_pop(acc) || acc->worker == nullptr) {
+    if (app->demo || acc->worker == nullptr) {
         return;
     }
     struct buf idb;

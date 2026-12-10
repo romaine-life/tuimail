@@ -75,7 +75,7 @@ static void app_new(struct tmail_app *app) {
 
 // with_mail(): the demo's mail, its folders read back.
 static void with_mail(struct tmail_app *app) {
-    tmail_demo_fill(&app->store, &app->accounts.items[0].account, 1);
+    tmail_demo_fill(&app->store, &app->accounts.items[0].account);
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
         struct tmail_folders folders = {0};
@@ -301,16 +301,15 @@ static struct tmail_event *need_password(void) {
     return &e;
 }
 
-static void a_password_prompt_put_off_isnt_opened_again_on_its_own(void) {
+// Was a_password_prompt_put_off_isnt_opened_again_on_its_own; passwords are dropped (ORD-362): an
+// account the server refused says to sign in, and no prompt takes the keys.
+static void an_account_refused_says_to_sign_in(void) {
     struct tmail_app app;
     app_new(&app);
     with_mail(&app);
     tmail_app_on_worker(&app, 0, need_password());
-    CHECK(app.prompt != nullptr && app.prompt->kind == tmail_prompt_password && app.prompt->account == 0);
-    tmail_app_on_key(&app, key_of(tui_key_esc));
     CHECK(app.prompt == nullptr);
-    tmail_app_on_worker(&app, 0, need_password());
-    CHECK(app.prompt == nullptr); // put off: keys stay the list's
+    CHECK(app.status.error && status_starts(&app, "work needs you to sign in"));
     tmail_app_drop(&app);
 }
 
@@ -615,7 +614,7 @@ static void undoing_a_move_brings_back_only_what_it_moved(void) {
         struct tmail_flags flags = {0};
         uint32_t uid = 0;
         struct tmail_err err;
-        CHECK(tmail_store_add_local(&app.store, id, STR("INBOX"), buf_str(&raw), &flags, nullptr, &uid, &err) ==
+        CHECK(tmail_store_add_local(&app.store, id, STR("INBOX"), buf_str(&raw), &flags, &uid, &err) ==
               status_ok);
     }
     buf_drop(&raw);
@@ -755,7 +754,7 @@ int main(void) {
     delete_moves_to_trash_and_from_trash_asks_first();
     deleting_from_several_folders_asks_about_each_that_needs_it();
     marking_read_counts_only_those_that_were_unread();
-    a_password_prompt_put_off_isnt_opened_again_on_its_own();
+    an_account_refused_says_to_sign_in();
     marked_messages_move_together();
     search_finds_by_sender_and_esc_ends_it();
     a_delete_for_good_is_kept_until_the_server_has_made_it();

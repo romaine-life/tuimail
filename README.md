@@ -393,6 +393,8 @@ cargo run -- --demo              # made-up accounts and mail, nothing connects o
 
 The tests against a real server run against [GreenMail](https://greenmail-mail-test.github.io/greenmail/) in Docker (IMAP, POP3 and SMTP over TLS); the commands are at the top of `src/live.rs`, and CI runs them on every pull request that changes the code.
 
+**The C port (ORD-129).** `src/*.c` is tuimail being ported to C. It reads mail over IMAP only and signs in only with Microsoft or Google (OAuth2): POP3 and passwords (app passwords, `password = "ask"` or `"keychain"`, `password_command`) aren't ported, and an account in `accounts.toml` that uses them is refused with a warning saying why. Its IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept for its tests alone, so they still log in to GreenMail and the stand-in servers. What else it leaves out is listed on ORD-362.
+
 Only development builds read a `.env`, and only from the source folder, never the folder they're started from, and only its `TM_*` lines: an installed tuimail ignores it, so a `.env` in a folder you cloned can't change where your mail is kept.
 
 ## Built with

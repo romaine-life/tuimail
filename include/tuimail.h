@@ -271,8 +271,8 @@ struct tmail_accounts {
 };
 void tmail_accounts_drop(struct tmail_accounts *list);
 
-// An account with its defaults (IMAP over TLS, a password from the keychain, mail left on a POP3
-// server). out must own nothing.
+// An account with accounts.toml's defaults (IMAP over TLS, auth = "password", leave_on_server: the
+// file's, though POP3 and passwords are refused, tmail_account_problem). out must own nothing.
 void tmail_account_init(struct tmail_account *out, struct allocator *a);
 // A copy of src that owns its own strings. dst must own nothing.
 void tmail_account_copy(struct tmail_account *dst, const struct tmail_account *src, struct allocator *a);
@@ -319,14 +319,14 @@ struct tmail_server {
     enum tmail_security security;
 };
 struct tmail_preset {
-    struct tmail_server imap, pop3, smtp;
+    struct tmail_server imap, smtp;
     str note;
 };
 // The servers for an address at a provider tuimail knows, by its domain; false for others.
 bool tmail_preset(str email, struct tmail_preset *out);
-// An account for email with its provider's servers, or a guess (imap., pop. and smtp. before its
-// domain); gives the note to show. out must own nothing.
-str tmail_account_guess(str email, enum tmail_protocol protocol, struct tmail_account *out, struct allocator *a);
+// An IMAP account for email signing in with OAuth2, with its provider's servers, or a guess (imap.
+// and smtp. before its domain); gives the note to show. out must own nothing.
+str tmail_account_guess(str email, struct tmail_account *out, struct allocator *a);
 
 // --- Signing in with Microsoft or Google (oauth.c) -----------------------------------------------------
 
@@ -446,31 +446,31 @@ void tmail_credentials_keeping(struct tmail_credentials *c, struct tmail_keeper 
 void tmail_credentials_numbered(struct tmail_credentials *c, size_t number);
 size_t tmail_credentials_number(const struct tmail_credentials *c);
 const struct tmail_account *tmail_credentials_account(const struct tmail_credentials *c);
-// The keychain entry for what it keeps there: its password, or its refresh token when it signs in
-// here (tmail_token_key). Appended.
+// The keychain entry for its refresh token (tmail_token_key). Appended.
 void tmail_credentials_keychain_key(const struct tmail_credentials *c, struct buf *out);
 // Whether its password would come from a command (password = "command", or OAuth2 that doesn't
 // sign in here): never run in this tuimail (ORD-166).
 bool tmail_credentials_uses_command(const struct tmail_credentials *c);
 // Whether it signs in with Microsoft or Google here: its "password" is an access token.
 bool tmail_credentials_signs_in(const struct tmail_credentials *c);
-// Whether the keychain keeps its password.
+// Whether the keychain keeps its sign-in's refresh token.
 bool tmail_credentials_uses_keychain(const struct tmail_credentials *c);
-// The password to log in with, appended to secret: kept in memory, else the keychain's; for a
-// sign-in the access token while it lasts, else one refreshed (one refresh at a time). Fails with
-// class need_password ("the password is needed") when it must be asked for or signed in again.
+// What to log in with, appended to secret: the access token while it lasts, else one refreshed (one
+// refresh at a time); the tests' password set in memory. Fails with class need_password ("the
+// password is needed") when the user must sign in again.
 STATUS enum status tmail_credentials_get(struct tmail_credentials *c, struct buf *secret, struct tmail_err *err);
 // Uses the tokens of a sign-in from now on; tokens is moved in and left empty.
 void tmail_credentials_set_tokens(struct tmail_credentials *c, struct tmail_tokens *tokens);
-// Uses secret (typed in tuimail) from now on.
+// Tests only (GreenMail, the stand-in servers): logs in with the password secret from now on.
+// Passwords are dropped for users (ORD-362).
 void tmail_credentials_set(struct tmail_credentials *c, str secret);
 // The user asks to try again (R): a sign-in is refreshed again after a refusal.
 void tmail_credentials_retry(struct tmail_credentials *c);
-// The server refused used: forgotten, and not read from the keychain again, so tuimail asks. Only
-// if it's still the one in use: a password typed, or a sign-in made, while that login was out stays.
+// The server refused used: forgotten, and not read from the keychain again, so the user signs in
+// again. Only if it's still the one in use: a sign-in made while that login was out stays.
 void tmail_credentials_refused(struct tmail_credentials *c, str used);
-// Keeps the password in the keychain (or with the keeper) once the server took used; signing in
-// here, the refresh token that came with that access token.
+// Keeps the refresh token that came with the access token used in the keychain (or with the
+// keeper) once the server took it.
 STATUS enum status tmail_credentials_remember(struct tmail_credentials *c, str used, struct tmail_err *err);
 
 // --- Connections to mail servers (net.c) -----------------------------------------------------------

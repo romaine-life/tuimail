@@ -27,7 +27,7 @@ static void app_new(struct tmail_app *app) {
 }
 
 static void with_mail(struct tmail_app *app) {
-    tmail_demo_fill(&app->store, &app->accounts.items[0].account, 1);
+    tmail_demo_fill(&app->store, &app->accounts.items[0].account);
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
         struct tmail_folders folders = {0};
@@ -57,8 +57,8 @@ static void add_local(struct tmail_app *app, str raw) {
     struct tmail_flags flags = {0};
     uint32_t uid = 0;
     struct tmail_err err;
-    CHECK(tmail_store_add_local(&app->store, buf_str(&app->accounts.items[0].id), STR("INBOX"), raw, &flags, nullptr,
-                                &uid, &err) == status_ok);
+    CHECK(tmail_store_add_local(&app->store, buf_str(&app->accounts.items[0].id), STR("INBOX"), raw, &flags, &uid, &err) ==
+          status_ok);
 }
 
 // --- The screen (ui::tests::drawn, screen) -------------------------------------------------------------

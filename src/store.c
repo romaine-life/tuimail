@@ -1392,12 +1392,7 @@ STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, s
 // ---- folders kept here --------------------------------------------------------------------------
 
 STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str folder, str raw,
-                                         const struct tmail_flags *flags, const str *pop_id, uint32_t *uid,
-                                         struct tmail_err *err) {
-    // Seen first: a message that can't be kept is never downloaded again and again.
-    if (pop_id != nullptr && tmail_store_pop_skip(s, account, *pop_id, err) != status_ok) {
-        return status_failed;
-    }
+                                         const struct tmail_flags *flags, uint32_t *uid, struct tmail_err *err) {
     // Past every UID the folder has given, not only those it has now: a freed UID given to the
     // next message would make what held it (a change to undo, an agent's id, a question asked)
     // act on that one.
@@ -1417,10 +1412,6 @@ STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str
     tmail_summarize(raw, &header.summary, alloc_heap());
     enum status result = tmail_store_add_headers(s, account, folder, &header, 1, err);
     tmail_summary_drop(&header.summary);
-    if (result == status_ok) {
-        result = store_exec(s, STR("UPDATE messages SET pop_id = ?4 WHERE account = ?1 AND folder = ?2 AND uid = ?3"),
-                            STORE_ARGS(STORE_T(account), STORE_T(folder), STORE_I(*uid), STORE_OPT(pop_id)), err);
-    }
     // The only copy: kept whatever its size.
     if (result == status_ok) {
         result = store_keep_body(s, account, folder, *uid, raw, err);
@@ -1435,8 +1426,6 @@ STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, st
     enum status result = status_ok;
     struct buf raw;
     buf_init(&raw, alloc_heap());
-    struct buf pop_id;
-    buf_init(&pop_id, alloc_heap());
     for (size_t i = 0; result == status_ok && i < n; i++) {
         bool found = false;
         buf_clear(&raw);
@@ -1449,42 +1438,14 @@ STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, st
         if (result != status_ok || !found) {
             continue;
         }
-        sqlite3_stmt *st = nullptr;
-        bool has_pop_id = false;
-        buf_clear(&pop_id);
-        result = store_query(s, STR("SELECT pop_id FROM messages WHERE account = ?1 AND folder = ?2 AND uid = ?3"),
-                             STORE_ARGS(STORE_T(account), STORE_T(from), STORE_I(uids[i])), &st, err);
-        if (result == status_ok) {
-            bool row = false;
-            result = store_next(s, st, &row, err);
-            if (result == status_ok && !row) {
-                tmail_fail(err, TMAIL_CLASS(store), "Query returned no rows");
-                result = status_failed;
-            }
-            if (result == status_ok) {
-                result = store_opt_text(st, 0, &pop_id, &has_pop_id, err);
-            }
-            sqlite3_finalize(st);
-        }
         uint32_t new_uid = 0;
-        if (result == status_ok) {
-            result = tmail_store_add_local(s, account, to, buf_str(&raw), &message.flags, nullptr, &new_uid, err);
-        }
+        result = tmail_store_add_local(s, account, to, buf_str(&raw), &message.flags, &new_uid, err);
         tmail_message_drop(&message);
-        if (result == status_ok) {
-            str id = buf_str(&pop_id);
-            result =
-                store_exec(s, STR("UPDATE messages SET pop_id = ?4 WHERE account = ?1 AND folder = ?2 AND uid = ?3"),
-                           STORE_ARGS(STORE_T(account), STORE_T(to), STORE_I(new_uid),
-                                      has_pop_id ? STORE_T(id) : STORE_NULL),
-                           err);
-        }
         if (result == status_ok) {
             *DECL_PUSH(*out, a) = (struct tmail_moved){.from = uids[i], .to = new_uid};
         }
     }
     buf_drop(&raw);
-    buf_drop(&pop_id);
     // Only what was copied goes.
     if (result == status_ok && out->len > 0) {
         uint32_t *gone = ALLOC_ZEROED(alloc_heap(), uint32_t, out->len);
@@ -1498,12 +1459,6 @@ STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, st
         tmail_moves_drop(out);
     }
     return result;
-}
-
-STATUS enum status tmail_store_pop_seen(struct tmail_store *s, str account, struct tmail_bufs *out,
-                                        struct allocator *a, struct tmail_err *err) {
-    return store_texts_of(s, STR("SELECT pop_id FROM pop_seen WHERE account = ?1"), STORE_ARGS(STORE_T(account)), out,
-                          a, err);
 }
 
 STATUS enum status tmail_store_add_pending_deletes(struct tmail_store *s, str account, str folder,
@@ -1591,109 +1546,6 @@ STATUS enum status tmail_store_pending_deletes(struct tmail_store *s, str accoun
         tmail_pending_deletes_drop(out);
     }
     return result;
-}
-
-STATUS enum status tmail_store_pop_skip(struct tmail_store *s, str account, str pop_id, struct tmail_err *err) {
-    return store_exec(s, STR("INSERT OR IGNORE INTO pop_seen (account, pop_id) VALUES (?1, ?2)"),
-                      STORE_ARGS(STORE_T(account), STORE_T(pop_id)), err);
-}
-
-STATUS enum status tmail_store_pop_skip_all(struct tmail_store *s, str account, const struct buf *pop_ids, size_t n,
-                                            struct tmail_err *err) {
-    if (store_begin(s, err) != status_ok) {
-        return status_failed;
-    }
-    sqlite3_stmt *st = nullptr;
-    enum status result = store_prepare(s, STR("INSERT OR IGNORE INTO pop_seen (account, pop_id) VALUES (?1, ?2)"), &st, err);
-    for (size_t i = 0; result == status_ok && i < n; i++) {
-        result = store_run(s, st, STORE_ARGS(STORE_T(account), STORE_T(buf_str(&pop_ids[i]))), err);
-    }
-    sqlite3_finalize(st);
-    if (result == status_ok) {
-        result = store_commit(s, err);
-    }
-    if (result != status_ok) {
-        store_rollback(s);
-    }
-    return result;
-}
-
-STATUS enum status tmail_store_mark_pop_removal(struct tmail_store *s, str account, str folder,
-                                                const uint32_t *uids, size_t n, struct tmail_err *err) {
-    for (size_t i = 0; i < n; i++) {
-        if (store_exec(s,
-                       STR("UPDATE pop_seen SET remove = 1 WHERE account = ?1 AND pop_id =\n"
-                           "                     (SELECT pop_id FROM messages WHERE account = ?1 AND folder = ?2 AND uid = ?3)"),
-                       STORE_ARGS(STORE_T(account), STORE_T(folder), STORE_I(uids[i])), err) != status_ok) {
-            return status_failed;
-        }
-    }
-    return status_ok;
-}
-
-STATUS enum status tmail_store_pop_removals(struct tmail_store *s, str account, struct tmail_bufs *out,
-                                            struct allocator *a, struct tmail_err *err) {
-    return store_texts_of(s, STR("SELECT pop_id FROM pop_seen WHERE account = ?1 AND remove = 1"),
-                          STORE_ARGS(STORE_T(account)), out, a, err);
-}
-
-static int store_compare_strs(const void *a, const void *b) {
-    return str_compare(*(const str *)a, *(const str *)b);
-}
-
-STATUS enum status tmail_store_pop_forget(struct tmail_store *s, str account, const struct buf *keep, size_t n,
-                                          struct tmail_err *err) {
-    struct tmail_bufs seen = {0};
-    if (tmail_store_pop_seen(s, account, &seen, alloc_heap(), err) != status_ok) {
-        return status_failed;
-    }
-    str *kept = n > 0 ? ALLOC_ZEROED(alloc_heap(), str, n) : nullptr;
-    for (size_t i = 0; i < n; i++) {
-        kept[i] = buf_str(&keep[i]);
-    }
-    if (n > 0) {
-        qsort(kept, n, sizeof kept[0], store_compare_strs);
-    }
-    enum status result = store_begin(s, err);
-    sqlite3_stmt *st = nullptr;
-    if (result == status_ok) {
-        result = store_prepare(s, STR("DELETE FROM pop_seen WHERE account = ?1 AND pop_id = ?2"), &st, err);
-    }
-    for (size_t i = 0; result == status_ok && i < seen.len; i++) {
-        str id = buf_str(&seen.items[i]);
-        if (n > 0 && bsearch(&id, kept, n, sizeof kept[0], store_compare_strs) != nullptr) {
-            continue;
-        }
-        result = store_run(s, st, STORE_ARGS(STORE_T(account), STORE_T(id)), err);
-    }
-    sqlite3_finalize(st);
-    if (result == status_ok) {
-        result = store_commit(s, err);
-    } else {
-        store_rollback(s);
-    }
-    if (n > 0) {
-        ALLOC_DROP(alloc_heap(), kept, n);
-    }
-    tmail_bufs_drop(&seen);
-    return result;
-}
-
-STATUS enum status tmail_store_pop_checked(struct tmail_store *s, str account, bool *out, struct tmail_err *err) {
-    int64_t v = 0;
-    if (store_one_number(s,
-                         STR("SELECT EXISTS (SELECT 1 FROM pop_checked WHERE account = ?1)\n"
-                             "                 OR EXISTS (SELECT 1 FROM pop_seen WHERE account = ?1)"),
-                         STORE_ARGS(STORE_T(account)), &v, err) != status_ok) {
-        return status_failed;
-    }
-    *out = v != 0;
-    return status_ok;
-}
-
-STATUS enum status tmail_store_set_pop_checked(struct tmail_store *s, str account, struct tmail_err *err) {
-    return store_exec(s, STR("INSERT OR IGNORE INTO pop_checked (account) VALUES (?1)"), STORE_ARGS(STORE_T(account)),
-                      err);
 }
 
 // ---- addresses ----------------------------------------------------------------------------------

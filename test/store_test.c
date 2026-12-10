@@ -277,15 +277,11 @@ static void changes_are_kept_newest_first_for_a_while(void) {
     tmail_store_close(&s);
 }
 
-static uint32_t add_local(struct tmail_store *s, const char *account, const char *folder_name, str raw,
-                          const char *pop_id) {
+static uint32_t add_local(struct tmail_store *s, const char *account, const char *folder_name, str raw) {
     struct tmail_err err;
     struct tmail_flags flags = {0};
-    str id = pop_id != nullptr ? str_from(pop_id) : STR("");
     uint32_t uid = 0;
-    CHECK(ok(tmail_store_add_local(s, str_from(account), str_from(folder_name), raw, &flags,
-                                   pop_id != nullptr ? &id : nullptr, &uid, &err),
-             &err));
+    CHECK(ok(tmail_store_add_local(s, str_from(account), str_from(folder_name), raw, &flags, &uid, &err), &err));
     return uid;
 }
 
@@ -294,20 +290,20 @@ static void a_folder_kept_here_never_gives_a_uid_twice(void) {
     tmail_store_in_memory(&s);
     struct tmail_err err;
     str raw = STR("From: a@b.c\r\nMessage-ID: <x@y>\r\n\r\nhi\r\n");
-    uint32_t one = add_local(&s, "a", "Trash", raw, nullptr);
-    uint32_t two = add_local(&s, "a", "Trash", raw, nullptr);
+    uint32_t one = add_local(&s, "a", "Trash", raw);
+    uint32_t two = add_local(&s, "a", "Trash", raw);
     // The newest leaves: the next is still past it.
     struct tmail_moves moves = {0};
     CHECK(ok(tmail_store_move_local(&s, STR("a"), STR("Trash"), &two, 1, STR("INBOX"), &moves, alloc_heap(), &err),
              &err));
     tmail_moves_drop(&moves);
-    uint32_t three = add_local(&s, "a", "Trash", raw, nullptr);
+    uint32_t three = add_local(&s, "a", "Trash", raw);
     CHECK(one == 1 && two == 2 && three == 3);
     uint32_t gone[] = {one, three};
     CHECK(ok(tmail_store_remove(&s, STR("a"), STR("Trash"), gone, 2, &err), &err));
-    CHECK(add_local(&s, "a", "Trash", raw, nullptr) == 4);
+    CHECK(add_local(&s, "a", "Trash", raw) == 4);
     CHECK(ok(tmail_store_forget_account(&s, STR("a"), &err), &err));
-    CHECK(add_local(&s, "a", "Trash", raw, nullptr) == 1);
+    CHECK(add_local(&s, "a", "Trash", raw) == 1);
     tmail_store_close(&s);
 }
 
@@ -431,45 +427,20 @@ static void bodies_give_a_preview_and_search_finds_words_anywhere(void) {
     tmail_store_close(&s);
 }
 
-static void local_folders_number_their_mail_and_remember_pop_ids(void) {
+// store.rs's local_folders_number_their_mail_and_remember_pop_ids, without POP3's ids (ORD-362).
+static void local_folders_number_their_mail(void) {
     struct tmail_store s;
     tmail_store_in_memory(&s);
     struct tmail_err err;
     str raw = STR("From: bob@example.org\r\nSubject: hi\r\n\r\nyo\r\n");
-    uint32_t one = add_local(&s, "p", "INBOX", raw, "uidl-1");
-    uint32_t two = add_local(&s, "p", "INBOX", raw, "uidl-2");
+    uint32_t one = add_local(&s, "p", "INBOX", raw);
+    uint32_t two = add_local(&s, "p", "INBOX", raw);
     CHECK(one == 1 && two == 2);
-    struct tmail_bufs seen = {0};
-    CHECK(ok(tmail_store_pop_seen(&s, STR("p"), &seen, alloc_heap(), &err), &err));
-    CHECK(seen.len == 2);
     struct tmail_moves moves = {0};
     CHECK(ok(tmail_store_move_local(&s, STR("p"), STR("INBOX"), &one, 1, STR("Trash"), &moves, alloc_heap(), &err),
              &err));
     CHECK(moves.len == 1 && moves.items[0].from == 1 && moves.items[0].to == 1);
     tmail_moves_drop(&moves);
-    CHECK(ok(tmail_store_mark_pop_removal(&s, STR("p"), STR("Trash"), &one, 1, &err), &err));
-    struct tmail_bufs removals = {0};
-    CHECK(ok(tmail_store_pop_removals(&s, STR("p"), &removals, alloc_heap(), &err), &err));
-    CHECK(removals.len == 1 && str_eq(buf_str(&removals.items[0]), STR("uidl-1")));
-    tmail_bufs_drop(&removals);
-    struct buf keep;
-    buf_init(&keep, alloc_heap());
-    buf_put(&keep, STR("uidl-2"));
-    CHECK(ok(tmail_store_pop_forget(&s, STR("p"), &keep, 1, &err), &err));
-    buf_drop(&keep);
-    CHECK(ok(tmail_store_pop_seen(&s, STR("p"), &seen, alloc_heap(), &err), &err));
-    CHECK(seen.len == 1 && str_eq(buf_str(&seen.items[0]), STR("uidl-2")));
-    // Checked once, the account stays checked when the server empties.
-    CHECK(ok(tmail_store_set_pop_checked(&s, STR("p"), &err), &err));
-    CHECK(ok(tmail_store_pop_forget(&s, STR("p"), nullptr, 0, &err), &err));
-    CHECK(ok(tmail_store_pop_seen(&s, STR("p"), &seen, alloc_heap(), &err), &err));
-    CHECK(seen.len == 0);
-    tmail_bufs_drop(&seen);
-    bool checked = false;
-    CHECK(ok(tmail_store_pop_checked(&s, STR("p"), &checked, &err), &err));
-    CHECK(checked);
-    CHECK(ok(tmail_store_pop_checked(&s, STR("q"), &checked, &err), &err));
-    CHECK(!checked);
     tmail_store_close(&s);
 }
 
@@ -550,7 +521,7 @@ int main(void) {
     folders_are_kept_in_the_sidebars_order_and_gone_ones_removed();
     messages_come_newest_first_and_flags_update_in_place();
     bodies_give_a_preview_and_search_finds_words_anywhere();
-    local_folders_number_their_mail_and_remember_pop_ids();
+    local_folders_number_their_mail();
     addresses_complete_by_address_or_name();
     // SQLite keeps some of what it grabs (its page cache's start, its mutexes) until it's shut down.
     CHECK(sqlite3_shutdown() == SQLITE_OK);

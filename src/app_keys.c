@@ -51,28 +51,6 @@ static void put_utf8(struct buf *out, uint32_t c) {
 
 // --- The folders ----------------------------------------------------------------------------------
 
-void tmail_local_folders(struct tmail_folders *out, struct allocator *a) {
-    static const struct {
-        const char *name;
-        const char *shown;
-        enum tmail_folder_role role;
-    } local[] = {
-        {"INBOX", "Inbox", tmail_folder_inbox},       {"Drafts", "Drafts", tmail_folder_drafts},
-        {"Sent", "Sent", tmail_folder_sent},          {"Archive", "Archive", tmail_folder_archive},
-        {"Trash", "Trash", tmail_folder_trash},
-    };
-    for (size_t i = 0; i < sizeof local / sizeof local[0]; i++) {
-        struct tmail_folder *f = DECL_PUSH(*out, a);
-        buf_init(&f->name, a);
-        buf_put(&f->name, str_from(local[i].name));
-        buf_init(&f->shown, a);
-        buf_put(&f->shown, str_from(local[i].shown));
-        buf_init(&f->delimiter, a);
-        f->role = local[i].role;
-        f->selectable = true;
-    }
-}
-
 void tmail_folder_label(const struct tmail_folder *f, struct buf *out) {
     if (f->role == tmail_folder_inbox) {
         buf_put(out, STR("Inbox"));
@@ -223,12 +201,6 @@ void tmail_app_sync_sidebar(struct tmail_app *app) {
     tmail_rows_drop(&rows);
 }
 
-static void ask_password(struct tmail_app *app, size_t i) {
-    // A built-in sign-in (oauth) is chunk 11's (App::sign_in); until then, the password prompt.
-    tmail_app_prompt_close(app);
-    app->prompt = tmail_app_prompt_new(app, tmail_prompt_password, i, STR(""));
-}
-
 static void open_folder_row(struct tmail_app *app, size_t i, size_t f) {
     const struct tmail_folder *folder = &app->accounts.items[i].folders.items[f];
     if (!folder->selectable) {
@@ -273,20 +245,13 @@ static void on_sidebar_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_open_place(app, &place);
             app->focus = tmail_focus_list;
         } else if (row->kind == tmail_row_account) {
+            // Enter on an account that needs signing in will sign in (App::sign_in, chunk 11).
             struct tmail_app_account *acc = &app->accounts.items[row->account];
-            if (acc->state.kind == tmail_state_need_password && k == tui_key_enter) {
-                ask_password(app, row->account);
-            } else {
-                acc->expanded = !acc->expanded;
-            }
+            acc->expanded = !acc->expanded;
         } else if (row->kind == tmail_row_folder) {
             open_folder_row(app, row->account, row->folder);
         }
         // The add-account row opens the setup form (chunk 11).
-    } else if (is_char(key, 'P')) {
-        if (row != nullptr && (row->kind == tmail_row_account || row->kind == tmail_row_folder)) {
-            ask_password(app, row->account);
-        }
     } else if (k == tui_key_esc || is_char(key, 'h') || k == tui_key_left) {
         if (row != nullptr && row->kind == tmail_row_folder) {
             size_t i = row->account;
@@ -473,21 +438,6 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
 
 // --- The prompt -----------------------------------------------------------------------------------
 
-static void use_password(struct tmail_app *app, size_t i, str password) {
-    if (password.len == 0 || i >= app->accounts.len) {
-        return;
-    }
-    struct tmail_app_account *acc = &app->accounts.items[i];
-    if (acc->worker == nullptr) {
-        return;
-    }
-    tmail_worker_use_password(acc->worker, password);
-    acc->password_put_off = false;
-    acc->state.kind = tmail_state_connecting;
-    buf_clear(&acc->state.why);
-    tmail_app_check(app, i, true);
-}
-
 void tmail_app_run_search(struct tmail_app *app, str query) {
     if (query.len == 0) {
         app->has_search = false;
@@ -502,7 +452,7 @@ void tmail_app_run_search(struct tmail_app *app, str query) {
     app->list_scroll = 0;
     tmail_app_reload(app);
     app->focus = tmail_focus_list;
-    if (!app->place.all_inboxes && !tmail_app_is_pop(&app->accounts.items[app->place.account]) && !app->demo) {
+    if (!app->place.all_inboxes && !app->demo) {
         struct tmail_request r;
         tmail_request_init(&r, tmail_request_search, app->a);
         buf_put(&r.folder, buf_str(&app->place.folder));
@@ -514,7 +464,6 @@ void tmail_app_run_search(struct tmail_app *app, str query) {
 static void prompt_enter(struct tmail_app *app) {
     struct tmail_prompt *p = app->prompt;
     enum tmail_prompt_kind kind = p->kind;
-    size_t i = p->account;
     struct buf text;
     buf_init(&text, app->a);
     tmail_prompt_text(p, &text);
@@ -522,16 +471,6 @@ static void prompt_enter(struct tmail_app *app) {
     switch (kind) {
     case tmail_prompt_search:
         tmail_app_run_search(app, tmail_trim(buf_str(&text)));
-        break;
-    case tmail_prompt_password:
-        use_password(app, i, buf_str(&text));
-        for (size_t j = 0; j < app->accounts.len; j++) {
-            const struct tmail_app_account *acc = &app->accounts.items[j];
-            if (j != i && acc->state.kind == tmail_state_need_password && !acc->password_put_off) {
-                app->prompt = tmail_app_prompt_new(app, tmail_prompt_password, j, STR(""));
-                break;
-            }
-        }
         break;
     case tmail_prompt_tag: {
         struct tmail_groups groups = app->tagging;
@@ -549,10 +488,6 @@ static void prompt_enter(struct tmail_app *app) {
         break;
     }
     }
-    // Wiped first: it may be a password.
-    for (size_t b = 0; b < text.len; b++) {
-        ((volatile char *)text.ptr)[b] = 0;
-    }
     buf_drop(&text);
 }
 
@@ -561,9 +496,6 @@ static void on_prompt_key(struct tmail_app *app, struct tui_key_event key) {
     struct tmail_prompt *p = app->prompt;
     enum tui_key k = key.code.key;
     if (k == tui_key_esc) {
-        if (p->kind == tmail_prompt_password && p->account < app->accounts.len) {
-            app->accounts.items[p->account].password_put_off = true;
-        }
         tmail_app_prompt_close(app);
         return;
     }
@@ -850,17 +782,7 @@ static void on_paste(struct tmail_app *app, str pasted) {
     size_t have = keys_chars_in(buf_str(&text));
     size_t room = TMAIL_MAX_PROMPT > have ? TMAIL_MAX_PROMPT - have : 0;
     buf_clear(&text);
-    if (p->kind == tmail_prompt_password) {
-        while (pasted.len > 0 && (pasted.ptr[0] == '\r' || pasted.ptr[0] == '\n')) {
-            pasted = str_slice(pasted, 1, pasted.len - 1);
-        }
-        while (pasted.len > 0 && (pasted.ptr[pasted.len - 1] == '\r' || pasted.ptr[pasted.len - 1] == '\n')) {
-            pasted = str_slice(pasted, 0, pasted.len - 1);
-        }
-        buf_put(&text, tmail_first_chars(pasted, room));
-    } else {
-        tmail_one_line(pasted, room, &text);
-    }
+    tmail_one_line(pasted, room, &text);
     (void)tui_textarea_insert_str(&p->input, buf_str(&text));
     for (size_t b = 0; b < text.len; b++) {
         ((volatile char *)text.ptr)[b] = 0;

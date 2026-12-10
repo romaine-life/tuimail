@@ -315,6 +315,7 @@ enum status tmail_smtp_login(struct tmail_smtp *s, str user, str secret, enum tm
             buf_drop(&reply.text);
         }
     } else if (smtp_auth_mechanism(s, STR("PLAIN")) || !smtp_auth_mechanism(s, STR("LOGIN"))) {
+        // A password: the tests' alone (GreenMail, the stand-ins); users sign in (ORD-362).
         buf_put_byte(&plain, '\0');
         buf_put(&plain, user);
         buf_put_byte(&plain, '\0');

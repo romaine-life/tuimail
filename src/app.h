@@ -141,10 +141,6 @@ struct tmail_app_account {
     uint64_t last_check;           // when has_last_check
     bool has_last_check;
     uint32_t checks; // every folder's counts are asked for every TMAIL_FOLDERS_EVERY'th
-    bool popped_once; // POP3: the first check is done (mail before it isn't announced)
-    bool pop_again;   // POP3: a check was asked for while one ran
-    // The password prompt was put off (Esc): it isn't opened on its own again.
-    bool password_put_off;
     size_t waiting; // changes not yet made on the server
 };
 struct tmail_app_accounts {
@@ -157,7 +153,6 @@ struct tmail_app_accounts {
 const struct tmail_folder *tmail_app_folder_for(const struct tmail_app_account *acc, enum tmail_folder_role role);
 // The inbox's name: INBOX when it has none.
 str tmail_app_inbox(const struct tmail_app_account *acc);
-bool tmail_app_is_pop(const struct tmail_app_account *acc);
 
 // The message being read.
 struct tmail_app_reader {
@@ -185,8 +180,7 @@ struct tmail_app_reader {
 
 enum tmail_prompt_kind : uint8_t {
     tmail_prompt_search,
-    tmail_prompt_password, // for prompt's account
-    tmail_prompt_tag,      // a new tag for the app's tagging
+    tmail_prompt_tag, // a new tag for the app's tagging
 };
 struct tmail_app_sink;
 struct tmail_prompt {
@@ -377,9 +371,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
                     const str *data_dir, bool demo);
 // Stops the workers, waits for what runs in the background, frees everything.
 void tmail_app_drop(struct tmail_app *app);
-// Starts an account: its folders from the cache, its worker (password, if given, used first). Its
-// index.
-size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account, const str *password);
+// Starts an account: its folders from the cache, its worker. Its index.
+size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account);
 
 void tmail_app_info(struct tmail_app *app, str text);
 void tmail_app_error(struct tmail_app *app, str text);
@@ -437,8 +430,6 @@ void tmail_app_run_command(struct tmail_app *app, str name);
 // The sidebar's rows; out is emptied first.
 void tmail_app_sidebar_rows(const struct tmail_app *app, struct tmail_rows *out);
 
-// The folders a POP3 account keeps here.
-void tmail_local_folders(struct tmail_folders *out, struct allocator *a);
 // A folder's name in the sidebar: the last part of its path, Inbox for the inbox. Appended.
 void tmail_folder_label(const struct tmail_folder *f, struct buf *out);
 // The folders the sidebar shows, in order: each one's index and depth. Parents that can't be
@@ -458,9 +449,10 @@ void tmail_folder_rows(const struct tmail_folder *folders, size_t n, struct tmai
 // "1 message", "3 messages": n and what, plural past one. Appended.
 void tmail_plural(size_t n, str what, struct buf *out);
 
-// The demo's accounts and mail (demo.rs).
+// The demo's account and its mail (demo.rs), the tests' offline app: --demo itself, and the demo's
+// POP3 account, are dropped (ORD-362).
 void tmail_demo_accounts(struct tmail_accounts *out, struct allocator *a);
-void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *accounts, size_t n);
+void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *account);
 
 // --- Between the app's files ------------------------------------------------------------------------
 
@@ -491,13 +483,11 @@ void tmail_app_confirm_close(struct tmail_app *app);
 void tmail_app_reader_close(struct tmail_app *app);
 void tmail_app_place_set(struct tmail_app *app, bool all_inboxes, size_t account, str folder);
 
-void tmail_app_pop_check(struct tmail_app *app, size_t i);
 void tmail_app_sync_folder(struct tmail_app *app, size_t i, str folder);
 // Something changed in folder on the server: checked again if it shows, listed if it's new.
 void tmail_app_folder_changed(struct tmail_app *app, size_t i, str folder);
 void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_synced *s);
-void tmail_app_on_popped(struct tmail_app *app, size_t i, const struct tmail_popped *popped);
-// Counts a folder kept here (POP3) again.
+// Counts a folder kept here again.
 void tmail_app_refresh_counts(struct tmail_app *app, size_t i, str folder);
 // Whether the list shows account i's folder.
 bool tmail_app_shows(const struct tmail_app *app, size_t i, str folder);

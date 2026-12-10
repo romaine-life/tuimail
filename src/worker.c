@@ -21,12 +21,6 @@
 #define IDLE_FOR_MS ((uint64_t)25 * 60 * 1000)
 // The most folders whose counts are asked for.
 #define MAX_STATUS 200u
-// The most new POP3 messages downloaded in one check.
-#define POP_BATCH 300u
-// The biggest POP3 message downloaded.
-#define POP_MAX ((size_t)60 << 20U)
-// The most bytes one check downloads before leaving the rest for the next.
-#define POP_BYTES ((size_t)256 << 20U)
 // How many times a held change may break a connection that was up before it's given up: one that
 // fails the same way each time would otherwise hold every later change, and the account, offline.
 #define MAX_TRIES 3u
@@ -65,8 +59,6 @@ void tmail_request_drop(struct tmail_request *r) {
     tmail_flags_drop(&r->flags);
     tmail_u32s_drop(&r->uids);
     wk_moved_ids_drop(&r->moved);
-    tmail_bufs_drop(&r->seen);
-    tmail_bufs_drop(&r->remove);
 }
 
 static void wk_bufs_copy(struct tmail_bufs *dst, const struct tmail_bufs *src, struct allocator *a) {
@@ -86,7 +78,6 @@ void tmail_request_copy(struct tmail_request *dst, const struct tmail_request *s
     dst->flag = src->flag;
     dst->on = src->on;
     dst->retry = src->retry;
-    dst->first_check = src->first_check;
     dst->count = src->count;
     dst->below = src->below;
     dst->uid = src->uid;
@@ -111,8 +102,6 @@ void tmail_request_copy(struct tmail_request *dst, const struct tmail_request *s
         buf_put(&m->id, buf_str(&src->moved.items[i].id));
         m->size = src->moved.items[i].size;
     }
-    wk_bufs_copy(&dst->seen, &src->seen, a);
-    wk_bufs_copy(&dst->remove, &src->remove, a);
 }
 
 bool tmail_request_changes(const struct tmail_request *r) {
@@ -131,7 +120,6 @@ bool tmail_request_changes(const struct tmail_request *r) {
     case tmail_request_body:
     case tmail_request_headers:
     case tmail_request_search:
-    case tmail_request_pop:
         return false;
     }
     return false;
@@ -160,7 +148,6 @@ str tmail_request_what(const struct tmail_request *r) {
         return STR("searching");
     case tmail_request_sync:
     case tmail_request_headers:
-    case tmail_request_pop:
         return STR("checking for mail");
     }
     return STR("checking for mail");
@@ -202,11 +189,6 @@ void tmail_event_drop(struct tmail_event *e) {
     buf_drop(&e->synced.folder);
     tmail_headers_drop(&e->synced.new_headers);
     tmail_uid_flags_list_drop(&e->synced.flags);
-    tmail_bufs_drop(&e->popped.new_ids);
-    tmail_bufs_drop(&e->popped.new_raws);
-    tmail_bufs_drop(&e->popped.skipped);
-    tmail_bufs_drop(&e->popped.on_server);
-    tmail_bufs_drop(&e->popped.deleted);
 }
 
 // --- The gate ----------------------------------------------------------------------------------------
@@ -289,7 +271,7 @@ static bool wk_same_check(const struct tmail_request *x, const struct tmail_requ
     if (x->kind != y->kind) {
         return false;
     }
-    if (x->kind == tmail_request_folders || x->kind == tmail_request_pop) {
+    if (x->kind == tmail_request_folders) {
         return true;
     }
     return x->kind == tmail_request_sync && str_eq(buf_str(&x->folder), buf_str(&y->folder));
@@ -981,8 +963,6 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
     }
     case tmail_request_search:
         return wk_handle_search(w, im, r, err);
-    case tmail_request_pop:
-        return status_ok;
     }
     return status_ok;
 }
@@ -1260,235 +1240,14 @@ static void wk_run_imap(void *arg) {
     wk_thread_end(w);
 }
 
-// --- POP3 ------------------------------------------------------------------------------------------------
-
-static int wk_compare_str(const void *x, const void *y) {
-    const str *a = x;
-    const str *b = y;
-    size_t n = a->len < b->len ? a->len : b->len;
-    int c = n == 0 ? 0 : memcmp(a->ptr, b->ptr, n);
-    if (c != 0) {
-        return c;
-    }
-    return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
-}
-
-static int wk_newest_first(const void *x, const void *y) {
-    const struct tmail_pop3_id *a = x;
-    const struct tmail_pop3_id *b = y;
-    return a->n > b->n ? -1 : (a->n < b->n ? 1 : 0);
-}
-
-static uint64_t wk_size_of(const struct tmail_pop3_sizes *sizes, uint32_t n) {
-    for (size_t i = 0; i < sizes->len; i++) {
-        if (sizes->items[i].n == n) {
-            return sizes->items[i].size;
-        }
-    }
-    return 0;
-}
-
-// What the POP3 check downloads: the server's ids not seen, newest first.
-static void wk_pop_new(const struct tmail_pop3_ids *ids, const struct tmail_bufs *seen, struct tmail_pop3_ids *out) {
-    size_t n = seen->len;
-    str *sorted = ALLOC_ZEROED(alloc_heap(), str, n + 1);
-    for (size_t i = 0; i < n; i++) {
-        sorted[i] = buf_str(&seen->items[i]);
-    }
-    qsort(sorted, n, sizeof sorted[0], wk_compare_str);
-    for (size_t i = 0; i < ids->len; i++) {
-        str id = buf_str(&ids->items[i].id);
-        if (n == 0 || bsearch(&id, sorted, n, sizeof sorted[0], wk_compare_str) == nullptr) {
-            struct tmail_pop3_id *copy = DECL_PUSH(*out, alloc_heap());
-            copy->n = ids->items[i].n;
-            buf_init(&copy->id, alloc_heap());
-            buf_put(&copy->id, id);
-        }
-    }
-    ALLOC_DROP(alloc_heap(), sorted, n + 1);
-    if (out->len > 0) {
-        qsort(out->items, out->len, sizeof out->items[0], wk_newest_first);
-    }
-}
-
-// Downloads what pop_new found, as far as the batch and the bytes go.
-STATUS static enum status wk_pop_download(struct tmail_pop3 *pop, struct tmail_pop3_ids *fresh,
-                                       const struct tmail_pop3_sizes *sizes, struct tmail_popped *popped,
-                                       bool *quit, struct tmail_err *err) {
-    size_t bytes = 0;
-    for (size_t i = 0; i < fresh->len; i++) {
-        str id = buf_str(&fresh->items[i].id);
-        uint32_t n = fresh->items[i].n;
-        if (wk_size_of(sizes, n) > POP_MAX) {
-            tmail_bufs_push(&popped->skipped, id, alloc_heap());
-            continue;
-        }
-        if (bytes > POP_BYTES) {
-            // The rest at the next check, so memory stays bounded.
-            popped->more = true;
-            break;
-        }
-        struct buf raw;
-        buf_init(&raw, alloc_heap());
-        if (tmail_pop3_retr(pop, n, POP_MAX, &raw, err) == status_ok) {
-            bytes = tmail_size_add(bytes, raw.len);
-            tmail_bufs_push(&popped->new_ids, id, alloc_heap());
-            struct buf *kept = DECL_PUSH(popped->new_raws, alloc_heap());
-            *kept = raw;
-            continue;
-        }
-        buf_drop(&raw);
-        if (pop->failure == tmail_pop3_too_big) {
-            tmail_bufs_push(&popped->skipped, id, alloc_heap());
-            continue;
-        }
-        if (pop->failure == tmail_pop3_bad_message) {
-            // The session is out of step: what came so far is kept, this message skipped for good,
-            // the rest next time. No QUIT, so nothing is deleted.
-            tmail_bufs_push(&popped->skipped, id, alloc_heap());
-            popped->more = true;
-            *quit = false;
-            return status_ok;
-        }
-        return status_failed;
-    }
-    return status_ok;
-}
-
-// One POP3 session: new mail downloaded (newest first, at most POP_BATCH), remove deleted.
-STATUS static enum status wk_pop_check(struct tmail_worker *w, const struct tmail_request *r, struct tmail_popped *popped,
-                                    struct tmail_err *err) {
-    struct buf secret;
-    buf_init(&secret, alloc_heap());
-    if (tmail_credentials_get(w->creds, &secret, err) != status_ok) {
-        tmail_secret_drop(&secret);
-        return status_failed;
-    }
-    const struct tmail_account *a = tmail_credentials_account(w->creds);
-    struct tmail_pop3 pop;
-    if (tmail_pop3_connect(&w->incoming, tmail_account_username(a), buf_str(&secret), a->auth, &pop, err) != status_ok) {
-        if (err->class.kind == tmail_class_login_refused) {
-            tmail_credentials_refused(w->creds, buf_str(&secret));
-        }
-        tmail_secret_drop(&secret);
-        return status_failed;
-    }
-    wk_using_conn(w, 0, pop.conn);
-    struct tmail_err ignored;
-    (void)tmail_credentials_remember(w->creds, buf_str(&secret), &ignored);
-    tmail_secret_drop(&secret);
-    struct tmail_pop3_ids ids = {0};
-    struct tmail_pop3_sizes sizes = {0};
-    struct tmail_pop3_ids fresh = {0};
-    struct tmail_bufs deleting = {0};
-    bool quit = true;
-    enum status s = tmail_pop3_uidl(&pop, &ids, err);
-    s = s == status_ok ? tmail_pop3_list(&pop, &sizes, err) : s;
-    if (s == status_ok) {
-        for (size_t i = 0; i < ids.len; i++) {
-            tmail_bufs_push(&popped->on_server, buf_str(&ids.items[i].id), alloc_heap());
-        }
-        wk_pop_new(&ids, &r->seen, &fresh);
-        if (r->first_check && fresh.len > r->count) {
-            // A first check takes the newest share; the rest stay on the server.
-            for (size_t i = r->count; i < fresh.len; i++) {
-                tmail_bufs_push(&popped->skipped, buf_str(&fresh.items[i].id), alloc_heap());
-                buf_drop(&fresh.items[i].id);
-            }
-            fresh.len = r->count;
-        }
-        if (fresh.len > POP_BATCH) {
-            for (size_t i = POP_BATCH; i < fresh.len; i++) {
-                buf_drop(&fresh.items[i].id);
-            }
-            fresh.len = POP_BATCH;
-            popped->more = true;
-        }
-        s = wk_pop_download(&pop, &fresh, &sizes, popped, &quit, err);
-    }
-    for (size_t i = 0; s == status_ok && quit && i < r->remove.len; i++) {
-        str id = buf_str(&r->remove.items[i]);
-        bool there = false;
-        for (size_t k = 0; !there && k < ids.len; k++) {
-            if (str_eq(buf_str(&ids.items[k].id), id)) {
-                there = true;
-                s = tmail_pop3_dele(&pop, ids.items[k].n, err);
-                tmail_bufs_push(&deleting, id, alloc_heap());
-            }
-        }
-        if (!there) {
-            // Already gone from the server.
-            tmail_bufs_push(&popped->deleted, id, alloc_heap());
-        }
-    }
-    // Deletions happen only once QUIT is answered.
-    if (s == status_ok && quit && tmail_pop3_quit(&pop, err) == status_ok) {
-        wk_bufs_copy(&popped->deleted, &deleting, alloc_heap());
-    } else if (quit) {
-        s = status_failed;
-    }
-    wk_using_conn(w, 0, nullptr);
-    tmail_pop3_drop(&pop);
-    tmail_pop3_ids_drop(&ids);
-    tmail_pop3_ids_drop(&fresh);
-    if (sizes.a != nullptr) {
-        ALLOC_DROP(sizes.a, sizes.items, sizes.cap);
-    }
-    tmail_bufs_drop(&deleting);
-    return s;
-}
-
-static void wk_run_pop(void *arg) {
-    struct tmail_worker *w = arg;
-    struct tmail_link link = tmail_link_new(tmail_credentials_number(w->creds));
-    struct tmail_request first;
-    while (platform_queue_recv(w->requests, &first)) {
-        struct tmail_requests batch = {0};
-        tmail_batch(&first, w->requests, &batch);
-        for (size_t i = 0; i < batch.len && !wk_stopped(w); i++) {
-            const struct tmail_request *r = &batch.items[i];
-            if (r->kind != tmail_request_pop) {
-                continue;
-            }
-            wk_emit_state(w, tmail_state_connecting, false, STR(""));
-            struct tmail_event e;
-            tmail_event_init(&e, tmail_event_popped, alloc_heap());
-            struct tmail_err err;
-            if (wk_pop_check(w, r, &e.popped, &err) == status_ok) {
-                tmail_link_back(&link);
-                wk_emit_state(w, tmail_state_online, false, STR(""));
-                wk_emit(w, &e);
-                continue;
-            }
-            tmail_event_drop(&e);
-            tmail_link_failed(&link, STR("checking for mail"), err.class);
-            wk_login_failed(w, &err);
-            // The state says it all when the password is wanted.
-            if (!tmail_needs_password(&err)) {
-                struct tmail_event failed;
-                tmail_event_init(&failed, tmail_event_failed, alloc_heap());
-                buf_put(&failed.what, STR("checking for mail"));
-                wk_said(&err, &failed.error);
-                wk_emit(w, &failed);
-            }
-        }
-        tmail_requests_drop(&batch);
-        if (wk_stopped(w)) {
-            break;
-        }
-    }
-    wk_thread_end(w);
-}
-
 // --- Starting, asking and stopping -------------------------------------------------------------------------
 
 STATUS enum status tmail_worker_spawn(struct tmail_credentials *creds, struct netclient_tls_trust *trust,
                                       struct tmail_sink sink, struct tmail_worker **out, struct tmail_err *err) {
     struct tmail_worker *w = wk_worker_new(creds, trust, tmail_gate_new(sink));
     w->requests = platform_queue_new(alloc_heap(), sizeof(struct tmail_request));
-    bool pop = tmail_credentials_account(creds)->protocol == tmail_protocol_pop3;
     struct error e;
-    if (!wk_thread_start(pop ? wk_run_pop : wk_run_imap, worker_ref(w), "tuimail worker", &e)) {
+    if (!wk_thread_start(wk_run_imap, worker_ref(w), "tuimail worker", &e)) {
         worker_unref(w);
         tmail_fail_from(err, TMAIL_CLASS(other), &e);
         return status_failed;
@@ -1580,13 +1339,6 @@ enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, s
         return tmail_session_link_send(w->link, buf_str(&w->account), from, to, n, raw, err);
     }
     return tmail_send(w->creds, &w->smtp, from, to, n, raw, err);
-}
-
-void tmail_worker_use_password(struct tmail_worker *w, str secret) {
-    if (w->link != nullptr) {
-        tmail_session_link_credential(w->link, buf_str(&w->account), secret);
-    }
-    tmail_credentials_set(w->creds, secret);
 }
 
 void tmail_worker_use_tokens(struct tmail_worker *w, struct tmail_tokens *tokens) {

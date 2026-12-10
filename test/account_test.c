@@ -53,41 +53,42 @@ static void copy(struct tmail_account *dst, const struct tmail_account *src) {
 
 static void known_providers_get_their_servers_and_others_a_guess(void) {
     struct tmail_account gmail;
-    str note = tmail_account_guess(STR("me@gmail.com"), tmail_protocol_imap, &gmail, heap());
+    str note = tmail_account_guess(STR("me@gmail.com"), &gmail, heap());
     CHECK(str_eq(buf_str(&gmail.host), STR("imap.gmail.com")));
     CHECK(tmail_account_port(&gmail) == 993 && gmail.security == tmail_security_tls);
     CHECK(str_eq(buf_str(&gmail.smtp_host), STR("smtp.gmail.com")));
     CHECK(!tmail_account_save_sent(&gmail)); // Gmail saves sent mail itself
-    CHECK(test_has(note, "app password"));
-
-    struct tmail_account pop;
-    (void)tmail_account_guess(STR("me@gmail.com"), tmail_protocol_pop3, &pop, heap());
-    CHECK(str_eq(buf_str(&pop.host), STR("pop.gmail.com")) && tmail_account_port(&pop) == 995);
+    CHECK(test_has(note, "signs in with Google"));
+    CHECK(gmail.protocol == tmail_protocol_imap && gmail.auth == tmail_auth_oauth2);
 
     struct tmail_account other;
-    note = tmail_account_guess(STR("me@example.org"), tmail_protocol_imap, &other, heap());
+    note = tmail_account_guess(STR("me@example.org"), &other, heap());
     CHECK(str_eq(buf_str(&other.host), STR("imap.example.org")));
     CHECK(str_eq(buf_str(&other.smtp_host), STR("smtp.example.org")));
     CHECK(tmail_account_save_sent(&other));
     CHECK(test_has(note, "guess"));
 
     struct tmail_account outlook;
-    (void)tmail_account_guess(STR("me@outlook.com"), tmail_protocol_imap, &outlook, heap());
+    (void)tmail_account_guess(STR("me@outlook.com"), &outlook, heap());
     CHECK(outlook.auth == tmail_auth_oauth2);
     CHECK(tmail_account_smtp_port(&outlook) == 587);
 
-    // Proton's bridge keeps sent mail itself too.
+    // Proton's bridge keeps sent mail itself too (its preset went with app passwords, ORD-362).
     struct tmail_account proton;
-    (void)tmail_account_guess(STR("me@proton.me"), tmail_protocol_imap, &proton, heap());
+    (void)tmail_account_guess(STR("me@proton.me"), &proton, heap());
+    set(&proton.smtp_host, "127.0.0.1");
+    proton.smtp_port.some = true;
+    proton.smtp_port.value = 1025;
     CHECK(!tmail_account_save_sent(&proton));
     struct tmail_preset preset;
     CHECK(!tmail_preset(STR("nobody"), &preset));
-    CHECK(tmail_preset(STR("x@ GMX.de "), &preset) && str_eq(preset.smtp.host, STR("mail.gmx.net")));
+    CHECK(tmail_preset(STR("x@ Hotmail.com "), &preset) && str_eq(preset.smtp.host, STR("smtp-mail.outlook.com")));
+    // Only the providers tuimail signs in with (ORD-362).
+    CHECK(!tmail_preset(STR("x@gmx.de"), &preset));
 
     drop(&proton);
     drop(&outlook);
     drop(&other);
-    drop(&pop);
     drop(&gmail);
 }
 
@@ -98,10 +99,7 @@ static void default_ports_follow_the_protocol_and_security(void) {
     CHECK(tmail_account_port(&a) == 993);
     a.security = tmail_security_starttls;
     CHECK(tmail_account_port(&a) == 143);
-    a.protocol = tmail_protocol_pop3;
-    CHECK(tmail_account_port(&a) == 110);
     a.security = tmail_security_tls;
-    CHECK(tmail_account_port(&a) == 995);
     CHECK(tmail_account_smtp_port(&a) == 465);
     a.smtp_security = tmail_security_starttls;
     CHECK(tmail_account_smtp_port(&a) == 587);
@@ -130,7 +128,7 @@ static void default_ports_follow_the_protocol_and_security(void) {
 
 static void signing_in_needs_microsoft_or_google_and_an_app_to_sign_in_as(void) {
     struct tmail_account outlook;
-    (void)tmail_account_guess(STR("me@outlook.com"), tmail_protocol_imap, &outlook, heap());
+    (void)tmail_account_guess(STR("me@outlook.com"), &outlook, heap());
     CHECK(outlook.auth == tmail_auth_oauth2);
     struct tmail_account own;
     copy(&own, &outlook);
@@ -172,8 +170,10 @@ static void signing_in_needs_microsoft_or_google_and_an_app_to_sign_in_as(void) 
 }
 
 static void accounts_that_could_leak_or_inject_are_refused(void) {
+    // Signing in with Google, the one way besides Microsoft left (ORD-362).
     struct tmail_account good;
-    (void)tmail_account_guess(STR("me@example.org"), tmail_protocol_imap, &good, heap());
+    (void)tmail_account_guess(STR("me@gmail.com"), &good, heap());
+    set(&good.oauth_client_id, "my-app");
     CHECK(no_problem(&good));
     struct tmail_account plain;
     copy(&plain, &good);
@@ -183,10 +183,10 @@ static void accounts_that_could_leak_or_inject_are_refused(void) {
     copy(&local, &good);
     set(&local.host, "127.0.0.1");
     local.security = tmail_security_none;
-    CHECK(no_problem(&local));
+    CHECK(!problem_has(&local, "this computer"));
     struct tmail_account injected;
     copy(&injected, &good);
-    set(&injected.host, "imap.example.org\r\nA1 LOGOUT");
+    set(&injected.host, "imap.gmail.com\r\nA1 LOGOUT");
     CHECK(!no_problem(&injected));
     struct tmail_account user;
     copy(&user, &good);
@@ -250,11 +250,13 @@ static void accounts_round_trip_through_the_file_and_unknown_keys_are_reported(v
     tmail_bufs_drop(&warnings);
 
     struct tmail_account work;
-    (void)tmail_account_guess(STR("Me@Example.org"), tmail_protocol_imap, &work, heap());
+    (void)tmail_account_guess(STR("Me@Gmail.com"), &work, heap());
     set(&work.name, "Work");
+    set(&work.oauth_client_id, "my-app");
     CHECK(tmail_account_save(buf_str(&file), &work, &err) == status_ok);
     struct tmail_account home;
-    (void)tmail_account_guess(STR("me@gmail.com"), tmail_protocol_pop3, &home, heap());
+    (void)tmail_account_guess(STR("me@outlook.com"), &home, heap());
+    set(&home.oauth_client_id, "my-app");
     CHECK(tmail_account_save(buf_str(&file), &home, &err) == status_ok);
     set(&work.signature, "Me");
     CHECK(tmail_account_save(buf_str(&file), &work, &err) == status_ok);
@@ -267,7 +269,7 @@ static void accounts_round_trip_through_the_file_and_unknown_keys_are_reported(v
     if (accounts.len > 0) {
         tmail_account_id(&accounts.items[0], &id);
     }
-    CHECK(str_eq(buf_str(&id), STR("me@example.org")));
+    CHECK(str_eq(buf_str(&id), STR("me@gmail.com")));
     buf_drop(&id);
     tmail_accounts_drop(&accounts);
     tmail_bufs_drop(&warnings);
@@ -279,13 +281,14 @@ static void accounts_round_trip_through_the_file_and_unknown_keys_are_reported(v
     CHECK(str_starts_with(buf_str(&text),
                           STR("# tuimail's accounts. Passwords aren't kept here: see `password` in\n"
                               "# tuimail's README. Edit while tuimail isn't running.\n\n"
-                              "[[account]]\nname = \"Work\"\nemail = \"Me@Example.org\"\ndisplay_name = \"\"\n"
-                              "protocol = \"imap\"\nhost = \"imap.example.org\"\nport = 993\nsecurity = \"tls\"\n"
-                              "username = \"\"\nauth = \"password\"\npassword = \"keychain\"\npassword_command = []\n"
-                              "smtp_host = \"smtp.example.org\"\nsmtp_port = 465\nsmtp_security = \"tls\"\n"
+                              "[[account]]\nname = \"Work\"\nemail = \"Me@Gmail.com\"\ndisplay_name = \"\"\n"
+                              "protocol = \"imap\"\nhost = \"imap.gmail.com\"\nport = 993\nsecurity = \"tls\"\n"
+                              "username = \"\"\nauth = \"oauth2\"\npassword = \"keychain\"\npassword_command = []\n"
+                              "oauth_client_id = \"my-app\"\n"
+                              "smtp_host = \"smtp.gmail.com\"\nsmtp_port = 465\nsmtp_security = \"tls\"\n"
                               "smtp_username = \"\"\nsignature = \"Me\"\nleave_on_server = true\n")));
 
-    CHECK(tmail_account_remove(buf_str(&file), STR("me@gmail.com"), &err) == status_ok);
+    CHECK(tmail_account_remove(buf_str(&file), STR("me@outlook.com"), &err) == status_ok);
     CHECK(tmail_accounts_load(buf_str(&file), &accounts, &warnings, heap(), &err) == status_ok);
     CHECK(accounts.len == 1 && tmail_account_eq(&accounts.items[0], &work));
     tmail_accounts_drop(&accounts);
@@ -293,8 +296,11 @@ static void accounts_round_trip_through_the_file_and_unknown_keys_are_reported(v
 
     buf_clear(&text);
     CHECK(platform_file_read(buf_str(&file), &text, &err) == status_ok);
-    buf_put(&text, STR("\n[[account]]\nemail = \"x@y.z\"\nhost = \"imap.y.z\"\nsmtp_host = \"smtp.y.z\"\npasword = "
-                       "\"oops\"\n"));
+    // Usable accounts sign in with Microsoft or Google (ORD-362).
+#define OUTLOOK                                                                                                    \
+    "host = \"outlook.office365.com\"\nsmtp_host = \"smtp-mail.outlook.com\"\nauth = \"oauth2\"\n"                \
+    "oauth_client_id = \"a\"\n"
+    buf_put(&text, STR("\n[[account]]\nemail = \"x@outlook.com\"\n" OUTLOOK "pasword = \"oops\"\n"));
     CHECK(platform_file_write(buf_str(&file), buf_str(&text), &err) == status_ok);
     CHECK(tmail_accounts_load(buf_str(&file), &accounts, &warnings, heap(), &err) == status_ok);
     CHECK(accounts.len == 2);
@@ -304,15 +310,33 @@ static void accounts_round_trip_through_the_file_and_unknown_keys_are_reported(v
     tmail_bufs_drop(&warnings);
 
     // Accounts that can't be used, and an address twice.
-    buf_put(&text, STR("\n[[account]]\nemail = \"X@y.z\"\nhost = \"imap.y.z\"\nsmtp_host = \"smtp.y.z\"\n"
-                       "\n[[account]]\nemail = \"nobody\"\nhost = \"imap.y.z\"\nsmtp_host = \"smtp.y.z\"\n"));
+    buf_put(&text, STR("\n[[account]]\nemail = \"X@Outlook.com\"\n" OUTLOOK "\n[[account]]\nemail = \"nobody\"\n" OUTLOOK));
     CHECK(platform_file_write(buf_str(&file), buf_str(&text), &err) == status_ok);
     CHECK(tmail_accounts_load(buf_str(&file), &accounts, &warnings, heap(), &err) == status_ok);
     CHECK(accounts.len == 2 && warnings.len == 3);
     if (warnings.len == 3) {
-        CHECK(str_eq(buf_str(&warnings.items[1]), STR("X@y.z is in accounts.toml twice; the first is used")));
+        CHECK(str_eq(buf_str(&warnings.items[1]), STR("X@Outlook.com is in accounts.toml twice; the first is used")));
         CHECK(str_eq(buf_str(&warnings.items[2]),
                      STR("the account nobody can't be used: its email address isn't one")));
+    }
+    tmail_accounts_drop(&accounts);
+    tmail_bufs_drop(&warnings);
+
+    // POP3 and passwords are dropped (ORD-362): such an account is refused, saying so.
+    buf_put(&text, STR("\n[[account]]\nemail = \"pop@outlook.com\"\nprotocol = \"pop3\"\n" OUTLOOK
+                       "\n[[account]]\nemail = \"me@example.org\"\nhost = \"imap.example.org\"\n"
+                       "smtp_host = \"smtp.example.org\"\n"));
+#undef OUTLOOK
+    CHECK(platform_file_write(buf_str(&file), buf_str(&text), &err) == status_ok);
+    CHECK(tmail_accounts_load(buf_str(&file), &accounts, &warnings, heap(), &err) == status_ok);
+    CHECK(accounts.len == 2 && warnings.len == 5);
+    if (warnings.len == 5) {
+        CHECK(str_eq(buf_str(&warnings.items[3]), STR("the account pop@outlook.com can't be used: POP3 isn't "
+                                                      "supported: tuimail reads mail over IMAP only (protocol = "
+                                                      "\"imap\")")));
+        CHECK(str_eq(buf_str(&warnings.items[4]), STR("the account me@example.org can't be used: tuimail signs in "
+                                                      "with Microsoft or Google only (auth = \"oauth2\"): passwords "
+                                                      "and app passwords aren't supported")));
     }
     tmail_accounts_drop(&accounts);
     tmail_bufs_drop(&warnings);

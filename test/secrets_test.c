@@ -92,8 +92,8 @@ static void signing_in_gives_its_access_token_until_the_server_refuses_it(void) 
 }
 
 // password = "command", and OAuth2 at other servers (whose token a command printed), are refused
-// rather than run; asked-for passwords are kept as typed.
-static void commands_are_refused_and_typed_passwords_kept(void) {
+// rather than run; passwords are the tests' alone (ORD-362): never the keychain's, kept as set.
+static void commands_are_refused_and_tests_passwords_kept(void) {
     struct tmail_account account;
     tmail_account_init(&account, heap());
     set(&account.email, "me@example.org");
@@ -121,9 +121,8 @@ static void commands_are_refused_and_typed_passwords_kept(void) {
 
     tmail_account_init(&account, heap());
     set(&account.email, "me@example.org");
-    account.password = tmail_password_ask;
     creds = tmail_credentials_new(&account, true);
-    CHECK(!tmail_credentials_uses_keychain(creds));
+    CHECK(!tmail_credentials_uses_keychain(creds)); // password = "keychain", but no sign-in
     CHECK(need_password(creds));
     tmail_credentials_set(creds, STR("typed"));
     CHECK(gives(creds, "typed"));
@@ -161,7 +160,7 @@ STATUS static enum status keep(void *self, str secret, struct tmail_err *err) {
 }
 
 // With a keeper (the session's store), what a login worked with goes there, never the keychain,
-// and only what that login used.
+// and only what that login used: a sign-in's refresh token, never a password (ORD-362).
 static void a_keeper_keeps_what_a_login_worked_with(void) {
     struct tmail_account account;
     tmail_account_init(&account, heap());
@@ -174,9 +173,7 @@ static void a_keeper_keeps_what_a_login_worked_with(void) {
     CHECK(!tmail_credentials_uses_keychain(creds));
     struct tmail_err err;
     tmail_credentials_set(creds, STR("typed"));
-    CHECK(tmail_credentials_remember(creds, STR("not used"), &err) == status_ok && k.calls == 0);
-    CHECK(tmail_credentials_remember(creds, STR("typed"), &err) == status_ok && k.calls == 1);
-    CHECK(str_eq(buf_str(&k.secret), STR("typed")));
+    CHECK(tmail_credentials_remember(creds, STR("typed"), &err) == status_ok && k.calls == 0);
     tmail_credentials_unref(creds);
 
     // Signing in, the refresh token that came with the access token the server took.
@@ -190,17 +187,16 @@ static void a_keeper_keeps_what_a_login_worked_with(void) {
     struct tmail_tokens t;
     tokens(&t, "at");
     tmail_credentials_set_tokens(creds, &t);
-    CHECK(tmail_credentials_remember(creds, STR("other"), &err) == status_ok && k.calls == 1);
-    CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok && k.calls == 2);
+    CHECK(tmail_credentials_remember(creds, STR("other"), &err) == status_ok && k.calls == 0);
+    CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok && k.calls == 1);
     CHECK(str_eq(buf_str(&k.secret), STR("rt")));
     tmail_credentials_unref(creds);
     buf_drop(&k.secret);
 }
 
-// The keychain keeps a password under the account's entry, gives it back, and forgets it; a typed
-// password goes there only once a login with it worked, and one the server refused isn't read from
-// there again until another is typed.
-static void the_keychain_keeps_a_password_that_worked(void) {
+// The keychain keeps a secret under an entry, gives it back, and forgets it; a sign-in's refresh
+// token goes there only once a login with its access token worked, and a password never (ORD-362).
+static void the_keychain_keeps_a_sign_in_that_worked(void) {
     CHECK(tmail_init_keychain() == platform_credential_store());
     char id[80];
     uint64_t r = 0;
@@ -216,7 +212,7 @@ static void the_keychain_keeps_a_password_that_worked(void) {
     CHECK(tmail_keychain_delete(me, &err) == status_ok);
     if (tmail_keychain_set(me, STR("hunter2"), &err) != status_ok) {
         CHECK(err.class.kind == tmail_class_keychain);
-        (void)printf("the_keychain_keeps_a_password_that_worked: SKIPPED, no keychain in this session: %s\n",
+        (void)printf("the_keychain_keeps_a_sign_in_that_worked: SKIPPED, no keychain in this session: %s\n",
                      err.e.text);
         buf_drop(&secret);
         return;
@@ -233,32 +229,41 @@ static void the_keychain_keeps_a_password_that_worked(void) {
     buf_init(&account.email, heap());
     buf_put(&account.email, me);
     struct tmail_credentials *creds = tmail_credentials_new(&account, true);
-    CHECK(tmail_credentials_uses_keychain(creds));
-    CHECK(need_password(creds));
+    CHECK(!tmail_credentials_uses_keychain(creds)); // a password account
     tmail_credentials_set(creds, STR("typed"));
-    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && !found); // not before a login
     CHECK(tmail_credentials_remember(creds, STR("typed"), &err) == status_ok);
+    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && !found);
     tmail_credentials_unref(creds);
 
+    set(&account.host, "outlook.office365.com");
+    account.auth = tmail_auth_oauth2;
+    set(&account.oauth_client_id, "my-app");
     creds = tmail_credentials_new(&account, true);
-    CHECK(gives(creds, "typed")); // from the keychain
-    tmail_credentials_refused(creds, STR("typed"));
-    CHECK(need_password(creds)); // not read from there again
-    tmail_credentials_set(creds, STR("new"));
-    CHECK(gives(creds, "new"));
+    CHECK(tmail_credentials_uses_keychain(creds));
+    struct buf key;
+    buf_init(&key, heap());
+    tmail_credentials_keychain_key(creds, &key);
+    struct tmail_tokens t;
+    tokens(&t, "at");
+    tmail_credentials_set_tokens(creds, &t);
+    CHECK(tmail_keychain_get(buf_str(&key), &secret, &found, &err) == status_ok && !found); // not before a login
+    CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok);
+    CHECK(tmail_keychain_get(buf_str(&key), &secret, &found, &err) == status_ok && found);
+    CHECK(str_eq(buf_str(&secret), STR("rt")));
     tmail_credentials_unref(creds);
     decl_drop(&tmail_account_decl, &account);
-    CHECK(tmail_keychain_delete(me, &err) == status_ok);
-    buf_drop(&secret);
+    CHECK(tmail_keychain_delete(buf_str(&key), &err) == status_ok);
+    buf_drop(&key);
+    tmail_secret_drop(&secret);
 }
 
 int main(void) {
     size_t before = alloc_live();
     signing_in_gives_its_access_token_until_the_server_refuses_it();
-    commands_are_refused_and_typed_passwords_kept();
+    commands_are_refused_and_tests_passwords_kept();
     the_refresh_tokens_entry_is_apart_from_the_passwords();
     a_keeper_keeps_what_a_login_worked_with();
-    the_keychain_keeps_a_password_that_worked();
+    the_keychain_keeps_a_sign_in_that_worked();
     CHECK(alloc_live() == before);
     return check_end("secrets");
 }

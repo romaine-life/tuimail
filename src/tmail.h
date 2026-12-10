@@ -888,18 +888,15 @@ STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str
 STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, str folder, uint32_t uid,
                                            str preview, struct tmail_err *err);
 
-// Folders kept here: POP3 mail, and its Sent, Drafts and Trash. Adds a whole message to one, under
-// the next UID, never one the folder gave before; pop_id, if given, is remembered first.
+// Folders kept here (the tests' offline app, as the Rust's demo; POP3 mail was kept here too until
+// POP3 was dropped, ORD-362). Adds a whole message to one, under the next UID, never one the folder
+// gave before.
 STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str folder, str raw,
-                                         const struct tmail_flags *flags, const str *pop_id, uint32_t *uid,
-                                         struct tmail_err *err);
+                                         const struct tmail_flags *flags, uint32_t *uid, struct tmail_err *err);
 // Moves messages between folders kept here; the UIDs of those moved, before and after.
 STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, str from, const uint32_t *uids,
                                           size_t n, str to, struct tmail_moves *out, struct allocator *a,
                                           struct tmail_err *err);
-// The POP3 ids of every message ever downloaded or skipped for the account.
-STATUS enum status tmail_store_pop_seen(struct tmail_store *s, str account, struct tmail_bufs *out,
-                                        struct allocator *a, struct tmail_err *err);
 // Deletes for good on their way to the server, and those it has made.
 STATUS enum status tmail_store_add_pending_deletes(struct tmail_store *s, str account, str folder,
                                                    uint32_t uidvalidity, const uint32_t *uids, size_t n,
@@ -910,22 +907,6 @@ STATUS enum status tmail_store_done_deletes(struct tmail_store *s, str account, 
 STATUS enum status tmail_store_pending_deletes(struct tmail_store *s, str account,
                                                struct tmail_pending_deletes *out, struct allocator *a,
                                                struct tmail_err *err);
-// Remembers a POP3 id that wasn't downloaded; for many, in one write.
-STATUS enum status tmail_store_pop_skip(struct tmail_store *s, str account, str pop_id, struct tmail_err *err);
-STATUS enum status tmail_store_pop_skip_all(struct tmail_store *s, str account, const struct buf *pop_ids, size_t n,
-                                            struct tmail_err *err);
-// Marks these messages' POP3 ids to be deleted from the server at the next check; and lists them.
-STATUS enum status tmail_store_mark_pop_removal(struct tmail_store *s, str account, str folder,
-                                                const uint32_t *uids, size_t n, struct tmail_err *err);
-STATUS enum status tmail_store_pop_removals(struct tmail_store *s, str account, struct tmail_bufs *out,
-                                            struct allocator *a, struct tmail_err *err);
-// Forgets POP3 ids the server no longer has (those not in keep).
-STATUS enum status tmail_store_pop_forget(struct tmail_store *s, str account, const struct buf *keep, size_t n,
-                                          struct tmail_err *err);
-// Whether the account's mail has been checked before (an older cache counts if it remembers an
-// id); and that it has.
-STATUS enum status tmail_store_pop_checked(struct tmail_store *s, str account, bool *out, struct tmail_err *err);
-STATUS enum status tmail_store_set_pop_checked(struct tmail_store *s, str account, struct tmail_err *err);
 
 // Addresses, for completing To, Cc and Bcc. Remembers addresses written to (used) or seen; a name
 // seen never replaces one known, nor does a name sent to an address already written to.
@@ -1165,86 +1146,6 @@ STATUS enum status tmail_settings_save_one(str path, str key, struct decl_toml_v
                                            struct tmail_settings *out, struct allocator *a, struct error *err);
 // settings.toml in data_dir, appended to out.
 void tmail_settings_path(str data_dir, struct buf *out);
-
-// --- POP3 (pop3.c) ---------------------------------------------------------------------------------
-//
-// pop3.rs: a POP3 session over a connection (net.c) or a test's io, every answer read with a time
-// limit and capped.
-
-// The most messages a POP3 listing may name.
-#define TMAIL_POP3_MAX_IDS 100'000u
-
-// What a failed call was, beyond its class: what the worker must tell apart.
-enum tmail_pop3_failure : uint8_t {
-    tmail_pop3_failed,      // anything else
-    tmail_pop3_too_big,     // "the message is too big": read to its end, the session still in step
-    tmail_pop3_bad_message, // "a message has a line too long to read": the session must end
-};
-
-struct tmail_pop3 {
-    struct tmail_reader reader;
-    struct tmail_bufs capabilities; // what CAPA said, upper case
-    struct tmail_conn *conn;        // the connection, when tmail_pop3_connect made it
-    enum tmail_pop3_failure failure;
-};
-
-// A session on io (borrowed while it lives).
-void tmail_pop3_init(struct tmail_pop3 *p, struct tmail_io io);
-// Ends it without a word to the server, closing its connection if it has one.
-void tmail_pop3_drop(struct tmail_pop3 *p);
-// The server's first line, which must be +OK. A -ERR is "the POP3 server said: ..." (class
-// server_refused); anything else "the server isn't speaking POP3" (protocol).
-STATUS enum status tmail_pop3_greeting(struct tmail_pop3 *p, struct tmail_err *err);
-// CAPA, remembered; servers that don't know it have none.
-STATUS enum status tmail_pop3_capa(struct tmail_pop3 *p, struct tmail_err *err);
-// Logs in with a password or, for tmail_auth_oauth2, a token. A -ERR is "the server refused the
-// login: ..." (class login_refused), unless the server says it can't let anyone in now ([IN-USE],
-// [LOGIN-DELAY], [SYS/...]): then it stays server_refused, and the password isn't forgotten.
-STATUS enum status tmail_pop3_login(struct tmail_pop3 *p, str user, str secret, enum tmail_auth auth,
-                                    struct tmail_err *err);
-
-struct tmail_pop3_id {
-    uint32_t n;
-    struct buf id;
-};
-struct tmail_pop3_ids {
-    struct allocator *a;
-    struct tmail_pop3_id *items;
-    size_t len;
-    size_t cap;
-};
-void tmail_pop3_ids_drop(struct tmail_pop3_ids *ids);
-// Each message's number and unique id (UIDL), appended: an id that isn't one RFC 1939 allows, or a
-// number or id already listed, is left out; more than TMAIL_POP3_MAX_IDS fails.
-STATUS enum status tmail_pop3_uidl(struct tmail_pop3 *p, struct tmail_pop3_ids *out, struct tmail_err *err);
-
-struct tmail_pop3_size {
-    uint32_t n;
-    uint64_t size;
-};
-struct tmail_pop3_sizes {
-    struct allocator *a;
-    struct tmail_pop3_size *items;
-    size_t len;
-    size_t cap;
-};
-// Each message's number and size (LIST), appended.
-STATUS enum status tmail_pop3_list(struct tmail_pop3 *p, struct tmail_pop3_sizes *out, struct tmail_err *err);
-// Message n, whole, at most max bytes, its dot-stuffing taken out and its lines ending in CRLF,
-// appended to out. One over max is read to its end and fails as tmail_pop3_too_big.
-STATUS enum status tmail_pop3_retr(struct tmail_pop3 *p, uint32_t n, size_t max, struct buf *out,
-                                   struct tmail_err *err);
-// Asks for TLS (STLS); the caller then starts it on the connection. Anything the server sent along
-// with its answer is refused: it can't be injected before TLS.
-STATUS enum status tmail_pop3_stls(struct tmail_pop3 *p, struct tmail_err *err);
-// Marks message n to be deleted when the session ends (tmail_pop3_quit).
-STATUS enum status tmail_pop3_dele(struct tmail_pop3 *p, uint32_t n, struct tmail_err *err);
-// Ends the session: messages marked with DELE go now. The session is still dropped after.
-STATUS enum status tmail_pop3_quit(struct tmail_pop3 *p, struct tmail_err *err);
-// Connects, starts TLS (STLS if asked), reads the capabilities and logs in: a session owning its
-// connection. On failure *p owns nothing.
-STATUS enum status tmail_pop3_connect(const struct tmail_endpoint *e, str user, str secret, enum tmail_auth auth,
-                                      struct tmail_pop3 *p, struct tmail_err *err);
 
 // --- SMTP (smtp.c) ---------------------------------------------------------------------------------
 //
@@ -1534,7 +1435,6 @@ enum tmail_request_kind : uint8_t {
     tmail_request_move_back, // moved (Message-ID, size) from floor on back to to: an undo
     tmail_request_tag,       // tag on or off on uids
     tmail_request_search,    // query in folder
-    tmail_request_pop,       // POP3: new mail (ids not in seen), remove deleted; a first check takes count
 };
 // A Message-ID and size a move put somewhere (the Rust's (String, u32)).
 struct tmail_moved_id {
@@ -1554,8 +1454,7 @@ struct tmail_request {
     enum tmail_flag_kind flag;
     bool on;          // flag, tag
     bool retry;       // append: a connection lost on the way doesn't fail it; it's made once back
-    bool first_check; // pop
-    uint32_t count;   // sync, older, pop
+    uint32_t count;   // sync, older
     uint32_t below;   // older
     uint32_t uid;     // body
     uint32_t uidvalidity;
@@ -1570,8 +1469,6 @@ struct tmail_request {
     struct tmail_flags flags;      // append
     struct tmail_u32s uids;        // flag, move, delete, headers, tag
     struct tmail_moved_ids moved;  // move_back
-    struct tmail_bufs seen;        // pop
-    struct tmail_bufs remove;      // pop
 };
 void tmail_request_init(struct tmail_request *r, enum tmail_request_kind kind, struct allocator *a);
 void tmail_request_drop(struct tmail_request *r);
@@ -1613,16 +1510,6 @@ struct tmail_synced {
     struct tmail_uid_flags_list flags;
 };
 
-// What a POP3 check found (the Rust's Popped).
-struct tmail_popped {
-    struct tmail_bufs new_ids; // new messages: their POP3 ids, and their text in new_raws
-    struct tmail_bufs new_raws;
-    struct tmail_bufs skipped;   // not downloaded (too big, older than a first check's share)
-    struct tmail_bufs on_server; // every id the server still has
-    struct tmail_bufs deleted;   // ids deleted from the server
-    bool more;                   // more new mail is waiting: check again
-};
-
 // What a download (or the archive) gave: the bytes, nothing (it's gone), or a failure's words.
 enum tmail_answer : uint8_t {
     tmail_answer_found,
@@ -1647,7 +1534,6 @@ enum tmail_event_kind : uint8_t {
     tmail_event_headers,    // folder, headers
     tmail_event_failed,     // what, error
     tmail_event_changed,    // folder: IDLE saw it change
-    tmail_event_popped,
 };
 struct tmail_event {
     enum tmail_event_kind kind;
@@ -1672,7 +1558,6 @@ struct tmail_event {
     struct tmail_folders folders;
     struct tmail_headers headers;
     struct tmail_synced synced;
-    struct tmail_popped popped;
 };
 void tmail_event_init(struct tmail_event *e, enum tmail_event_kind kind, struct allocator *a);
 void tmail_event_drop(struct tmail_event *e);
@@ -1691,7 +1576,8 @@ void tmail_event_drop(struct tmail_event *e);
 // keeps a token for means a fresh one always arrives first, and it keeps the connection from
 // looking idle.
 #define TMAIL_TOKEN_EVERY_MS 30'000u
-// The biggest message either side takes: a POP3 check's download with room for its framing.
+// The biggest message either side takes (the Rust's relay::MAX_MESSAGE, sized for a POP3 check's
+// download with room for its framing; the session's limit, so kept).
 #define TMAIL_RELAY_MAX_MESSAGE ((size_t)300 << 20U)
 
 // What a PC tells the session.
@@ -1851,8 +1737,6 @@ void tmail_worker_stop(struct tmail_worker *w);
 // Sends a message as the account: through its SMTP server, or the session. Blocks until done.
 STATUS enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, size_t n, str raw,
                                      struct tmail_err *err);
-// A password typed in tuimail, used from now on (by the session, through it).
-void tmail_worker_use_password(struct tmail_worker *w, str secret);
 // A sign-in made here (tokens moved in): through the session only its refresh token goes.
 void tmail_worker_use_tokens(struct tmail_worker *w, struct tmail_tokens *tokens);
 // A refresh token kept from before the session: the session's to use. Nothing for a local worker.
