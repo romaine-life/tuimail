@@ -557,6 +557,21 @@ static void reply_answer(struct tmail_agent_reply *r, bool ok, str text) {
     platform_mutex_unlock(&r->lock);
 }
 
+struct tmail_agent_reply *tmail_agent_reply_new(void) {
+    return reply_new();
+}
+
+bool tmail_agent_reply_answered(struct tmail_agent_reply *r, bool *ok, struct buf *out) {
+    platform_mutex_lock(&r->lock);
+    bool answered = r->answered;
+    if (answered) {
+        *ok = r->ok;
+        buf_put(out, buf_str(&r->text));
+    }
+    platform_mutex_unlock(&r->lock);
+    return answered;
+}
+
 void tmail_agent_answer_ok(struct tmail_agent_reply *r, str value) {
     reply_answer(r, true, value);
 }

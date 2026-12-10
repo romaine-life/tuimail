@@ -2070,6 +2070,10 @@ void tmail_agent_socket(str data_dir, bool demo, struct buf *out);
 // connection another. Gone once the agent stopped waiting (it left, or its time ran out), so its
 // question comes off the screen and a `y` can't make a change nobody waits for.
 struct tmail_agent_reply;
+// A reply with two references, the answerer's and the asker's: a connection's, or a test's.
+struct tmail_agent_reply *tmail_agent_reply_new(void);
+// Whether it has been answered; if so, *ok and the answer appended to out.
+bool tmail_agent_reply_answered(struct tmail_agent_reply *r, bool *ok, struct buf *out);
 // What was asked for (value: JSON text), or why not (a sentence).
 void tmail_agent_answer_ok(struct tmail_agent_reply *r, str value);
 void tmail_agent_answer_error(struct tmail_agent_reply *r, str why);
