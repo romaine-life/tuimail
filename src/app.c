@@ -288,6 +288,9 @@ static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
 }
 
 void tmail_app_event_free(struct tmail_app_event *e) {
+    if (e->kind == tmail_app_kept_sign_in) {
+        tmail_secret_drop(&e->raw);
+    }
     if (e->kind == tmail_app_worker && !e->taken) {
         tmail_event_drop(&e->event);
     }
@@ -1123,6 +1126,8 @@ bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out) {
 
 // --- Events -------------------------------------------------------------------------------------------
 
+static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state);
+
 void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     size_t i = 0;
     switch (e->kind) {
@@ -1190,6 +1195,22 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_job_done:
         job_join(app, e->job);
+        break;
+    case tmail_app_kept_sign_in:
+        job_join(app, e->job);
+        if (tmail_app_account_index(app, buf_str(&e->account), &i)) {
+            struct tmail_app_account *acc = &app->accounts.items[i];
+            if (e->ok && acc->worker != nullptr) {
+                tmail_worker_give_sign_in(acc->worker, buf_str(&e->raw));
+                acc->sign_in_moving = true;
+            } else if (!e->ok) {
+                // None kept: the user signs in (P), as without the session.
+                struct tmail_state need = {.kind = tmail_state_need_password};
+                buf_init(&need.why, app->a);
+                on_state(app, i, &need);
+                buf_drop(&need.why);
+            }
+        }
         break;
     case tmail_app_unsubscribed:
         job_join(app, e->job);
@@ -1266,15 +1287,110 @@ bool tmail_app_wait_event(struct tmail_app *app, uint64_t ms) {
     return true;
 }
 
+// --- A sign-in kept from before the session (app.rs's offer_kept_sign_in and KeptSignIn) -------------
+
+// Reading, or removing, what this PC's keychain kept for an account, on a thread of the app's (the
+// Rust's tokio::spawn).
+struct kept_job {
+    struct platform_queue *q;
+    uint64_t job;
+    size_t number;      // the account's place in accounts.toml, for the log
+    struct buf account; // its id
+    bool forget;        // remove it, rather than read it
+};
+
+static void kept_job_free(struct kept_job *j) {
+    platform_queue_unref(j->q);
+    buf_drop(&j->account);
+    ALLOC_DROP(alloc_heap(), j, 1);
+}
+
+static void kept_run(void *arg) {
+    struct kept_job *j = arg;
+    struct buf key;
+    buf_init(&key, alloc_heap());
+    tmail_token_key(buf_str(&j->account), &key);
+    struct tmail_err err;
+    if (j->forget) {
+        if (tmail_keychain_delete(buf_str(&key), &err) != status_ok) {
+            tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
+        }
+        tmail_app_job_done_post(j->q, j->job);
+    } else {
+        struct tmail_app_event *e = app_event_new(tmail_app_kept_sign_in);
+        e->job = j->job;
+        buf_put(&e->account, buf_str(&j->account));
+        bool found = false;
+        if (tmail_keychain_get(buf_str(&key), &e->raw, &found, &err) != status_ok) {
+            tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
+            found = false;
+        }
+        e->ok = found;
+        if (!found) {
+            tmail_secret_drop(&e->raw);
+        }
+        tmail_app_post(j->q, e);
+    }
+    buf_drop(&key);
+    kept_job_free(j);
+}
+
+// Starts reading (or removing) account i's kept sign-in; false when no thread could be.
+static bool kept_start(struct tmail_app *app, size_t i, bool forget) {
+    struct kept_job *j = ALLOC_ZEROED(alloc_heap(), struct kept_job, 1);
+    j->q = platform_queue_ref(app->events);
+    j->job = tmail_app_job_id(app);
+    j->number = i + 1;
+    j->forget = forget;
+    buf_init(&j->account, alloc_heap());
+    buf_put(&j->account, buf_str(&app->accounts.items[i].id));
+    if (!tmail_app_job_start(app, j->job, kept_run, j)) {
+        kept_job_free(j);
+        return false;
+    }
+    return true;
+}
+
+// Through tuimail's session, an account that signs in and that the session can't sign in yet: this
+// PC's keychain's sign-in for it, from before, is offered to the session, once. Whether it's being
+// looked for.
+static bool offer_kept_sign_in(struct tmail_app *app, size_t i) {
+    struct tmail_app_account *acc = &app->accounts.items[i];
+    bool remote = acc->worker != nullptr && tmail_worker_is_remote(acc->worker);
+    if (!remote || acc->sign_in_offered || !app->keychain || !tmail_oauth_built_in(&acc->account)) {
+        return false;
+    }
+    acc->sign_in_offered = true;
+    return kept_start(app, i, false);
+}
+
 static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state) {
     struct tmail_app_account *acc = &app->accounts.items[i];
-    struct buf name;
-    buf_init(&name, app->a);
-    tmail_app_account_name(app, i, &name);
     // Through the session, the link is back after being lost: the account catches up on what it
     // missed, as at start.
     bool remote = acc->worker != nullptr && tmail_worker_is_remote(acc->worker);
     bool back = state->kind == tmail_state_connecting && acc->state.kind == tmail_state_offline && remote;
+    if (state->kind == tmail_state_need_password && !state->refused && offer_kept_sign_in(app, i)) {
+        acc->state.kind = tmail_state_connecting;
+        acc->state.refused = false;
+        buf_clear(&acc->state.why);
+        return;
+    }
+    struct buf name;
+    buf_init(&name, app->a);
+    tmail_app_account_name(app, i, &name);
+    // Online through the session: whatever this PC's keychain kept for the account goes, needed or
+    // not, so no PC keeps one.
+    if (state->kind == tmail_state_online && remote && !acc->keychain_cleared) {
+        acc->keychain_cleared = true;
+        if (app->keychain && !app->demo) {
+            (void)kept_start(app, i, true);
+        }
+        if (acc->sign_in_moving) {
+            acc->sign_in_moving = false;
+            tmail_app_infof(app, "%.*s: its sign-in is the session's now", (int)name.len, name.ptr);
+        }
+    }
     // Signing in is the one way left (ORD-362: no password prompt, no password_command).
     if (state->kind == tmail_state_need_password) {
         tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len, name.ptr);

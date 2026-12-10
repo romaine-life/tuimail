@@ -148,6 +148,12 @@ struct tmail_app_account {
     bool has_last_check;
     uint32_t checks; // every folder's counts are asked for every TMAIL_FOLDERS_EVERY'th
     size_t waiting; // changes not yet made on the server
+    // Through the session: this PC's keychain's sign-in from before was looked for, once; it was
+    // given to the session (said once the account is online); what the keychain kept for the
+    // account was removed once it was online, once.
+    bool sign_in_offered;
+    bool sign_in_moving;
+    bool keychain_cleared;
 };
 struct tmail_app_accounts {
     struct allocator *a;
@@ -501,6 +507,8 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_archive_found,  // job: what the archive has for the words in raw (ok: found), or why not (error)
     tmail_app_archived_read,  // job: archived message number archived (ok: its bytes in raw), else n 1 for
                               // none such, or why not in raw
+    tmail_app_kept_sign_in,   // job: the sign-in this PC's keychain kept for account (its id) from before
+                              // the session, in raw (ok), else none (or it couldn't be read)
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
 
