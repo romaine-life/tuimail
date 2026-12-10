@@ -20,8 +20,8 @@ size_t tmail_size_sub(size_t a, size_t b);
 
 // Rust's char::is_alphanumeric: Unicode's Alphabetic or Numeric (Nd, Nl, No).
 bool tmail_is_alphanumeric(uint32_t c);
-// text in lower case, by Unicode's simple mappings, appended to out (Rust's str::to_lowercase,
-// without its final sigma and its few one-to-many mappings: a listed difference).
+// text in lower case, appended to out: Rust's str::to_lowercase (uniseg_lowercase). Text that
+// isn't UTF-8 has its ASCII letters alone lowered.
 void tmail_to_lower(str text, struct buf *out);
 
 // --- HTML read into a tree (htmlparse.c) -----------------------------------------------------------
@@ -2255,6 +2255,75 @@ STATUS enum status tmail_mcp_serve(str socket, struct tmail_mcp_io io, struct tm
 // tuimail mcp [--demo]: serves MCP on stdin and stdout until the agent closes them, its failures
 // logged to tuimail.log as "serving an agent" (not the demo's).
 STATUS enum status tmail_mcp_run(str data_dir, bool demo, struct tmail_err *err);
+
+// --- Links in mail (link.c) -----------------------------------------------------------------------
+
+// %XX escapes decoded (RFC 3986), bytes that aren't UTF-8 as U+FFFD; appended (app.rs's
+// percent_decoded).
+void tmail_percent_decoded(str s, struct buf *out);
+// A link's host, for saying where it goes: where a browser takes it (the URL Standard's reading,
+// %XX decoded, NFKC and lower case as IDNA maps it, labels with letters outside ASCII as punycode,
+// a long host's end kept); appended (app.rs's link_host).
+void tmail_link_host(str url, struct buf *out);
+// A mailto: link as a message to write: its addresses and subject; its body and any other header
+// are left out, the sender wrote them. out is initialized (from a) only when it is one (app.rs's
+// mailto_draft).
+bool tmail_mailto_draft(str link, struct tmail_draft *out, struct allocator *a);
+
+// --- Unsubscribing for an agent (unsubscribe.c) ---------------------------------------------------
+//
+// The way a message's List-Unsubscribe says (RFC 2369): one click where List-Unsubscribe-Post
+// offers it (RFC 8058: a POST of TMAIL_ONE_CLICK to the https link, nothing else sent, nothing
+// followed), else mail to its one address. A web page to open is left to the user, as is a link
+// tuimail won't POST to. Everything here is the sender's: the link's host must be a name on the
+// public internet, on port 443, the same site tmail_link_host shows; the address one address.
+// DKIM isn't checked: a forged header gets at most one POST of TMAIL_ONE_CLICK, with nothing of
+// the user's in it, to a public https site.
+
+// How long a one-click unsubscribe may take, connecting included.
+#define TMAIL_UNSUBSCRIBE_MS 30000
+
+// Where a one-click POST goes: a host name and the path with its query.
+struct tmail_unsub_target {
+    struct buf host;
+    struct buf path;
+};
+void tmail_unsub_target_drop(struct tmail_unsub_target *t);
+
+enum tmail_unsub_kind : uint8_t {
+    tmail_unsub_one_click,  // one POST to target
+    tmail_unsub_email,      // a message to one address: draft, and address
+    tmail_unsub_needs_user, // a web page, url, for the user to open
+    tmail_unsub_refused,    // nothing tuimail sends to, and why
+    tmail_unsub_unsaid,     // no List-Unsubscribe
+};
+
+// How a message can be unsubscribed from (unsubscribe.rs's Way).
+struct tmail_unsub_way {
+    enum tmail_unsub_kind kind;
+    struct tmail_unsub_target target;
+    struct tmail_draft draft;
+    struct buf address;
+    struct buf url;
+    const char *why;
+};
+// How raw's head says to unsubscribe: one click if it offers it to a link tuimail POSTs to, else
+// mail to one address, else a page for the user. out is initialized here, from a.
+void tmail_unsub_way_of(str raw, struct tmail_unsub_way *out, struct allocator *a);
+void tmail_unsub_way_drop(struct tmail_unsub_way *w);
+// The https link as a place to POST to, if it's one: no user or password in it, port 443, a host
+// name (not an address, nor this computer's) that is the site tmail_link_host names. The fragment
+// is dropped, and bytes a request line can't carry are escaped. out is initialized only when it is.
+bool tmail_one_click_target(str url, struct tmail_unsub_target *out, struct allocator *a);
+// The message a mailto: link asks for: to its one address only, its subject (or "unsubscribe"),
+// and "unsubscribe" as the text. A link naming more than one address, or none, gets none. draft
+// and address are initialized only when it is one.
+bool tmail_unsubscribe_email(str link, struct tmail_draft *draft, struct buf *address, struct allocator *a);
+// The domain of an address, all that's said of it, in ASCII lower case; appended.
+void tmail_unsubscribe_domain(str address, struct buf *out);
+// Unsubscribes with one click: TMAIL_ONE_CLICK POSTed to target over TLS within
+// TMAIL_UNSUBSCRIBE_MS. Done if the site answers 2xx; a redirect isn't followed.
+STATUS enum status tmail_one_click(const struct tmail_unsub_target *target, struct tmail_err *err);
 
 // --- A new release (release.c) --------------------------------------------------------------------------
 
