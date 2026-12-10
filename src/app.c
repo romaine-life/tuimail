@@ -263,12 +263,16 @@ void tmail_app_message_copy(struct tmail_message *dst, const struct tmail_messag
 
 // --- Events ---------------------------------------------------------------------------------------
 
-static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
+void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind) {
     struct allocator *a = alloc_heap();
-    struct tmail_app_event *e = ALLOC_ZEROED(a, struct tmail_app_event, 1);
     e->kind = kind;
     buf_init(&e->account, a);
     buf_init(&e->error, a);
+}
+
+static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, kind);
     return e;
 }
 
@@ -280,6 +284,12 @@ void tmail_app_event_free(struct tmail_app_event *e) {
         tmail_parsed_drop(&e->parsed);
         tmail_body_drop(&e->body);
     }
+    if (e->kind == tmail_app_agent) {
+        tmail_agent_request_drop(&e->request);
+        if (e->reply != nullptr) {
+            tmail_agent_reply_unref(e->reply);
+        }
+    }
     buf_drop(&e->account);
     buf_drop(&e->error);
     tmail_bufs_drop(&e->folders);
@@ -288,7 +298,7 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     ALLOC_DROP(alloc_heap(), e, 1);
 }
 
-static void post(struct platform_queue *q, struct tmail_app_event *e) {
+void tmail_app_post(struct platform_queue *q, struct tmail_app_event *e) {
     if (!platform_queue_send(q, (const void *)&e)) {
         tmail_app_event_free(e);
     }
@@ -306,7 +316,7 @@ static void sink_event(void *self, struct tmail_event *e) {
     struct tmail_app_event *ae = app_event_new(tmail_app_worker);
     buf_put(&ae->account, buf_str(&s->account));
     ae->event = *e; // moved: the event is the app's now
-    post(s->q, ae);
+    tmail_app_post(s->q, ae);
 }
 
 static void sink_free(struct tmail_app_sink *s) {
@@ -373,7 +383,7 @@ static void job_run(void *arg) {
             buf_drop(&preview);
         }
     }
-    post(in->q, e);
+    tmail_app_post(in->q, e);
     job_input_free(in);
 }
 
@@ -425,7 +435,7 @@ void tmail_app_start_render(struct tmail_app *app, uint64_t generation, uint16_t
         struct tmail_app_event *e = app_event_new(tmail_app_rendered);
         e->generation = generation;
         e->width = width;
-        post(app->events, e);
+        tmail_app_post(app->events, e);
     }
 }
 
@@ -611,6 +621,11 @@ static void account_drop(struct tmail_app_account *acc) {
 }
 
 void tmail_app_drop(struct tmail_app *app) {
+    // First: its connections post to the queue.
+    if (app->agents != nullptr) {
+        tmail_agent_listener_stop(app->agents);
+        app->agents = nullptr;
+    }
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
         if (acc->worker != nullptr) {
@@ -781,6 +796,11 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
+    // Agents turned off in settings.toml (tmail_app_agents_allowed): stopped here, once what was
+    // refused has been answered.
+    if (!app->settings.agents && app->agents != nullptr) {
+        tmail_app_listen_for_agents(app);
+    }
     if (app->has_status) {
         uint64_t keep = app->status.error ? TMAIL_ERROR_FOR : TMAIL_STATUS_FOR;
         if (elapsed(app->status.at, keep)) {
@@ -961,6 +981,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         }
         break;
     }
+    case tmail_app_agent:
+        tmail_app_on_agent_event(app, e);
+        break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));
         break;

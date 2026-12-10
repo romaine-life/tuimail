@@ -393,7 +393,17 @@ cargo run -- --demo              # made-up accounts and mail, nothing connects o
 
 The tests against a real server run against [GreenMail](https://greenmail-mail-test.github.io/greenmail/) in Docker (IMAP, POP3 and SMTP over TLS); the commands are at the top of `src/live.rs`, and CI runs them on every pull request that changes the code.
 
-**The C port (ORD-129).** `src/*.c` is tuimail being ported to C. It reads mail over IMAP only and signs in only with Microsoft or Google (OAuth2): POP3 and passwords (app passwords, `password = "ask"` or `"keychain"`, `password_command`) aren't ported, and an account in `accounts.toml` that uses them is refused with a warning saying why. Its IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept for its tests alone, so they still log in to GreenMail and the stand-in servers. What else it leaves out is listed on ORD-362.
+**The C port (ORD-129).** `src/*.c` is tuimail being ported to C. It reads mail over IMAP only and signs in only with Microsoft or Google (OAuth2): POP3 and passwords (app passwords, `password = "ask"` or `"keychain"`, `password_command`) aren't ported, and an account in `accounts.toml` that uses them is refused with a warning saying why. Its IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept for its tests alone, so they still log in to GreenMail and the stand-in servers. The full list of what it leaves out is on ORD-362.
+
+**Not ported.** These were dropped from the C port after a look at how tuimail is used (ORD-362). Over 30 days, all 285 changes to mail were made by AI agents and none with a key. None of those changes was undone, and none of the 8,843 cached messages has a tag. `accounts.toml` hadn't changed in 7 weeks.
+
+- **The add-account form (`+`) and removing an account (`x`).** Accounts come from the session; to add or remove one, edit `accounts.toml` by hand.
+- **The settings popup (`O`) and the info panel.** Edit `settings.toml` by hand.
+- **The command palette (`/`), with its built-in fzt.** `?` still lists the keys.
+- **The list of changes (`Z`).** `z` still undoes the last change.
+- **Typing a new tag, and `tag:` in a search.** Existing tags are still shown and kept.
+- **The app's search of the session's archive.** AI agents keep `search_archive` and `read_archived`.
+- **POP3, password sign-in, `--demo`, `Ctrl-e`'s editor, `TM_DATA_DIR` and `TM_ICONS`.**
 
 Only development builds read a `.env`, and only from the source folder, never the folder they're started from, and only its `TM_*` lines: an installed tuimail ignores it, so a `.env` in a folder you cloned can't change where your mail is kept.
 

@@ -3,9 +3,10 @@
 // in the background reach it as events on its queue (tmail_app_events), never by touching it.
 //
 // Chunk 10a (ORD-362): the state, the workers' events, the list, the reader, the sidebar, flags,
-// tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c). The composer, the setup form, the
-// palette, help, AI agents, signing in, the session's archive, links and attachments, and
-// notifications come in chunk 11.
+// tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
+// (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
+// attachments, and notifications come in the rest of chunk 11. The setup form, the palette, the
+// settings popup, the info panel, the undo list and the app's archive search aren't ported.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
@@ -274,6 +275,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
     tmail_app_previews, // account (by id): folders, uids, previews
     tmail_app_failed,   // error
+    tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_quit,
 };
 struct tmail_app_event {
@@ -291,8 +293,14 @@ struct tmail_app_event {
     struct tmail_u32s uids;
     struct tmail_bufs previews;
     struct buf error;
+    struct tmail_agent_request request;
+    struct tmail_agent_reply *reply;
 };
+// An event of kind, owning nothing more yet.
+void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
 void tmail_app_event_free(struct tmail_app_event *e);
+// Puts e on the app's queue q, or frees it if the queue is closed.
+void tmail_app_post(struct platform_queue *q, struct tmail_app_event *e);
 
 // What was asked of a worker, as tests see it.
 struct tmail_app_sent {
@@ -330,6 +338,7 @@ struct tmail_app {
     uint64_t confirm_at;
     uint64_t next_job;
     struct tmail_app_sent sent;
+    struct tmail_agent_listener *agents; // listening for AI agents
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
@@ -360,6 +369,8 @@ struct tmail_app {
     bool has_change;
     bool has_status;
     bool pending_g;
+    bool agents_failed; // listening for agents failed, and was said
+    bool release_ready; // at-update said a new release is ready (release.rs)
     bool quit;
     bool demo;
 };
@@ -558,6 +569,34 @@ void tmail_ui_push(struct tui_text *text, struct allocator *a, const struct tui_
 void tmail_ui_sidebar(struct tmail_ui *u, struct tui_rect area);
 void tmail_ui_list(struct tmail_ui *u, struct tui_rect area);
 void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);
+
+// --- AI agents (app_agents.c) ------------------------------------------------------------------------
+
+// Listens for agents while the agents setting is on and there's a data folder, else stops.
+void tmail_app_listen_for_agents(struct tmail_app *app);
+// Whether agents are let in now: listening, and the setting still on in settings.toml (another
+// tuimail, or a hand edit, may have turned it off since). Off there is off here too, and
+// listening stops at the next tick.
+bool tmail_app_agents_allowed(struct tmail_app *app);
+// Answers an agent's request (reply: the caller's reference stays the caller's).
+void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *request, struct tmail_agent_reply *reply);
+// An agent's request from the queue: release_ready, else answered if agents are let in.
+void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e);
+// A folder of another user's, a shared or a public namespace (tmail_imap_foreign): agents see and
+// change only the user's own.
+bool tmail_app_foreign(const struct tmail_app *app, size_t i, str folder);
+// The message an agent's id names, if it's still that one here (out's folder then owned by it).
+bool tmail_app_agent_key(struct tmail_app *app, str id, struct tmail_key *out);
+// An agent's id for a message, appended.
+void tmail_app_agent_id(struct tmail_app *app, size_t i, str folder, uint32_t uid, struct buf *out);
+// The account an agent names, by its name or address; false with why appended.
+bool tmail_app_agent_account(const struct tmail_app *app, str name, size_t *out, struct buf *why);
+// The folder of account i an agent names, by its role, server name or name: its server name
+// appended to out; false with why appended.
+bool tmail_app_agent_folder(const struct tmail_app *app, size_t i, str name, struct buf *out, struct buf *why);
+// Asks the server for the older mail of folders (account and folder; uid unused) an agent's
+// search came to the end of, or for the mail of one never opened here; whether any has more.
+bool tmail_app_fetch_older_for_agent(struct tmail_app *app, const struct tmail_keys *folders);
 
 #endif
 
