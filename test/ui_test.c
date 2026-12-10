@@ -688,10 +688,13 @@ static void the_info_panel_names_the_repo_and_build(void) {
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
-    sqlite_world_memory();
     // The themes' names are kept for the process's life (alloc_process): the settings tab reads them.
     (void)tmail_theme_name(0);
     size_t before = alloc_live();
+    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
+    // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
+    // sqlite3_shutdown below.
+    sqlite_world_memory();
     text_is_cut_to_fit_with_an_ellipsis();
     an_emoji_drawn_wide_is_cut_as_wide();
     key_hints_show_their_keys_in_the_accent_color_and_fit_whole();

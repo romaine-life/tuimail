@@ -1032,11 +1032,14 @@ static void what_the_archive_has_comes_as_a_picker(void) {
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
-    sqlite_world_memory();
     // mbedTLS's PSA is set up once and kept, before what's counted: a sign-in's PKCE draws on it.
     struct error crypto;
     CHECK(netclient_crypto_start(&crypto) == status_ok);
     size_t before = alloc_live();
+    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
+    // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
+    // sqlite3_shutdown below.
+    sqlite_world_memory();
     the_inbox_opens_first_with_its_mail();
     reading_marks_read_and_keys_change_flags();
     delete_moves_to_trash_and_from_trash_asks_first();

@@ -512,8 +512,11 @@ static void addresses_complete_by_address_or_name(void) {
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
-    sqlite_world_memory();
     size_t before = alloc_live();
+    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
+    // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
+    // sqlite3_shutdown below.
+    sqlite_world_memory();
     tags_are_kept_with_the_flags_and_found_by_tag_words();
     a_cache_made_before_tags_gets_them();
     changes_are_kept_newest_first_for_a_while();
