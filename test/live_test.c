@@ -161,7 +161,9 @@ static bool live_next_within(struct live *l, enum tmail_event_kind kind, const c
             tmail_event_drop(out);
             return false;
         }
-        if (out->kind == kind && (folder == nullptr || str_eq(buf_str(&out->folder), str_from(folder)))) {
+        // A check says its folder with what it found.
+        str about = out->kind == tmail_event_synced ? buf_str(&out->synced.folder) : buf_str(&out->folder);
+        if (out->kind == kind && (folder == nullptr || str_eq(about, str_from(folder)))) {
             return true;
         }
         tmail_event_drop(out);
@@ -847,7 +849,6 @@ static void live_a_change_made_offline_reaches_the_server_once_back(str cert) {
 }
 
 int main(void) {
-    size_t before = alloc_live();
     struct buf cert;
     buf_init(&cert, A);
     if (!platform_env(platform_env_greenmail_cert, &cert) || cert.len == 0) {
@@ -858,6 +859,8 @@ int main(void) {
         live_a_change_made_offline_reaches_the_server_once_back(buf_str(&cert));
     }
     buf_drop(&cert);
-    CHECK(alloc_live() == before);
+    // Each worker runs on a detached thread, whose record platform frees only after the worker has
+    // said it ended, so a count here could catch one on its way out (as worker_test says). Base's
+    // report at exit, which waits for platform's threads first, checks this test for leaks.
     return check_end("live_test");
 }
