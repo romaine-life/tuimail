@@ -17,6 +17,8 @@ ix/netclient
 # One tuimail at a time (FP-17): the per-user lock its interactive run claims.
 ix/one-copy
 ix/platform
+# The sign-in's return from the browser, on the loopback (ORD-557).
+ix/serve
 # tuimail.db, on the world's SQLite with its memory from ix/base's heap.
 ix/sqlite-world
 # Unicode's letters, digits and lower case, for tags.

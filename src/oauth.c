@@ -298,121 +298,44 @@ enum status tmail_oauth_challenge(str verifier, struct buf *out, struct tmail_er
 
 // --- The listener on the loopback ---------------------------------------------------------------------
 
-enum status tmail_oauth_loopback(uint16_t *port, struct platform_tcp_listener listeners[2], size_t *count,
-                                 struct tmail_err *err) {
-    *count = 0;
-    *port = 0;
-    for (int tries = 0; tries < 20; tries++) {
-        uint16_t got = 0;
-        bool in_use = false;
-        struct error e;
-        if (platform_tcp_listen(0, &listeners[0], &got, &in_use, &e) != status_ok) {
-            tmail_fail(err, tmail_class_word(tmail_class_io, STR("Other")), "cannot listen for the browser: %s",
-                       e.text);
-            return status_failed;
-        }
-        uint16_t also = 0;
-        bool no_ipv6 = false;
-        if (platform_tcp_listen_v6(got, &listeners[1], &also, &in_use, &no_ipv6, &e) == status_ok) {
-            *port = got;
-            *count = 2;
-            return status_ok;
-        }
-        if (no_ipv6) {
-            *port = got;
-            *count = 1;
-            return status_ok;
-        }
-        // Taken there: another port.
-        platform_tcp_listener_close(&listeners[0]);
-    }
-    tmail_fail(err, tmail_class_word(tmail_class_io, STR("Other")),
-               "cannot listen for the browser: no port is free on both loopback addresses");
-    return status_failed;
-}
-
-// A platform stream as an io, for the browser's connections.
-STATUS static enum status oauth_stream_read(void *self, void *buffer, size_t cap, uint64_t ms, size_t *got,
-                                            struct tmail_err *err) {
-    const struct platform_stream *s = self;
-    enum platform_stream_failure why = platform_stream_other;
-    struct error e;
-    if (platform_stream_read_within(*s, buffer, cap, ms, got, &why, &e) != status_ok) {
-        tmail_fail_from(err, why == platform_stream_timed_out ? TMAIL_CLASS(timeout) : TMAIL_CLASS(other), &e);
-        return status_failed;
-    }
-    return status_ok;
-}
-
-STATUS static enum status oauth_stream_write(void *self, str bytes, uint64_t ms, struct tmail_err *err) {
-    const struct platform_stream *s = self;
-    enum platform_stream_failure why = platform_stream_other;
-    size_t sent = 0;
-    struct error e;
-    if (platform_stream_write_within(*s, bytes, ms, &sent, &why, &e) != status_ok) {
-        tmail_fail_from(err, why == platform_stream_timed_out ? TMAIL_CLASS(timeout) : TMAIL_CLASS(other), &e);
-        return status_failed;
-    }
-    return status_ok;
-}
-
 // How long the browser has to send its request, and to take the page.
 #define OAUTH_REQUEST_MS 10'000u
 // The most of a request's head read.
 #define OAUTH_MAX_HEAD (8u << 10)
+// Connections served at once: one that sends nothing (another program that sees the port) can't
+// keep the browser's return waiting.
+#define OAUTH_SERVED 16
 
-// The browser's page: plain text in HTML, nothing loaded. Write failures are ignored, as the
+enum status tmail_oauth_loopback(struct serve_server *server, serve_handler *handler, void *ctx,
+                                 struct tmail_err *err) {
+    struct serve_options o = {
+        .v6_too = true,
+        .max_head = OAUTH_MAX_HEAD,
+        .head_ms = OAUTH_REQUEST_MS,
+        .write_ms = OAUTH_REQUEST_MS,
+        .max_open = OAUTH_SERVED,
+        .thread = "tuimail-sign-in",
+    };
+    struct error e;
+    if (serve_start(server, &o, handler, ctx, &e) != status_ok) {
+        tmail_fail(err, tmail_class_word(tmail_class_io, STR("Other")), "cannot listen for the browser: %s", e.text);
+        return status_failed;
+    }
+    return status_ok;
+}
+
+// The browser's page: plain text in HTML, nothing loaded. A failure to write it is dropped, as the
 // browser may have gone.
-static void oauth_respond(struct tmail_io io, const char *status, const char *message) {
+static void oauth_page(struct serve_request *req, uint16_t status, const char *message) {
     struct buf body;
     buf_init(&body, alloc_heap());
     buf_format(&body,
                "<!doctype html><meta charset=utf-8><title>tuimail</title>"
                "<body style=\"font:16px system-ui;margin:4em auto;max-width:32em\"><p>%s</p>",
                message);
-    struct buf reply;
-    buf_init(&reply, alloc_heap());
-    buf_format(&reply,
-               "HTTP/1.1 %s\r\nContent-Type: text/html; charset=utf-8\r\n"
-               "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n"
-               "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-               status, body.len);
-    buf_put(&reply, buf_str(&body));
-    struct tmail_err ignored;
-    (void)io.write(io.self, buf_str(&reply), OAUTH_REQUEST_MS, &ignored);
-    buf_drop(&reply);
+    struct serve_field csp = {STR("Content-Security-Policy"), STR("default-src 'none'; style-src 'unsafe-inline'")};
+    serve_reply(req, status, STR("text/html; charset=utf-8"), buf_str(&body), &csp, 1);
     buf_drop(&body);
-}
-
-// Reads until the end of a request's head, at most max bytes, all within ms; a head the
-// connection ended before is what came.
-STATUS static enum status oauth_read_head(struct tmail_io io, size_t max, uint64_t ms, struct buf *head,
-                                          struct tmail_err *err) {
-    uint64_t deadline = platform_timer_ms() + ms;
-    char chunk[1024];
-    while (str_find(buf_str(head), STR("\r\n\r\n")) == head->len) {
-        uint64_t now = platform_timer_ms();
-        if (now >= deadline) {
-            tmail_fail(err, TMAIL_CLASS(timeout), "too slow");
-            return status_failed;
-        }
-        size_t got = 0;
-        if (io.read(io.self, chunk, sizeof chunk, deadline - now, &got, err) != status_ok) {
-            if (err->class.kind == tmail_class_timeout) {
-                tmail_fail(err, TMAIL_CLASS(timeout), "too slow");
-            }
-            return status_failed;
-        }
-        if (got == 0) {
-            break;
-        }
-        buf_put(head, (str){.ptr = chunk, .len = got});
-        if (head->len > max) {
-            tmail_fail(err, TMAIL_CLASS(other), "too long");
-            return status_failed;
-        }
-    }
-    return status_ok;
 }
 
 // The value of the first pair named name, or nullptr.
@@ -433,36 +356,20 @@ static void oauth_lossy(str bytes, struct buf *out) {
     }
 }
 
-enum status tmail_oauth_callback(struct tmail_io io, str state, enum tmail_oauth_return *answer, struct buf *text,
-                                 struct tmail_err *err) {
+enum status tmail_oauth_callback(str method, str target, str state, enum tmail_oauth_return *answer,
+                                 struct buf *text, uint16_t *status, const char **page, struct tmail_err *err) {
     *answer = tmail_oauth_not_ours;
-    struct buf raw;
-    buf_init(&raw, alloc_heap());
-    if (oauth_read_head(io, OAUTH_MAX_HEAD, OAUTH_REQUEST_MS, &raw, err) != status_ok) {
-        buf_drop(&raw);
-        return status_failed;
-    }
-    struct buf head;
-    buf_init(&head, alloc_heap());
-    oauth_lossy(buf_str(&raw), &head);
-    buf_drop(&raw);
-    str line = str_slice(buf_str(&head), 0, str_find(buf_str(&head), STR("\n")));
-    if (line.len > 0 && line.ptr[line.len - 1] == '\r') {
-        line.len--;
-    }
-    // "GET <target> HTTP/...", three words split at single spaces.
-    size_t one = str_find(line, STR(" "));
-    str method = str_slice(line, 0, one);
-    str rest = one < line.len ? str_slice(line, one + 1, line.len - one - 1) : STR("");
-    size_t two = str_find(rest, STR(" "));
-    str target = str_slice(rest, 0, two);
-    str version = two < rest.len ? str_slice(rest, two + 1, rest.len - two - 1) : STR("");
-    if (one == line.len || two == rest.len || !str_eq(method, STR("GET")) || str_find(version, STR(" ")) < version.len ||
-        !str_starts_with(version, STR("HTTP/"))) {
-        buf_drop(&head);
+    *status = 0;
+    *page = "";
+    if (!str_eq(method, STR("GET"))) {
         tmail_fail(err, TMAIL_CLASS(other), "not a request");
         return status_failed;
     }
+    // The target as String::from_utf8_lossy read the head: a byte that isn't UTF-8 as U+FFFD.
+    struct buf head;
+    buf_init(&head, alloc_heap());
+    oauth_lossy(target, &head);
+    target = buf_str(&head);
     str query = str_starts_with(target, STR("/?")) ? str_slice(target, 2, target.len - 2) : STR("");
     struct tmail_bufs names = {0};
     struct tmail_bufs values = {0};
@@ -471,17 +378,21 @@ enum status tmail_oauth_callback(struct tmail_io io, str state, enum tmail_oauth
     const struct buf *error = oauth_get(&names, &values, STR("error"));
     const struct buf *code = oauth_get(&names, &values, STR("code"));
     if (got_state == nullptr || !str_eq(buf_str(got_state), state)) {
-        oauth_respond(io, "404 Not Found", "Nothing here.");
+        *status = 404;
+        *page = "Nothing here.";
     } else if (error != nullptr) {
-        oauth_respond(io, "200 OK", "The sign-in didn't finish. You can close this tab.");
+        *status = 200;
+        *page = "The sign-in didn't finish. You can close this tab.";
         const struct buf *description = oauth_get(&names, &values, STR("error_description"));
         buf_put(text, STR("the sign-in was refused: "));
         tmail_one_line(buf_str(description != nullptr ? description : error), 200, text);
         *answer = tmail_oauth_refused;
     } else if (code == nullptr || code->len == 0 || code->len > TMAIL_MAX_TOKEN) {
-        oauth_respond(io, "400 Bad Request", "No code came back.");
+        *status = 400;
+        *page = "No code came back.";
     } else {
-        oauth_respond(io, "200 OK", "Signed in to tuimail. You can close this tab and go back to your terminal.");
+        *status = 200;
+        *page = "Signed in to tuimail. You can close this tab and go back to your terminal.";
         buf_put(text, buf_str(code));
         *answer = tmail_oauth_code;
     }
@@ -492,10 +403,6 @@ enum status tmail_oauth_callback(struct tmail_io io, str state, enum tmail_oauth
 }
 
 // --- Waiting for the browser ------------------------------------------------------------------------------
-
-// Connections served at once: one that sends nothing (another program that sees the port) can't
-// keep the browser's return waiting.
-#define OAUTH_SERVED 16
 
 // What a connection brought back, or that the sign-in was given up.
 struct oauth_answer {
@@ -512,168 +419,48 @@ struct tmail_sign_in {
     struct buf verifier;
     struct buf state;
     struct buf redirect;
-    uint16_t port;
-    struct platform_tcp_listener listeners[2];
-    size_t listening;
-    struct platform_thread *acceptors[2];
-    size_t accepting;
-    // The connections being served, each on a thread of its own, and whether the wait is over.
-    struct platform_mutex lock;
-    struct platform_cond idle;
-    size_t serving;
-    bool used[OAUTH_SERVED];
-    struct platform_stream open[OAUTH_SERVED];
-    bool over;
+    struct serve_server server; // the browser's listener
+    bool listening;
     bool torn_down;
     struct platform_queue *answers; // struct oauth_answer
-};
-
-struct oauth_serve {
-    struct tmail_sign_in *s;
-    size_t slot;
 };
 
 static void oauth_answer_drop(struct oauth_answer *a) {
     tmail_secret_drop(&a->text);
 }
 
-static void oauth_serve_run(void *arg) {
-    struct oauth_serve *job = arg;
-    struct tmail_sign_in *s = job->s;
-    size_t slot = job->slot;
-    ALLOC_DROP(alloc_heap(), job, 1);
-    struct platform_stream *stream = &s->open[slot];
-    struct tmail_io io = {.self = stream, .read = oauth_stream_read, .write = oauth_stream_write};
+// One request from the browser, on the listener's thread for its connection: answered, and what
+// it brought back passed to the wait.
+static void oauth_handle(void *ctx, struct serve_request *req) {
+    struct tmail_sign_in *s = ctx;
     struct oauth_answer a = {.what = tmail_oauth_not_ours};
     buf_init(&a.text, alloc_heap());
+    uint16_t status = 0;
+    const char *page = "";
     struct tmail_err err;
-    if (tmail_oauth_callback(io, buf_str(&s->state), &a.what, &a.text, &err) == status_ok &&
-        a.what != tmail_oauth_not_ours && platform_queue_send(s->answers, &a)) {
-        buf_init(&a.text, alloc_heap());
+    if (tmail_oauth_callback(req->method, req->target, buf_str(&s->state), &a.what, &a.text, &status, &page,
+                             &err) != status_ok) {
+        serve_close(req);
+    } else {
+        oauth_page(req, status, page);
+        if (a.what != tmail_oauth_not_ours && platform_queue_send(s->answers, &a)) {
+            buf_init(&a.text, alloc_heap());
+        }
     }
     oauth_answer_drop(&a);
-    platform_mutex_lock(&s->lock);
-    platform_stream_close(stream);
-    s->used[slot] = false;
-    s->serving--;
-    if (s->serving == 0) {
-        platform_cond_broadcast(&s->idle);
-    }
-    platform_mutex_unlock(&s->lock);
 }
 
-struct oauth_accept {
-    struct tmail_sign_in *s;
-    struct platform_tcp_listener *listener;
-};
-
-// Takes one listener's connections until it's stopped, each served on a thread of its own: at
-// most OAUTH_SERVED at once, past which a connection is closed unread.
-static void oauth_accept_run(void *arg) {
-    struct oauth_accept *job = arg;
-    struct tmail_sign_in *s = job->s;
-    struct platform_tcp_listener *listener = job->listener;
-    ALLOC_DROP(alloc_heap(), job, 1);
-    for (;;) {
-        struct platform_stream stream;
-        struct error e;
-        if (platform_tcp_accept(listener, &stream, &e) != status_ok) {
-            platform_mutex_lock(&s->lock);
-            bool over = s->over;
-            platform_mutex_unlock(&s->lock);
-            if (over) {
-                return;
-            }
-            // A connection that failed as it came (or the OS out of sockets for a moment): wait on,
-            // not in a tight loop.
-            platform_retry_pause_ms(50);
-            continue;
-        }
-        platform_mutex_lock(&s->lock);
-        size_t slot = OAUTH_SERVED;
-        for (size_t i = 0; i < OAUTH_SERVED && !s->over; i++) {
-            if (!s->used[i]) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == OAUTH_SERVED) {
-            platform_mutex_unlock(&s->lock);
-            platform_stream_close(&stream);
-            continue;
-        }
-        s->used[slot] = true;
-        s->open[slot] = stream;
-        s->serving++;
-        platform_mutex_unlock(&s->lock);
-        struct oauth_serve *serve = ALLOC(alloc_heap(), struct oauth_serve, 1);
-        *serve = (struct oauth_serve){.s = s, .slot = slot};
-        struct platform_thread *t = nullptr;
-        if (platform_thread_start(oauth_serve_run, serve, (size_t)256 * 1024, "tuimail-sign-in", &t, &e) !=
-            status_ok) {
-            ALLOC_DROP(alloc_heap(), serve, 1);
-            platform_mutex_lock(&s->lock);
-            platform_stream_close(&s->open[slot]);
-            s->used[slot] = false;
-            s->serving--;
-            if (s->serving == 0) {
-                platform_cond_broadcast(&s->idle);
-            }
-            platform_mutex_unlock(&s->lock);
-            continue;
-        }
-        platform_thread_detach(t);
-    }
-}
-
-// Starts taking the browser's connections.
-STATUS static enum status oauth_accepting(struct tmail_sign_in *s, struct tmail_err *err) {
-    for (size_t i = 0; i < s->listening; i++) {
-        struct oauth_accept *job = ALLOC(alloc_heap(), struct oauth_accept, 1);
-        *job = (struct oauth_accept){.s = s, .listener = &s->listeners[i]};
-        struct error e;
-        if (platform_thread_start(oauth_accept_run, job, (size_t)256 * 1024, "tuimail-sign-in-listen",
-                                  &s->acceptors[i], &e) != status_ok) {
-            ALLOC_DROP(alloc_heap(), job, 1);
-            tmail_fail_from(err, TMAIL_CLASS(other), &e);
-            return status_failed;
-        }
-        s->accepting = i + 1;
-    }
-    return status_ok;
-}
-
-// Ends the wait: the listeners stop, the connections being served end, and their threads are
-// waited for.
+// Ends the wait: the listener stops, the connections being served end and are waited for, and an
+// answer none took is dropped.
 static void oauth_tear_down(struct tmail_sign_in *s) {
     if (s->torn_down) {
         return;
     }
     s->torn_down = true;
-    platform_mutex_lock(&s->lock);
-    s->over = true;
-    for (size_t i = 0; i < OAUTH_SERVED; i++) {
-        if (s->used[i]) {
-            platform_stream_shutdown(s->open[i]);
-        }
+    if (s->listening) {
+        serve_stop(&s->server);
+        s->listening = false;
     }
-    platform_mutex_unlock(&s->lock);
-    for (size_t i = 0; i < s->listening; i++) {
-        platform_tcp_listener_stop(&s->listeners[i]);
-    }
-    for (size_t i = 0; i < s->accepting; i++) {
-        platform_thread_join(s->acceptors[i]);
-    }
-    s->accepting = 0;
-    platform_mutex_lock(&s->lock);
-    while (s->serving > 0) {
-        platform_cond_wait(&s->idle, &s->lock);
-    }
-    platform_mutex_unlock(&s->lock);
-    for (size_t i = 0; i < s->listening; i++) {
-        platform_tcp_listener_close(&s->listeners[i]);
-    }
-    s->listening = 0;
     struct oauth_answer a;
     while (platform_queue_try_recv(s->answers, &a)) {
         oauth_answer_drop(&a);
@@ -681,12 +468,8 @@ static void oauth_tear_down(struct tmail_sign_in *s) {
 }
 
 enum status tmail_sign_in_code(struct tmail_sign_in *s, uint64_t ms, struct buf *code, struct tmail_err *err) {
-    if (s->listening == 0 || s->torn_down) {
+    if (!s->listening || s->torn_down) {
         tmail_fail(err, TMAIL_CLASS(other), "no listener");
-        return status_failed;
-    }
-    if (oauth_accepting(s, err) != status_ok) {
-        oauth_tear_down(s);
         return status_failed;
     }
     struct oauth_answer a = {0};
@@ -723,7 +506,7 @@ str tmail_sign_in_url(const struct tmail_sign_in *s) {
 }
 
 uint16_t tmail_sign_in_port(const struct tmail_sign_in *s) {
-    return s->port;
+    return s->server.port;
 }
 
 str tmail_sign_in_state(const struct tmail_sign_in *s) {
@@ -736,8 +519,6 @@ void tmail_sign_in_free(struct tmail_sign_in *s) {
     }
     oauth_tear_down(s);
     platform_queue_unref(s->answers);
-    platform_cond_finish(&s->idle);
-    platform_mutex_finish(&s->lock);
     buf_drop(&s->url);
     buf_drop(&s->client_id);
     tmail_secret_drop(&s->client_secret);
@@ -760,17 +541,20 @@ enum status tmail_sign_in_start(const struct tmail_oauth_client *client, str ema
     buf_init(&s->redirect, alloc_heap());
     buf_put(&s->client_id, client->id);
     buf_put(&s->client_secret, client->secret);
-    platform_mutex_init(&s->lock);
-    platform_cond_init(&s->idle);
     s->answers = platform_queue_new(alloc_heap(), sizeof(struct oauth_answer));
     s->torn_down = false;
-    if (tmail_oauth_loopback(&s->port, s->listeners, &s->listening, err) != status_ok ||
-        tmail_oauth_random_token(&s->verifier, err) != status_ok ||
+    // The state first: the listener's threads read it from the start.
+    if (tmail_oauth_random_token(&s->verifier, err) != status_ok ||
         tmail_oauth_random_token(&s->state, err) != status_ok) {
         tmail_sign_in_free(s);
         return status_failed;
     }
-    oauth_redirect(client->provider, s->port, &s->redirect);
+    s->listening = tmail_oauth_loopback(&s->server, oauth_handle, s, err) == status_ok;
+    if (!s->listening) {
+        tmail_sign_in_free(s);
+        return status_failed;
+    }
+    oauth_redirect(client->provider, s->server.port, &s->redirect);
     struct buf challenge;
     buf_init(&challenge, alloc_heap());
     if (tmail_oauth_challenge(buf_str(&s->verifier), &challenge, err) != status_ok) {

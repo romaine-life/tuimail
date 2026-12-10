@@ -7,6 +7,7 @@
 
 #include "authclient.h"
 #include "decl.h"
+#include "serve.h"
 #include "sqlite_world.h"
 #include "tui.h"
 
@@ -1393,10 +1394,11 @@ void tmail_oauth_parse_query(str query, struct tmail_bufs *names, struct tmail_b
 STATUS enum status tmail_oauth_random_token(struct buf *out, struct tmail_err *err);
 // PKCE's S256 challenge for verifier, appended.
 STATUS enum status tmail_oauth_challenge(str verifier, struct buf *out, struct tmail_err *err);
-// Listeners on both loopback addresses at one port (never a port another program holds on [::1],
-// where a browser may take localhost), or on 127.0.0.1 alone where there's no IPv6 loopback: how
-// many in *count, listeners[0] 127.0.0.1's.
-STATUS enum status tmail_oauth_loopback(uint16_t *port, struct platform_tcp_listener listeners[2], size_t *count,
+// The browser's listener (ix/serve) on both loopback addresses at one port (never a port another
+// program holds on [::1], where a browser may take localhost), or on 127.0.0.1 alone where there's
+// no IPv6 loopback (server->listening says which), each request handed to handler: its head read
+// within ten seconds and 8 KiB, the page written within ten, at most 16 served at once.
+STATUS enum status tmail_oauth_loopback(struct serve_server *server, serve_handler *handler, void *ctx,
                                         struct tmail_err *err);
 // What a request to the listener was.
 enum tmail_oauth_return : uint8_t {
@@ -1404,9 +1406,10 @@ enum tmail_oauth_return : uint8_t {
     tmail_oauth_code,     // the sign-in's return: text has the code
     tmail_oauth_refused,  // the provider's refusal: text says it
 };
-// Reads one request from the browser and answers it. Fails when it isn't a request, or takes too
-// long or too much.
-STATUS enum status tmail_oauth_callback(struct tmail_io io, str state, enum tmail_oauth_return *answer, struct buf *text,
+// A request from the browser, by its method and target as sent: the answer's status and its page's
+// words, and what it brought back. Fails, to be closed unanswered, when it isn't a GET.
+STATUS enum status tmail_oauth_callback(str method, str target, str state, enum tmail_oauth_return *answer,
+                                        struct buf *text, uint16_t *status, const char **page,
                                         struct tmail_err *err);
 // The code the browser brings back with the state, waiting at most ms; the listening ends after.
 STATUS enum status tmail_sign_in_code(struct tmail_sign_in *s, uint64_t ms, struct buf *code, struct tmail_err *err);
