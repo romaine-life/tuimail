@@ -1,11 +1,12 @@
 // relay/client.rs's and relay/pc.rs's tests carried over: a PC against the stand-in session.
-#include "../src/tmail.h"
+#include "../src/app.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "check.h"
 #include "platform/core.h"
+#include "sqlite_world.h"
 #include "stand_in.h"
 
 #define A alloc_heap()
@@ -527,12 +528,141 @@ static void a_home_token_that_cant_be_had_is_said_so(void) {
     buf_drop(&token);
 }
 
+// --- A sign-in kept from before the session -------------------------------------------------------------
+
+// The session can't sign the account in until it's given a sign-in; once given one, it's online.
+static void answer_needs_a_sign_in(void *ctx, const struct tmail_to_session *m, struct stand_in_replies *out) {
+    (void)ctx;
+    if (m->kind != tmail_to_session_open && m->kind != tmail_to_session_credential) {
+        return;
+    }
+    struct tmail_from_session *reply = DECL_PUSH(*out, A);
+    tmail_from_session_init(reply, tmail_from_session_event, A);
+    buf_put(&reply->account, buf_str(&m->account));
+    reply->event.kind = tmail_event_state;
+    reply->event.state.kind = m->kind == tmail_to_session_open ? tmail_state_need_password : tmail_state_online;
+}
+
+// app.rs's offer_kept_sign_in, which the Rust didn't test: a PC's keychain sign-in from before the
+// session goes to the session once it can't sign the account in, and once the account is online
+// through it, the keychain keeps nothing for it.
+static void a_pcs_kept_sign_in_goes_to_the_session_and_leaves_the_keychain(void) {
+    if (!tmail_init_keychain()) {
+        (void)printf("a_pcs_kept_sign_in_goes_to_the_session_and_leaves_the_keychain: SKIPPED, no keychain\n");
+        return;
+    }
+    char email[80];
+    uint64_t r = 0;
+    struct error e;
+    CHECK(platform_random(&r, sizeof r, &e) == status_ok);
+    int len = snprintf(email, sizeof email, "tuimail-c-test-%llx@outlook.com", (unsigned long long)r);
+    struct tmail_account account;
+    tmail_account_init(&account, A);
+    struct buf *fields[] = {&account.email, &account.host, &account.smtp_host, &account.oauth_client_id};
+    const str values[] = {{email, (size_t)len}, STR("outlook.office365.com"), STR("smtp-mail.outlook.com"),
+                          STR("my-app")};
+    for (size_t k = 0; k < 4; k++) {
+        buf_drop(fields[k]);
+        buf_init(fields[k], A);
+        buf_put(fields[k], values[k]);
+    }
+    account.auth = tmail_auth_oauth2;
+    CHECK(tmail_oauth_built_in(&account));
+    struct buf id;
+    buf_init(&id, A);
+    tmail_account_id(&account, &id);
+    buf_put_byte(&id, 0);
+    struct buf key;
+    buf_init(&key, A);
+    tmail_token_key(str_from(id.ptr), &key);
+    struct tmail_err err;
+    if (tmail_keychain_set(buf_str(&key), STR("kept-refresh"), &err) != status_ok) {
+        (void)printf("a_pcs_kept_sign_in_goes_to_the_session_and_leaves_the_keychain: SKIPPED, no keychain in this "
+                     "session: %s\n",
+                     err.e.text);
+        decl_drop(&tmail_account_decl, &account);
+        buf_drop(&key);
+        buf_drop(&id);
+        return;
+    }
+    const char *const accounts[] = {id.ptr};
+    struct stand_in session;
+    stand_in_start(&session, accounts, 1, answer_needs_a_sign_in, nullptr);
+
+    struct tmail_store store;
+    tmail_store_in_memory(&store);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, A);
+    struct tmail_app app;
+    tmail_app_init(&app, A, &store, &settings, nullptr, 0, true, nullptr, false);
+    app.link = tmail_session_link_start(&session.address, stand_in_tokens());
+    (void)tmail_app_add_account(&app, &account);
+    CHECK(app.accounts.items[0].worker != nullptr && tmail_worker_is_remote(app.accounts.items[0].worker));
+
+    // Online, it says so, and the keychain's entry goes.
+    struct buf kept;
+    buf_init(&kept, A);
+    bool found = true;
+    bool said = false;
+    uint64_t end = platform_timer_ms() + STAND_IN_WAIT_MS;
+    while (platform_timer_ms() < end && (!said || found)) {
+        (void)tmail_app_wait_event(&app, 100);
+        said = said || (app.has_status && has(buf_str(&app.status.text), "its sign-in is the session's now"));
+        if (said && app.jobs.len == 0) {
+            buf_clear(&kept);
+            CHECK(tmail_keychain_get(buf_str(&key), &kept, &found, &err) == status_ok);
+        }
+    }
+    CHECK(said && !found);
+    CHECK(app.accounts.items[0].state.kind == tmail_state_online && !app.status.error);
+
+    // The session was told the account is open, then given the sign-in this PC kept.
+    struct tmail_to_session heard;
+    if (stand_in_next_heard(&session, &heard)) {
+        CHECK(heard.kind == tmail_to_session_open);
+        tmail_to_session_drop(&heard);
+    }
+    bool given = false;
+    while (!given && stand_in_next_heard(&session, &heard)) {
+        given = heard.kind == tmail_to_session_credential;
+        CHECK(!given || str_eq(buf_str(&heard.text), STR("kept-refresh")));
+        tmail_to_session_drop(&heard);
+    }
+    CHECK(given);
+
+    // Asked again, nothing is kept to offer: the account needs signing in, said once.
+    struct tmail_event again;
+    tmail_event_init(&again, tmail_event_state, A);
+    again.state.kind = tmail_state_need_password;
+    tmail_app_on_worker(&app, 0, &again);
+    CHECK(app.status.error && has(buf_str(&app.status.text), "needs you to sign in"));
+    CHECK(app.accounts.items[0].state.kind == tmail_state_need_password);
+
+    (void)tmail_keychain_delete(buf_str(&key), &err);
+    buf_drop(&kept);
+    tmail_app_drop(&app);
+    stand_in_stop(&session);
+    decl_drop(&tmail_account_decl, &account);
+    buf_drop(&key);
+    buf_drop(&id);
+}
+
 int main(void) {
     struct error e;
     CHECK(netclient_crypto_start(&e) == status_ok);
     // netclient keeps process-wide state from its first connection until exit: made before the count.
     what_a_pc_sends_reaches_the_session_and_its_answers_come_back();
+    // Unicode's patterns are compiled once and kept for the process's life (alloc_process), and so
+    // are the system's certificates, which an account's trust starts from.
+    (void)tmail_is_alphanumeric(0xE9);
+    struct netclient_tls_trust *trust = nullptr;
+    struct tmail_err err;
+    CHECK(tmail_tls_trust(STR(""), &trust, &err) == status_ok);
+    netclient_tls_trust_free(trust);
     size_t before = alloc_live();
+    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
+    // down goes back at the sqlite3_shutdown below (the app's store, in the kept sign-in's test).
+    sqlite_world_memory();
     addresses_are_tls_but_to_this_computer();
     what_a_pc_sends_reaches_the_session_and_its_answers_come_back();
     a_token_the_session_refuses_is_said_so();
@@ -542,6 +672,8 @@ int main(void) {
     a_pc_searches_and_reads_the_sessions_archive();
     a_pc_signs_in_to_the_session_with_its_home_token();
     a_home_token_that_cant_be_had_is_said_so();
+    a_pcs_kept_sign_in_goes_to_the_session_and_leaves_the_keychain();
+    CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("relay_link_test");
 }
