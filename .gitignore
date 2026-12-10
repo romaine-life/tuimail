@@ -1,8 +1,5 @@
-/target
-
-# Your data: accounts, the mail cache, settings (when TM_DATA_DIR points here).
-.env
-.tuimail/
+# Ammon's build.
+/out/
 
 # Local AI tool folders: never committed or published.
 /.agents/
@@ -11,4 +8,3 @@
 
 # macOS folder settings.
 .DS_Store
-/out/

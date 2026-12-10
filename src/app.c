@@ -671,7 +671,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     for (size_t i = 0; i < n; i++) {
         (void)tmail_app_add_account(app, &accounts[i]);
     }
-    // No accounts: the setup form opens (chunk 11).
+    // No accounts: the list says where they're added (there's no setup form, ORD-362).
     if (app->accounts.len > 0) {
         tmail_app_place_set(app, false, 0, tmail_app_inbox(&app->accounts.items[0]));
         tmail_app_sync_sidebar(app);
