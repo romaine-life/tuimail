@@ -6,10 +6,11 @@
 // tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
 // (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
 // attachments, notifications and the ? popup with its settings tab come in the rest of chunk 11.
-// The setup form, the palette, the info panel and the app's archive search aren't ported yet.
+// The setup form, the info panel and the app's archive search aren't ported yet.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
+#include "fzt.h"
 #include "language.h"
 #include "tmail.h"
 #include "tui_event.h"
@@ -528,6 +529,25 @@ struct tmail_command {
 extern const struct tmail_command tmail_commands[];
 extern const size_t tmail_commands_len;
 
+// The command named name, or nullptr.
+const struct tmail_command *tmail_command_find(str name);
+
+// --- The command palette (palette.c) ------------------------------------------------------------------
+
+// What the palette's box shows.
+enum tmail_palette_kind : uint8_t {
+    tmail_palette_open,   // fzt's menu
+    tmail_palette_failed, // why fzt refused the menu or a key: any key closes it
+};
+struct tmail_palette {
+    enum tmail_palette_kind kind;
+    struct fzt_host host;        // open
+    struct fzt_host_frame frame; // open: what fzt last said to draw
+    uint16_t width;              // open: the size fzt lays it out for, the rows' area
+    uint16_t height;
+    struct buf why; // failed
+};
+
 // --- The ? popup (app_help.c) -------------------------------------------------------------------------
 
 // Its tabs: every key, and the settings.
@@ -670,6 +690,7 @@ struct tmail_app {
     struct tmail_app_appends appends; // appends waiting for the server, by id
     struct tmail_picker *picker;
     struct tmail_help help; // when has_help: the ? popup
+    struct tmail_palette *palette; // the command palette, when it's open
     enum tui_notify_code *notify_code; // the run's backend's, set again with the setting (nullptr: none)
     struct tmail_confirm *confirm;
     uint64_t confirm_at;
@@ -709,6 +730,8 @@ struct tmail_app {
     struct tmail_settings settings;
     struct tmail_icons icons;
     uint16_t reader_width; // from the last frame
+    uint16_t palette_width;  // the palette's rows' area in the last frame
+    uint16_t palette_height;
     uint16_t reader_rows;
     uint16_t list_rows;
     bool has_data_dir;
@@ -756,6 +779,25 @@ void tmail_app_restart_if_due(struct tmail_app *app);
 // app until it quits; then gives the terminal back as it was. app->restart says whether it quit
 // for a new release.
 STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
+
+// --- The command palette (palette.c) ----------------------------------------------------------------
+
+// Why the command can't run now (said in the menu and when picked), or "" when it can.
+str tmail_command_unavailable(const struct tmail_app *app, const struct tmail_command *command);
+// The menu for fzt: a folder for each group, the commands that can run first, the rest saying why
+// not. JSON, which fzt reads as the YAML it is. Appended.
+void tmail_palette_menu(const struct tmail_app *app, struct buf *out);
+// A key press for fzt, if it's one fzt takes; tmail_fzt_key_drop gives it back.
+bool tmail_fzt_key(struct tui_key_event key, struct fzt_key_event *out);
+void tmail_fzt_key_drop(struct fzt_key_event *k);
+// `/`, or `Ctrl-p` while writing: fzt's search over every command, those that can't run now saying
+// why.
+void tmail_app_open_palette(struct tmail_app *app);
+// A key while it's open: fzt's, then the command picked runs.
+void tmail_app_on_palette_key(struct tmail_app *app, struct tui_key_event key);
+void tmail_app_palette_close(struct tmail_app *app);
+// After a frame: the palette laid out again for a new size of its rows' area.
+void tmail_app_palette_resize(struct tmail_app *app);
 
 // --- The ? popup (app_help.c) ---------------------------------------------------------------------
 
@@ -990,6 +1032,10 @@ struct tui_rect tmail_ui_centered(struct tui_rect area, uint16_t width, uint16_t
 void tmail_ui_paragraph(struct tmail_ui *u, struct tui_text *text, struct tui_rect area, uint16_t scroll);
 // A line of the n spans pushed onto text.
 void tmail_ui_push(struct tui_text *text, struct allocator *a, const struct tui_span *spans, size_t n);
+// The command palette's rows' area in a window of area: what fzt lays the menu out for.
+struct tui_rect tmail_ui_palette_rows(const struct tmail_colors *c, struct tui_rect area);
+// fzt's frame as the palette draws it in inner: the search line, then the rows.
+void tmail_ui_palette_open(struct tmail_ui *u, const struct fzt_host_frame *fzt, struct tui_rect inner);
 void tmail_ui_sidebar(struct tmail_ui *u, struct tui_rect area);
 void tmail_ui_list(struct tmail_ui *u, struct tui_rect area);
 void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);

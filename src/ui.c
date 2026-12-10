@@ -1,6 +1,6 @@
 // Drawing (ui/mod.rs): the sidebar of accounts and folders, the message list, the message being
 // read and the popups, laid out as tuigram's panes (round-bordered boxes, the one with the keys
-// lit). The composer, the ? popup and setup are chunk 11; the palette is still to come (ORD-362).
+// lit). The composer, the ? popup, the palette and setup are chunk 11 (ORD-362).
 #include "app.h"
 
 #include "decl.h"
@@ -577,12 +577,12 @@ static str ui_hints(const struct tmail_app *app) {
             return STR("`Enter` attach · `Esc` cancel");
         }
     }
-    if (app->picker != nullptr || app->has_help || app->confirm != nullptr) {
+    if (app->picker != nullptr || app->has_help || app->confirm != nullptr || app->palette != nullptr) {
         return STR("");
     }
     if (app->composer != nullptr) {
-        // The palette and Ctrl-e's editor aren't ported (ORD-362).
-        return STR("`Tab` next field · `Ctrl-s` send · `Ctrl-d` save draft · `Ctrl-o` attach · `Esc` close");
+        // Ctrl-e's editor is dropped (ORD-362).
+        return STR("`Ctrl-p` commands · `Tab` next field · `Ctrl-s` send · `Ctrl-d` save draft · `Ctrl-o` attach · `Esc` close");
     }
     switch (app->focus) {
     case tmail_focus_sidebar:
@@ -1201,6 +1201,174 @@ static void ui_help(struct tmail_ui *u, struct tui_rect area) {
     tmail_ui_scrollbar(u, popup, max, at);
 }
 
+// --- The command palette (ui/palette.rs) ---------------------------------------------------------------
+
+// The palette's box in a window of area.
+static struct tui_rect ui_palette_box(struct tui_rect area) {
+    uint16_t width = area.width > 4 ? (uint16_t)(area.width - 4) : 0;
+    uint16_t height = area.height > 2 ? (uint16_t)(area.height - 2) : 0;
+    return tmail_ui_centered(area, width < 100 ? width : 100, height < 26 ? height : 26);
+}
+
+// The rows' part of the box: below its border, the search line and a blank line.
+struct tui_rect tmail_ui_palette_rows(const struct tmail_colors *c, struct tui_rect area) {
+    struct tui_block block = tmail_ui_bordered(true, c);
+    struct tui_rect inner = tui_block_inner(&block, ui_palette_box(area));
+    uint16_t below = inner.height < 2 ? inner.height : 2;
+    inner.y = (uint16_t)(inner.y + below);
+    inner.height = (uint16_t)(inner.height - below);
+    return inner;
+}
+
+static bool ui_has_index(const struct fzt_indexes *indices, size_t i) {
+    for (size_t k = 0; indices != nullptr && k < indices->len; k++) {
+        if (indices->items[k] == i) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// text (kept) as spans onto line, a span a character, the characters at indices (fzt's matches) lit.
+static void ui_lit(struct tui_line *line, str text, const struct fzt_indexes *indices, struct tui_style style,
+                   struct tui_style matched) {
+    size_t at = 0;
+    for (size_t i = 0; at < text.len; i++) {
+        size_t start = at;
+        (void)tmail_utf8_next(text, &at);
+        tui_line_push(line, tui_span_styled(str_slice(text, start, at - start), ui_has_index(indices, i) ? matched : style));
+    }
+}
+
+// fzt's menu: its search line, then the rows it says to draw, the picked one on the selected color.
+void tmail_ui_palette_open(struct tmail_ui *u, const struct fzt_host_frame *fzt, struct tui_rect inner) {
+    const struct tmail_colors *c = &u->app->colors;
+    size_t width = inner.width;
+    struct tui_style dim = tmail_ui_fg(c->dim);
+    const struct fzt_prompt_state *prompt = &fzt->prompt;
+    struct tui_text text;
+    tui_text_init(&text, u->a);
+    struct tui_line search;
+    tui_line_init(&search, u->a);
+    tui_line_push(&search, tui_span_styled(STR(" › "), tmail_ui_fg(c->accent)));
+    for (size_t i = 0; i < prompt->scope_path.len; i++) {
+        struct buf scope;
+        buf_init(&scope, u->a);
+        buf_put(&scope, fzt_str(&prompt->scope_path.items[i]));
+        buf_put(&scope, STR(" › "));
+        tui_line_push(&search, tui_span_styled(tmail_ui_keep_buf(u, &scope), dim));
+    }
+    str query = fzt_str(&prompt->query);
+    if (query.len == 0) {
+        str hint = fzt_str(&prompt->hint);
+        tui_line_push(&search, tui_span_styled(hint.len == 0 ? STR("type to find a command") : tmail_ui_keep(u, hint), dim));
+    } else {
+        tui_line_push(&search, tui_span(tmail_ui_keep(u, query)));
+        tui_line_push(&search, tui_span_styled(tmail_ui_keep(u, fzt_str(&prompt->ghost)), dim));
+    }
+    tui_text_push_line(&text, search);
+    tmail_ui_paragraph(u, &text, tui_rect(inner.x, inner.y, inner.width, inner.height < 1 ? inner.height : 1), 0);
+
+    uint16_t below = inner.height < 2 ? inner.height : 2;
+    struct tui_rect rows = tui_rect(inner.x, (uint16_t)(inner.y + below), inner.width, (uint16_t)(inner.height - below));
+    const struct fzt_visible_rows *visible = &fzt->rows;
+    size_t name_width = 0;
+    size_t selected = 0;
+    for (size_t i = 0; i < visible->len; i++) {
+        const struct fzt_visible_row *row = &visible->items[i];
+        size_t depth = row->depth > 0 ? (size_t)row->depth : 0;
+        size_t w = depth * 2 + 2 + tmail_cols(fzt_str(&row->name));
+        name_width = w > name_width ? w : name_width;
+        if (row->is_selected && selected == 0) {
+            selected = i;
+        }
+    }
+    name_width = (name_width < width / 2 ? name_width : width / 2) + 2;
+    size_t height = rows.height;
+    size_t skip = selected + 1 > height ? selected + 1 - height : 0;
+    struct tui_style matched = tmail_ui_bold(c->accent);
+    tui_text_init(&text, u->a);
+    for (size_t i = skip; i < visible->len && i < skip + height; i++) {
+        const struct fzt_visible_row *row = &visible->items[i];
+        size_t depth = row->depth > 0 ? (size_t)row->depth : 0;
+        struct buf lead;
+        buf_init(&lead, u->a);
+        buf_put_byte(&lead, ' ');
+        for (size_t d = 0; d < depth; d++) {
+            buf_put(&lead, STR("  "));
+        }
+        buf_put(&lead, row->is_folder ? STR("▸ ") : STR("  "));
+        size_t lead_cols = tmail_cols(buf_str(&lead));
+        size_t room = name_width > lead_cols ? name_width - lead_cols : 0;
+        struct buf name;
+        buf_init(&name, u->a);
+        tmail_pad(fzt_str(&row->name), room, &name);
+        struct buf description;
+        buf_init(&description, u->a);
+        tmail_fit(fzt_str(&row->description), width > name_width + 1 ? width - name_width - 1 : 0, &description);
+        // What the query matched, as fzt scores it: the C fzt's rows don't carry it (ORD-362).
+        struct fzt_index_lists found = {0};
+        if (query.len > 0) {
+            struct fzt_strings fields = {0};
+            fzt_strings_push(&fields, fzt_str(&row->name));
+            fzt_strings_push(&fields, fzt_str(&row->description));
+            struct fzt_score score;
+            if (!fzt_score_item(&fields, query, nullptr, nullptr, &score, &found)) {
+                fzt_index_lists_drop(&found);
+                found = (struct fzt_index_lists){0};
+            }
+            fzt_strings_drop(&fields);
+        }
+        struct tui_line line;
+        tui_line_init(&line, u->a);
+        tui_line_push(&line, tui_span(tmail_ui_keep_buf(u, &lead)));
+        ui_lit(&line, tmail_ui_keep_buf(u, &name), found.len > 0 ? &found.items[0] : nullptr, tmail_ui_fg(c->text),
+               matched);
+        ui_lit(&line, tmail_ui_keep_buf(u, &description), found.len > 1 ? &found.items[1] : nullptr, dim, matched);
+        fzt_index_lists_drop(&found);
+        if (row->is_selected) {
+            line.style = tui_style_bg(tui_style(), c->selected);
+        }
+        tui_text_push_line(&text, line);
+    }
+    tmail_ui_paragraph(u, &text, rows, 0);
+}
+
+// The palette's box over the window: fzt's menu, or why fzt refused it.
+static void ui_palette(struct tmail_ui *u, struct tui_rect window) {
+    const struct tmail_palette *palette = u->app->palette;
+    const struct tmail_colors *c = &u->app->colors;
+    struct tui_rect popup = ui_palette_box(window);
+    bool open = palette->kind == tmail_palette_open;
+    str hint = open ? STR(" `Enter` run · `→` into a folder · `←` out · `Esc` close ") : STR(" any key closes ");
+    struct ui_popup p;
+    ui_popup_start(u, &p, STR(""), hint);
+    tui_line_drop(&p.titles[0].line);
+    struct tui_span title = tui_span_styled(STR(" Commands "), tmail_ui_fg(c->accent));
+    p.titles[0] = ui_title(u->a, &title, 1, false, false);
+    p.block.style = tui_style_fg(p.block.style, c->text);
+    struct tui_rect inner = ui_popup_draw(u, &p, popup);
+    if (open) {
+        tmail_ui_palette_open(u, &palette->frame, inner);
+        return;
+    }
+    struct buf text;
+    buf_init(&text, u->a);
+    buf_put(&text, STR("The command palette couldn't open.\n\n"));
+    buf_put(&text, buf_str(&palette->why));
+    buf_put(&text, STR("\n\nEvery command still has its key: ? lists them."));
+    struct tmail_strs wrapped = {0};
+    tmail_wrap(tmail_ui_keep_buf(u, &text), inner.width, &wrapped);
+    struct tui_text lines;
+    tui_text_init(&lines, u->a);
+    for (size_t i = 0; i < wrapped.len; i++) {
+        struct tui_span span = tui_span(wrapped.items[i]);
+        tmail_ui_push(&lines, u->a, &span, 1);
+    }
+    tmail_strs_drop(&wrapped);
+    tmail_ui_paragraph(u, &lines, inner, 0);
+}
+
 void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf) {
     struct tmail_ui u = {.app = app, .buf = buf, .a = app->a};
     const struct tmail_colors *c = &app->colors;
@@ -1225,6 +1393,12 @@ void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf) {
     }
     if (app->has_help) {
         ui_help(&u, area);
+    }
+    struct tui_rect rows = tmail_ui_palette_rows(c, area);
+    app->palette_width = rows.width;
+    app->palette_height = rows.height;
+    if (app->palette != nullptr) {
+        ui_palette(&u, area);
     }
     if (app->confirm != nullptr) {
         ui_confirm(&u, area);

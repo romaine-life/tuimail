@@ -627,6 +627,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .keychain = keychain,
         .focus = tmail_focus_list,
         .reader_width = 80,
+        .palette_width = 60,
+        .palette_height = 20,
         .reader_rows = 20,
         .list_rows = 20,
         .demo = demo,
@@ -776,6 +778,7 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_groups_drop(&app->tagging);
     tmail_change_drop(&app->change);
     tmail_app_picker_close(app);
+    tmail_app_palette_close(app);
     tmail_app_confirm_close(app);
     confirms_drop(&app->deletes_waiting);
     buf_drop(&app->status.text);
@@ -892,6 +895,7 @@ static bool elapsed(uint64_t at, uint64_t ms) {
 }
 
 void tmail_app_after_draw(struct tmail_app *app) {
+    tmail_app_palette_resize(app);
     const struct tmail_app_reader *r = app->reader;
     if (r != nullptr && r->has_raw && !r->has_pending && r->width != app->reader_width) {
         tmail_app_render(app);

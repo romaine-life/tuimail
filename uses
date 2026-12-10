@@ -6,6 +6,8 @@ ix/auth-client
 ix/buildinfo
 # accounts.toml, settings.toml and the themes, read and written with ix/decl.
 ix/decl
+# The command palette: fzt's search over the commands, through its host session.
+ix/fzt
 # The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55).
 ix/language
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
@@ -24,6 +26,8 @@ ix/tui
 ix/uniseg
 # Outside code, by its name on the world's list (ix/ix release/outside.pin).
 pcre2
+# fzt reads the palette's menu as YAML.
+libyaml
 # tuimail.db's SQLite.
 sqlite
 # PKCE's SHA-256 (netclient_crypto_start sets it up), and wiping secrets.

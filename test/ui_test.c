@@ -621,6 +621,50 @@ static void the_settings_tab_turns_a_setting_over_and_picks_a_theme(void) {
     tmail_app_drop(&app);
 }
 
+// --- The command palette (ui/palette.rs's the_palette_draws_fzts_rows_with_the_picked_one_lit) -------
+
+static void the_palette_draws_fzts_rows_with_the_picked_one_lit(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    tmail_app_on_key(&app, tui_key_new(tui_char('/'), 0));
+    struct tui_buffer b;
+    drawn(&app, 100, 30, &b);
+    tui_buffer_drop(&b);
+    tmail_app_after_draw(&app); // laid out for the window's palette
+    const char *query = "reply";
+    for (size_t i = 0; query[i] != 0; i++) {
+        tmail_app_on_key(&app, tui_key_new(tui_char((unsigned char)query[i]), 0));
+    }
+    struct buf shown;
+    screen(&app, 100, 30, &shown);
+    CHECK(has(&shown, " Commands "));
+    CHECK(has(&shown, " › reply"));
+    size_t y = row_with(&shown, "reply to the sender");
+    CHECK(y != SIZE_MAX);
+    drawn(&app, 100, 30, &b);
+    uint16_t x = column_of(&b, (uint16_t)y, "reply");
+    CHECK(x != UINT16_MAX);
+    const struct tui_cell *cell = tui_buffer_cell(&b, x, (uint16_t)y);
+    CHECK(tui_color_eq(cell->fg, app.colors.accent)); // a matched letter is lit
+    CHECK(tui_color_eq(cell->bg, app.colors.selected)); // the picked row
+    tui_buffer_drop(&b);
+    buf_drop(&shown);
+    // Why fzt refused, until any key.
+    tmail_app_palette_close(&app);
+    struct tmail_palette *p = ALLOC_ZEROED(app.a, struct tmail_palette, 1);
+    p->kind = tmail_palette_failed;
+    buf_init(&p->why, app.a);
+    buf_put(&p->why, STR("fzt: loading menu: bad"));
+    app.palette = p;
+    screen(&app, 100, 30, &shown);
+    CHECK(has(&shown, "couldn't open") && has(&shown, "fzt: loading menu: bad"));
+    buf_drop(&shown);
+    tmail_app_on_key(&app, tui_key_new(tui_char('x'), 0));
+    CHECK(app.palette == nullptr);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -642,6 +686,7 @@ int main(void) {
     a_message_shows_its_headers_then_its_text();
     tags_show_under_the_date();
     the_help_lists_the_keys_then_the_settings();
+    the_palette_draws_fzts_rows_with_the_picked_one_lit();
     the_settings_tab_turns_a_setting_over_and_picks_a_theme();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
