@@ -679,6 +679,27 @@ void tmail_app_restart_if_due(struct tmail_app *app);
 // app until it quits; then gives the terminal back as it was. app->restart says whether it quit
 // for a new release.
 STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
+
+// The entry (entry.c, lib.rs's run): tuimail with its arguments; what it prints, and its exit code
+// (0, 1 for an error said on stderr, TMAIL_RESTART_EXIT_CODE to restart onto a new release).
+int tmail_main(const str *args, size_t count);
+// What the arguments ask for.
+enum tmail_entry : uint8_t {
+    tmail_entry_run,           // none: tuimail itself
+    tmail_entry_check,         // --check: where things are and what tuimail found
+    tmail_entry_mcp,           // mcp: an agent's MCP server
+    tmail_entry_mcp_demo,      // mcp --demo
+    tmail_entry_release_ready, // release-ready: at-update's word to the open tuimail
+    tmail_entry_help,          // -h, --help
+    tmail_entry_version,       // -V, --version
+};
+// false, with why appended to error, for an argument tuimail doesn't know.
+bool tmail_entry_parse(const str *args, size_t n, enum tmail_entry *out, struct buf *error);
+// tuimail --help, naming data_dir. Appended.
+void tmail_help_text(str data_dir, struct buf *out);
+// tuimail --check: where things are and what tuimail found. Appended.
+void tmail_check_text(str data_dir, const struct tmail_settings *settings, const struct tmail_account *accounts,
+                      size_t n, const struct tmail_bufs *warnings, bool keychain, struct buf *out);
 // Every so often: the status line's expiry, the message under a resting cursor, periodic checks.
 void tmail_app_on_tick(struct tmail_app *app);
 uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);

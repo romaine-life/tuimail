@@ -10,6 +10,8 @@ ix/decl
 ix/logline
 # TLS to mail servers and HTTP's token requests (netclient_tls: mbedTLS, the system's certificates).
 ix/netclient
+# One tuimail at a time (FP-17): the per-user lock its interactive run claims.
+ix/one-copy
 ix/platform
 # tuimail.db, on the world's SQLite with its memory from ix/base's heap.
 ix/sqlite-world
