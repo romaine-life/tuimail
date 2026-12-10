@@ -1334,22 +1334,56 @@ void tmail_ui_palette_open(struct tmail_ui *u, const struct fzt_host_frame *fzt,
     tmail_ui_paragraph(u, &text, rows, 0);
 }
 
-// The palette's box over the window: fzt's menu, or why fzt refused it.
+// The info panel's lines: each label dim, padded, then its value cut to fit.
+static void ui_info(struct tmail_ui *u, const struct buildinfo_lines *info, struct tui_rect inner) {
+    const struct tmail_colors *c = &u->app->colors;
+    size_t label_width = 0;
+    for (size_t i = 0; i < BUILDINFO_LINES; i++) {
+        size_t w = tmail_cols(info->line[i].label);
+        label_width = w > label_width ? w : label_width;
+    }
+    label_width += 2;
+    size_t room = inner.width > label_width + 1 ? inner.width - label_width - 1 : 0;
+    struct tui_text text;
+    tui_text_init(&text, u->a);
+    for (size_t i = 0; i < BUILDINFO_LINES; i++) {
+        struct buf label;
+        buf_init(&label, u->a);
+        buf_put_byte(&label, ' ');
+        tmail_pad(info->line[i].label, label_width, &label);
+        struct buf value;
+        buf_init(&value, u->a);
+        tmail_fit(info->line[i].value, room, &value);
+        struct tui_span spans[2] = {
+            tui_span_styled(tmail_ui_keep_buf(u, &label), tmail_ui_fg(c->dim)),
+            tui_span_styled(tmail_ui_keep_buf(u, &value), tmail_ui_fg(c->text)),
+        };
+        tmail_ui_push(&text, u->a, spans, 2);
+    }
+    tmail_ui_paragraph(u, &text, inner, 0);
+}
+
+// The palette's box over the window: fzt's menu, the info panel, or why fzt refused it.
 static void ui_palette(struct tmail_ui *u, struct tui_rect window) {
     const struct tmail_palette *palette = u->app->palette;
     const struct tmail_colors *c = &u->app->colors;
     struct tui_rect popup = ui_palette_box(window);
     bool open = palette->kind == tmail_palette_open;
+    bool info = palette->kind == tmail_palette_info;
     str hint = open ? STR(" `Enter` run · `→` into a folder · `←` out · `Esc` close ") : STR(" any key closes ");
     struct ui_popup p;
     ui_popup_start(u, &p, STR(""), hint);
     tui_line_drop(&p.titles[0].line);
-    struct tui_span title = tui_span_styled(STR(" Commands "), tmail_ui_fg(c->accent));
+    struct tui_span title = tui_span_styled(info ? STR(" tuimail ") : STR(" Commands "), tmail_ui_fg(c->accent));
     p.titles[0] = ui_title(u->a, &title, 1, false, false);
     p.block.style = tui_style_fg(p.block.style, c->text);
     struct tui_rect inner = ui_popup_draw(u, &p, popup);
     if (open) {
         tmail_ui_palette_open(u, &palette->frame, inner);
+        return;
+    }
+    if (info) {
+        ui_info(u, &palette->info, inner);
         return;
     }
     struct buf text;

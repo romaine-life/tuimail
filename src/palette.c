@@ -7,6 +7,8 @@
 
 #include "decl.h"
 
+#include <time.h>
+
 #define CMD_KEY(c) {.code = {.key = tui_key_char, .ch = (c)}}
 #define CMD_CTRL(c) {.code = {.key = tui_key_char, .ch = (c)}, .modifiers = TUI_KEY_CONTROL}
 
@@ -275,6 +277,9 @@ void tmail_app_palette_close(struct tmail_app *app) {
         fzt_host_frame_drop(&p->frame);
         fzt_host_drop(&p->host);
     }
+    if (p->kind == tmail_palette_info) {
+        buildinfo_lines_drop(&p->info);
+    }
     buf_drop(&p->why);
     ALLOC_DROP(app->a, p, 1);
     app->palette = nullptr;
@@ -299,6 +304,17 @@ void tmail_app_open_palette(struct tmail_app *app) {
     struct fzt_host_options options = {.width = app->palette_width, .height = app->palette_height};
     fzt_set(&options.title, STR("tuimail"));
     fzt_set(&options.frontend, STR("tuimail"));
+    // Info isn't in the menu: it's in fzt's `:` folder, with fzt's own (palette.rs's host_commands).
+    for (size_t i = 0; i < tmail_commands_len; i++) {
+        const struct tmail_command *command = &tmail_commands[i];
+        if (command->run == tmail_command_info) {
+            struct fzt_host_command *own = FZT_PUSH(&options.commands);
+            *own = (struct fzt_host_command){0};
+            fzt_set(&own->name, command->name);
+            fzt_set(&own->description, command->what);
+            fzt_set(&own->action, command->name);
+        }
+    }
     struct tmail_palette *p = ALLOC_ZEROED(app->a, struct tmail_palette, 1);
     p->kind = tmail_palette_open;
     buf_init(&p->why, app->a);
@@ -315,6 +331,17 @@ void tmail_app_open_palette(struct tmail_app *app) {
     }
     fzt_host_options_drop(&options);
     buf_drop(&menu);
+}
+
+void tmail_app_show_info(struct tmail_app *app) {
+    tmail_app_palette_close(app);
+    struct tmail_palette *p = ALLOC_ZEROED(app->a, struct tmail_palette, 1);
+    p->kind = tmail_palette_info;
+    buf_init(&p->why, app->a);
+    struct timespec now = {0};
+    (void)timespec_get(&now, TIME_UTC);
+    buildinfo_read(now, app->a, &p->info);
+    app->palette = p;
 }
 
 void tmail_app_on_palette_key(struct tmail_app *app, struct tui_key_event key) {

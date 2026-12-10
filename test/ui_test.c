@@ -665,6 +665,26 @@ static void the_palette_draws_fzts_rows_with_the_picked_one_lit(void) {
     tmail_app_drop(&app);
 }
 
+// ui/palette.rs's the_info_panel_names_the_repo_and_build, with buildinfo's lines for this build.
+static void the_info_panel_names_the_repo_and_build(void) {
+    struct tmail_app app;
+    app_new(&app);
+    tmail_app_show_info(&app);
+    struct buf shown;
+    screen(&app, 120, 30, &shown);
+    CHECK(has(&shown, " tuimail ") && has(&shown, "any key closes"));
+    str line = line_of(&shown, row_with(&shown, "Version"));
+    CHECK(str_find(line, buildinfo_version()) < line.len);
+    CHECK(row_with(&shown, "Repo") < row_with(&shown, "Checkout"));
+    buf_drop(&shown);
+    // Every size draws.
+    for (uint16_t width = 1; width <= 201; width += 50) {
+        screen(&app, width, (uint16_t)(width / 5 + 1), &shown);
+        buf_drop(&shown);
+    }
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -687,6 +707,7 @@ int main(void) {
     tags_show_under_the_date();
     the_help_lists_the_keys_then_the_settings();
     the_palette_draws_fzts_rows_with_the_picked_one_lit();
+    the_info_panel_names_the_repo_and_build();
     the_settings_tab_turns_a_setting_over_and_picks_a_theme();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);

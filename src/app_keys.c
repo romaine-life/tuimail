@@ -929,9 +929,11 @@ void tmail_app_run_command(struct tmail_app *app, str name) {
             handle_key(app, command->presses[i]);
         }
         break;
-    case tmail_command_search_archive:
     case tmail_command_info:
-        // The archive's search and the info panel are the next PRs (ORD-362).
+        tmail_app_show_info(app);
+        break;
+    case tmail_command_search_archive:
+        // The archive's search is the next PR (ORD-362).
         break;
     }
 }
