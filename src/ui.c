@@ -1,6 +1,6 @@
 // Drawing (ui/mod.rs): the sidebar of accounts and folders, the message list, the message being
 // read and the popups, laid out as tuigram's panes (round-bordered boxes, the one with the keys
-// lit). The composer, setup, the palette and the ? popup are chunk 11 (ORD-362).
+// lit). The composer, the ? popup and setup are chunk 11; the palette is still to come (ORD-362).
 #include "app.h"
 
 #include "decl.h"
@@ -577,7 +577,7 @@ static str ui_hints(const struct tmail_app *app) {
             return STR("`Enter` attach · `Esc` cancel");
         }
     }
-    if (app->picker != nullptr || app->confirm != nullptr) {
+    if (app->picker != nullptr || app->has_help || app->confirm != nullptr) {
         return STR("");
     }
     if (app->composer != nullptr) {
@@ -1035,6 +1035,172 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
     tmail_ui_paragraph(u, &lines, inner, 0);
 }
 
+// --- The ? popup -------------------------------------------------------------------------------------
+
+// Every command's keys, name (what the palette finds it by) and what it does, from the palette's
+// list: one with no key of its own is `/`.
+static void ui_key_lines(struct tmail_ui *u, struct tui_text *out) {
+    const struct tmail_colors *c = &u->app->colors;
+    size_t key_width = 0;
+    size_t name_width = 0;
+    for (size_t i = 0; i < tmail_commands_len; i++) {
+        str keys = tmail_commands[i].keys.len == 0 ? STR("/") : tmail_commands[i].keys;
+        size_t k = tmail_cols(keys);
+        size_t n = tmail_cols(tmail_commands[i].name);
+        key_width = k > key_width ? k : key_width;
+        name_width = n > name_width ? n : name_width;
+    }
+    for (size_t i = 0; i < tmail_commands_len; i++) {
+        const struct tmail_command *command = &tmail_commands[i];
+        struct buf keys;
+        buf_init(&keys, u->a);
+        buf_put_byte(&keys, ' ');
+        tmail_pad(command->keys.len == 0 ? STR("/") : command->keys, key_width, &keys);
+        buf_put(&keys, STR("  "));
+        struct buf name;
+        buf_init(&name, u->a);
+        tmail_pad(command->name, name_width, &name);
+        struct buf what;
+        buf_init(&what, u->a);
+        buf_put(&what, STR("  "));
+        buf_put(&what, command->what);
+        struct tui_span spans[3] = {
+            tui_span_styled(tmail_ui_keep_buf(u, &keys), tmail_ui_fg(c->accent)),
+            tui_span_styled(tmail_ui_keep_buf(u, &name), tmail_ui_fg(c->text)),
+            tui_span_styled(tmail_ui_keep_buf(u, &what), tmail_ui_fg(c->dim)),
+        };
+        tmail_ui_push(out, u->a, spans, 3);
+    }
+}
+
+// A settings row: the bar when it's the one selected (then on the selected color, and *cursor is
+// its line), its mark and its label.
+static void ui_setting(struct tmail_ui *u, struct tui_text *out, size_t row, str mark, str label, size_t *cursor) {
+    const struct tmail_colors *c = &u->app->colors;
+    bool chosen = row == u->app->help.selected;
+    struct tui_span spans[3] = {
+        chosen ? tui_span_styled(STR("▌"), tmail_ui_fg(c->accent)) : tui_span(STR(" ")),
+        tui_span_styled(mark, tmail_ui_fg(c->accent)),
+        tui_span_styled(label, tmail_ui_fg(c->text)),
+    };
+    if (chosen) {
+        *cursor = out->len;
+    }
+    tmail_ui_push(out, u->a, spans, 3);
+    if (chosen) {
+        out->lines[out->len - 1].style = tui_style_bg(tui_style(), c->selected);
+    }
+}
+
+static void ui_setting_heading(struct tmail_ui *u, struct tui_text *out, str text) {
+    struct tui_span span = tui_span_styled(text, tmail_ui_bold(u->app->colors.dim));
+    tmail_ui_push(out, u->a, &span, 1);
+}
+
+static str ui_check(bool on) {
+    return on ? STR(" [✓] ") : STR(" [ ] ");
+}
+
+// The settings tab; *cursor is the selected row's line.
+static void ui_settings_lines(struct tmail_ui *u, struct tui_text *out, size_t *cursor) {
+    const struct tmail_settings *s = &u->app->settings;
+    *cursor = 0;
+    ui_setting_heading(u, out, STR(" Reading"));
+    ui_setting(u, out, TMAIL_HELP_PREVIEW, ui_check(s->preview), STR("Show the message beside the list (wide windows)"),
+               cursor);
+    ui_setting(u, out, TMAIL_HELP_PREFER_PLAIN, ui_check(s->prefer_plain),
+               STR("Show plain text rather than HTML when a message has both"), cursor);
+    ui_setting(u, out, TMAIL_HELP_MARK_READ, ui_check(s->mark_read), STR("Mark messages read when they're shown"),
+               cursor);
+    ui_setting(u, out, TMAIL_HELP_THREADS, ui_check(s->threads), STR("Group conversations (threads)"), cursor);
+    tmail_ui_push(out, u->a, nullptr, 0);
+    ui_setting_heading(u, out, STR(" Asking first"));
+    ui_setting(u, out, TMAIL_HELP_CONFIRM_DELETE, ui_check(s->confirm_delete), STR("Before moving mail to Trash"),
+               cursor);
+    ui_setting(u, out, TMAIL_HELP_CONFIRM_SEND, ui_check(s->confirm_send), STR("Before sending"), cursor);
+    tmail_ui_push(out, u->a, nullptr, 0);
+    ui_setting_heading(u, out, STR(" New mail"));
+    ui_setting(u, out, TMAIL_HELP_NOTIFICATIONS, ui_check(s->notifications != tmail_notifications_off),
+               STR("Notifications (through the terminal)"), cursor);
+    tmail_ui_push(out, u->a, nullptr, 0);
+    ui_setting_heading(u, out, STR(" AI agents"));
+    ui_setting(u, out, TMAIL_HELP_AGENTS, ui_check(s->agents),
+               STR("Let AI agents read and sort your mail (tuimail mcp)"), cursor);
+    ui_setting(u, out, TMAIL_HELP_CONFIRM_AGENTS, ui_check(s->confirm_agents),
+               STR("Ask before each change an agent makes"), cursor);
+    tmail_ui_push(out, u->a, nullptr, 0);
+    ui_setting_heading(u, out, STR(" Theme"));
+    for (size_t i = 0; i < TMAIL_THEME_COUNT; i++) {
+        str mark = str_eq(tmail_theme_id(i), buf_str(&s->theme)) ? STR(" ● ") : STR(" ○ ");
+        ui_setting(u, out, TMAIL_HELP_THEMES + i, mark, tmail_theme_name(i), cursor);
+    }
+}
+
+static size_t ui_widest(const struct tui_text *text) {
+    size_t widest = 0;
+    for (size_t i = 0; i < text->len; i++) {
+        size_t w = tui_line_width(&text->lines[i]);
+        widest = w > widest ? w : widest;
+    }
+    return widest;
+}
+
+// The ? popup: a Keys and a Settings tab, the settings' scroll following the row selected.
+static void ui_help(struct tmail_ui *u, struct tui_rect area) {
+    struct tmail_app *app = u->app;
+    const struct tmail_colors *c = &app->colors;
+    struct tmail_help *menu = &app->help;
+    struct tui_text keys;
+    tui_text_init(&keys, u->a);
+    ui_key_lines(u, &keys);
+    struct tui_text settings;
+    tui_text_init(&settings, u->a);
+    size_t cursor = 0;
+    ui_settings_lines(u, &settings, &cursor);
+    size_t width = ui_widest(&keys) > ui_widest(&settings) ? ui_widest(&keys) : ui_widest(&settings);
+    width += 3;
+    width = width < area.width ? width : area.width;
+    size_t height = (keys.len > settings.len ? keys.len : settings.len) + 2;
+    height = height < area.height ? height : area.height;
+    struct tui_rect popup = tmail_ui_centered(area, (uint16_t)width, (uint16_t)height);
+    struct tui_style active = tui_style_bg(tmail_ui_bold(c->bg), c->accent);
+    struct tui_style idle = tmail_ui_fg(c->dim);
+    struct tui_span tabs[5] = {
+        tui_span(STR(" ")),
+        tui_span_styled(STR(" Keys "), menu->tab == tmail_help_keys ? active : idle),
+        tui_span(STR(" ")),
+        tui_span_styled(STR(" Settings "), menu->tab == tmail_help_settings ? active : idle),
+        tui_span(STR(" ")),
+    };
+    str hint = menu->tab == tmail_help_keys          ? STR(" `j k` scroll · `Tab` settings · `Esc` close ")
+               : menu->selected >= TMAIL_HELP_THEMES ? STR(" `Enter` use · `Tab` keys · `Esc` close ")
+                                                     : STR(" `Enter` on/off · `Tab` keys · `Esc` close ");
+    struct ui_popup p;
+    ui_popup_start(u, &p, STR(""), hint);
+    tui_line_drop(&p.titles[0].line);
+    p.titles[0] = ui_title(u->a, tabs, 5, false, false);
+    struct tui_rect inner = ui_popup_draw(u, &p, popup);
+    size_t rows = inner.height;
+    struct tui_text *lines = &keys;
+    size_t *scroll = &menu->scroll;
+    if (menu->tab == tmail_help_settings) {
+        lines = &settings;
+        scroll = &menu->settings_scroll;
+        size_t above = cursor > 0 ? cursor - 1 : 0;
+        *scroll = *scroll < above ? *scroll : above;
+        size_t cursor_end = menu->selected == TMAIL_HELP_LAST ? settings.len - 1 : cursor;
+        if (cursor_end >= *scroll + rows) {
+            *scroll = cursor_end + 1 - rows;
+        }
+    }
+    size_t max = lines->len > rows ? lines->len - rows : 0;
+    *scroll = *scroll < max ? *scroll : max;
+    size_t at = *scroll;
+    tui_text_drop(lines == &keys ? &settings : &keys);
+    tmail_ui_paragraph(u, lines, inner, (uint16_t)at);
+    tmail_ui_scrollbar(u, popup, max, at);
+}
+
 void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf) {
     struct tmail_ui u = {.app = app, .buf = buf, .a = app->a};
     const struct tmail_colors *c = &app->colors;
@@ -1056,6 +1222,9 @@ void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf) {
     }
     if (app->prompt != nullptr) {
         ui_prompt(&u, body);
+    }
+    if (app->has_help) {
+        ui_help(&u, area);
     }
     if (app->confirm != nullptr) {
         ui_confirm(&u, area);

@@ -2716,8 +2716,8 @@ void tmail_app_ask_agents(struct tmail_app *app) {
 }
 
 bool tmail_app_nothing_open(const struct tmail_app *app) {
-    // The composer and help come in chunk 11's later pieces.
-    return app->confirm == nullptr && app->prompt == nullptr && app->picker == nullptr;
+    return app->confirm == nullptr && app->composer == nullptr && app->prompt == nullptr && app->picker == nullptr &&
+           !app->has_help;
 }
 
 void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes) {

@@ -808,6 +808,10 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
         on_picker_key(app, key);
         return;
     }
+    if (app->has_help) {
+        tmail_app_on_help_key(app, key);
+        return;
+    }
     if (app->composer != nullptr) {
         // Ctrl-c closes it as Esc does.
         tmail_app_on_composer_key(app, ctrl && is_char(key, 'c') ? tui_key_new(tui_key_code(tui_key_esc), 0) : key);
@@ -848,7 +852,14 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_compose_new(app);
             return;
         }
-        // ? (help) is chunk 11's.
+        if (is_char(key, '?')) {
+            tmail_app_open_help(app, tmail_help_keys);
+            return;
+        }
+        if (is_char(key, 'O')) {
+            tmail_app_open_help(app, tmail_help_settings);
+            return;
+        }
     }
     if (key.code.key == tui_key_tab) {
         app->focus = app->focus == tmail_focus_sidebar                          ? tmail_focus_list
