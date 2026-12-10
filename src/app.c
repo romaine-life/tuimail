@@ -172,6 +172,9 @@ void tmail_confirm_drop(struct tmail_confirm *c) {
     buf_drop(&c->url);
     buf_drop(&c->asked_by);
     tmail_u32s_drop(&c->uids);
+    buf_drop(&c->subject);
+    tmail_bufs_drop(&c->recipients);
+    tmail_bufs_drop(&c->files);
 }
 
 static void confirms_drop(struct tmail_confirms *list) {
@@ -293,6 +296,12 @@ void tmail_app_event_free(struct tmail_app_event *e) {
             tmail_agent_reply_unref(e->reply);
         }
     }
+    if (e->has_draft) {
+        tmail_draft_drop(&e->draft);
+    }
+    tmail_kept_drop(&e->replying);
+    tmail_kept_drop(&e->draft_of);
+    tmail_addrs_drop(&e->to);
     buf_drop(&e->account);
     buf_drop(&e->error);
     buf_drop(&e->raw);
@@ -613,6 +622,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
         .archive_reads = {.a = a},
         .agent_unsubscribes = {.a = a},
         .agent_unsubscribed = {.a = a},
+        .appends = {.a = a},
     };
     *store = (struct tmail_store){0};
     *settings = (struct tmail_settings){0};
@@ -692,6 +702,9 @@ void tmail_app_drop(struct tmail_app *app) {
     if (app->agent_unsubscribed.a != nullptr) {
         ALLOC_DROP(app->agent_unsubscribed.a, app->agent_unsubscribed.items, app->agent_unsubscribed.cap);
     }
+    tmail_app_composer_close(app);
+    tmail_app_pending_drop(app);
+    tmail_app_appends_drop(&app->appends);
     for (size_t i = 0; i < app->accounts.len; i++) {
         struct tmail_app_account *acc = &app->accounts.items[i];
         if (acc->worker != nullptr) {
@@ -1010,7 +1023,7 @@ void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw) {
         buf_put(&r.folder, name);
         buf_put(&r.raw, raw);
         r.flags.seen = true;
-        r.id = ++app->next_append;
+        r.id = tmail_app_next_append(app, false, nullptr);
         r.retry = true; // made once the connection is back, if it's down
         tmail_app_send(app, i, &r);
     }
@@ -1100,6 +1113,14 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_unsubscribed:
         job_join(app, e->job);
         tmail_app_on_unsubscribed(app, e);
+        break;
+    case tmail_app_drafted:
+        job_join(app, e->job);
+        tmail_app_on_drafted(app, e);
+        break;
+    case tmail_app_sent:
+        job_join(app, e->job);
+        tmail_app_on_sent(app, e);
         break;
     case tmail_app_failed:
         tmail_app_error(app, buf_str(&e->error));
@@ -1243,6 +1264,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
         str raw = buf_str(&e->bytes);
         tmail_app_stored(STR("save_body"), tmail_store_save_body(&app->store, id, folder, e->uid, raw, &err), &err);
         tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, raw);
+        tmail_app_pending_downloaded(app, i, folder, e->uid, true, raw, STR(""));
         struct tmail_bufs folders = {0};
         struct tmail_u32s uids = {0};
         struct tmail_bufs raws = {0};
@@ -1263,6 +1285,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
     }
     case tmail_answer_gone:
         tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, STR(""));
+        tmail_app_pending_downloaded(app, i, folder, e->uid, false, STR(""), STR("This message is gone from the server"));
         if (reading) {
             buf_clear(&r->error);
             buf_put(&r->error, STR("This message is gone from the server"));
@@ -1271,6 +1294,7 @@ static void on_body(struct tmail_app *app, size_t i, struct tmail_event *e) {
         break;
     case tmail_answer_failed:
         tmail_app_agent_downloaded(app, i, folder, e->uid, e->answer, buf_str(&e->bytes));
+        tmail_app_pending_downloaded(app, i, folder, e->uid, false, STR(""), buf_str(&e->bytes));
         if (reading) {
             buf_clear(&r->error);
             put(&r->error, &e->bytes);
@@ -1380,7 +1404,7 @@ void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e)
         }
         break;
     case tmail_event_appended:
-        // What an append was for (a draft, a copy for Sent) is the composer's (chunk 11).
+        tmail_app_on_appended(app, e->id, e->failed, buf_str(&e->error));
         tmail_app_folder_changed(app, i, buf_str(&e->folder));
         break;
     case tmail_event_headers:

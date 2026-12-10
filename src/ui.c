@@ -314,6 +314,255 @@ static void ui_panes(struct tmail_ui *u, struct tui_rect body) {
     }
 }
 
+// --- The composer (ui/composer.rs) ------------------------------------------------------------------
+//
+// From, To, Cc, Bcc and Subject on a row each, the files to send, then the text; addresses offered
+// under the field being typed.
+
+enum : uint16_t { UI_LABEL = 9 }; // the labels' column
+
+// One line of spans in area, over style.
+static void ui_line_at(struct tmail_ui *u, const struct tui_span *spans, size_t n, struct tui_rect area,
+                       struct tui_style style) {
+    struct tui_text text;
+    tui_text_init(&text, u->a);
+    tmail_ui_push(&text, u->a, spans, n);
+    struct tui_paragraph p = tui_paragraph(&text);
+    p.style = style;
+    tui_paragraph_render(&p, area, u->buf);
+    tui_text_drop(&text);
+}
+
+static struct tui_textarea *ui_composer_input(struct tmail_composer *m, enum tmail_field f) {
+    switch (f) {
+    case tmail_field_to:
+        return &m->to;
+    case tmail_field_cc:
+        return &m->cc;
+    case tmail_field_bcc:
+        return &m->bcc;
+    case tmail_field_subject:
+        return &m->subject;
+    case tmail_field_body:
+        return &m->body;
+    case tmail_field_from:
+    case tmail_field_files:
+        return nullptr;
+    }
+    return nullptr;
+}
+
+static void ui_composer_from(struct tmail_ui *u, struct tui_rect value, bool focused, struct tui_style bg) {
+    const struct tmail_app *app = u->app;
+    const struct tmail_colors *c = &app->colors;
+    const struct tmail_composer *m = app->composer;
+    struct buf from;
+    buf_init(&from, u->a);
+    if (m->account < app->accounts.len) {
+        const struct tmail_account *account = &app->accounts.items[m->account].account;
+        str name = tmail_trim(buf_str(&account->display_name));
+        if (name.len == 0) {
+            buf_put(&from, buf_str(&account->email));
+        } else {
+            buf_format(&from, "%.*s <%.*s>", (int)name.len, name.ptr, (int)account->email.len, account->email.ptr);
+        }
+    }
+    struct buf fitted;
+    buf_init(&fitted, u->a);
+    tmail_fit(buf_str(&from), value.width, &fitted);
+    buf_drop(&from);
+    struct tui_span spans[2] = {
+        tui_span_styled(tmail_ui_keep_buf(u, &fitted), tmail_ui_fg(c->text)),
+        tui_span_styled(app->accounts.len > 1 && focused ? STR("  ← → another account") : STR(""),
+                        tmail_ui_fg(c->dim)),
+    };
+    ui_line_at(u, spans, 2, value, bg);
+}
+
+static void ui_composer_files(struct tmail_ui *u, struct tui_rect value, bool focused, struct tui_style bg) {
+    const struct tmail_app *app = u->app;
+    const struct tmail_colors *c = &app->colors;
+    const struct tmail_composer *m = app->composer;
+    size_t n = m->files.len * 2 + 1;
+    struct tui_span *spans = ALLOC(u->a, struct tui_span, n);
+    size_t used = 0;
+    for (size_t i = 0; i < m->files.len; i++) {
+        const struct tmail_draft_file *f = &m->files.items[i];
+        struct buf name;
+        struct buf size;
+        struct buf chip;
+        buf_init(&name, u->a);
+        buf_init(&size, u->a);
+        buf_init(&chip, u->a);
+        tmail_draft_file_name(f, &name);
+        tmail_size_said((size_t)tmail_draft_file_size(f), &size);
+        buf_format(&chip, " %.*s %.*s (%.*s) ", (int)app->icons.attachment.len, app->icons.attachment.ptr,
+                   (int)name.len, name.ptr, (int)size.len, size.ptr);
+        buf_drop(&name);
+        buf_drop(&size);
+        bool chosen = focused && i == m->attachment;
+        struct tui_style style =
+            chosen ? tui_style_bg(tmail_ui_fg(c->bg), c->accent) : tmail_ui_fg(c->text);
+        spans[used++] = tui_span_styled(tmail_ui_keep_buf(u, &chip), style);
+        spans[used++] = tui_span(STR(" "));
+    }
+    if (focused) {
+        spans[used++] = tui_span_styled(STR("x takes one off"), tmail_ui_fg(c->dim));
+    }
+    ui_line_at(u, spans, used, value, bg);
+    ALLOC_DROP(u->a, spans, n);
+}
+
+// The addresses offered for the word being typed, under its field (row).
+static void ui_composer_suggestions(struct tmail_ui *u, struct tui_rect area, struct tui_rect row) {
+    const struct tmail_colors *c = &u->app->colors;
+    const struct tmail_composer *m = u->app->composer;
+    size_t widest = 0;
+    struct buf shown;
+    buf_init(&shown, u->a);
+    for (size_t i = 0; i < m->suggestions.len; i++) {
+        buf_clear(&shown);
+        tmail_addr_display(&m->suggestions.items[i], &shown);
+        size_t cols = tmail_cols(buf_str(&shown));
+        widest = cols > widest ? cols : widest;
+    }
+    size_t width = widest + 4 < row.width ? widest + 4 : row.width;
+    width = width > 10 ? width : 10;
+    size_t below = (size_t)row.y + 1;
+    size_t height = m->suggestions.len + 2;
+    size_t room = area.height > below ? area.height - below : 0;
+    height = height < room ? height : room;
+    // Kept inside what's drawn on.
+    struct tui_rect whole = u->buf->area;
+    size_t right = (size_t)whole.x + whole.width;
+    width = (size_t)row.x + width <= right ? width : (row.x < right ? right - row.x : 0);
+    size_t bottom = (size_t)whole.y + whole.height;
+    height = below + height <= bottom ? height : (below < bottom ? bottom - below : 0);
+    if (width == 0 || height == 0) {
+        buf_drop(&shown);
+        return;
+    }
+    struct tui_rect popup = tui_rect(row.x, (uint16_t)below, (uint16_t)width, (uint16_t)height);
+    tui_clear_render(popup, u->buf);
+    struct tui_block block = tmail_ui_bordered(true, c);
+    block.style = tui_style_bg(tui_style(), c->panel);
+    struct tui_rect inner = tui_block_inner(&block, popup);
+    tui_block_render(&block, popup, u->buf);
+    struct tui_text lines;
+    tui_text_init(&lines, u->a);
+    for (size_t i = 0; i < m->suggestions.len; i++) {
+        buf_clear(&shown);
+        buf_put_byte(&shown, ' ');
+        tmail_addr_display(&m->suggestions.items[i], &shown);
+        struct buf fitted;
+        buf_init(&fitted, u->a);
+        tmail_fit(buf_str(&shown), inner.width, &fitted);
+        struct tui_style style = i == m->suggestion ? tui_style_bg(tmail_ui_fg(c->text), c->selected)
+                                                    : tmail_ui_fg(c->text);
+        struct tui_span span = tui_span_styled(tmail_ui_keep_buf(u, &fitted), style);
+        tmail_ui_push(&lines, u->a, &span, 1);
+    }
+    buf_drop(&shown);
+    tmail_ui_paragraph(u, &lines, inner, 0);
+}
+
+static void ui_composer(struct tmail_ui *u, struct tui_rect area) {
+    struct tmail_app *app = u->app;
+    const struct tmail_colors *c = &app->colors;
+    struct tmail_composer *m = app->composer;
+    str kind = STR("New message ");
+    switch (m->kind) {
+    case tmail_compose_new:
+        break;
+    case tmail_compose_reply:
+        kind = STR("Reply ");
+        break;
+    case tmail_compose_forward:
+        kind = STR("Forward ");
+        break;
+    case tmail_compose_draft:
+        kind = STR("Draft ");
+        break;
+    }
+    // Ctrl-e's editor isn't ported (ORD-362).
+    str hint = m->sending ? STR(" Sending… ") : STR(" `Ctrl-s` send · `Ctrl-d` save draft · `Ctrl-o` attach · `Esc` close ");
+    struct tui_block block = tmail_ui_bordered(true, c);
+    struct buf title;
+    buf_init(&title, u->a);
+    buf_format(&title, " %.*s %.*s", (int)app->icons.compose.len, app->icons.compose.ptr, (int)kind.len, kind.ptr);
+    struct tui_span title_span = tui_span_styled(tmail_ui_keep_buf(u, &title), tmail_ui_bold(c->text));
+    struct tui_title titles[2];
+    titles[0] = ui_title(u->a, &title_span, 1, false, false);
+    struct tui_line hints;
+    tui_line_init(&hints, u->a);
+    tmail_hint_spans(hint, c, &hints);
+    titles[1] = ui_title(u->a, hints.spans, hints.len, true, true);
+    tui_line_drop(&hints);
+    block.titles = titles;
+    block.title_count = 2;
+    struct tui_rect inner = tui_rect_inner(tui_block_inner(&block, area), (struct tui_margin){.horizontal = 1});
+    tui_block_render(&block, area, u->buf);
+    tui_line_drop(&titles[0].line);
+    tui_line_drop(&titles[1].line);
+
+    enum tmail_field fields[TMAIL_FIELDS];
+    size_t n = tmail_composer_fields(m, fields);
+    size_t y = inner.y;
+    size_t bottom = (size_t)inner.y + inner.height;
+    bool has_typing = false;
+    struct tui_rect typing = {0};
+    for (size_t k = 0; k < n && fields[k] != tmail_field_body && y < bottom; k++) {
+        enum tmail_field f = fields[k];
+        bool focused = m->field == f;
+        struct tui_style label = focused ? tmail_ui_bold(c->accent) : tmail_ui_fg(c->subtext);
+        uint16_t label_width = UI_LABEL < inner.width ? UI_LABEL : inner.width;
+        struct tui_span label_span = tui_span_styled(tmail_field_label(f), label);
+        ui_line_at(u, &label_span, 1, tui_rect(inner.x, (uint16_t)y, label_width, 1), tui_style());
+        struct tui_rect value =
+            tui_rect((uint16_t)(inner.x + label_width), (uint16_t)y, (uint16_t)(inner.width - label_width), 1);
+        struct tui_style bg = tui_style_bg(tui_style(), focused ? c->selected : c->bg);
+        struct tui_textarea *input = ui_composer_input(m, f);
+        if (f == tmail_field_from) {
+            ui_composer_from(u, value, focused, bg);
+        } else if (f == tmail_field_files) {
+            ui_composer_files(u, value, focused, bg);
+        } else if (input != nullptr) {
+            tui_textarea_set_style(input, tui_style_bg(tmail_ui_fg(c->text), focused ? c->selected : c->bg));
+            tui_textarea_set_cursor_style(input, focused && !m->sending
+                                                     ? tui_style_bg(tmail_ui_fg(c->bg), c->accent)
+                                                     : tui_style_bg(tmail_ui_fg(c->text), focused ? c->selected : c->bg));
+            tui_textarea_render(input, value, u->buf);
+        }
+        if (focused) {
+            has_typing = true;
+            typing = value;
+        }
+        y++;
+    }
+    // A rule, then the text.
+    if (y < bottom) {
+        struct buf rule;
+        buf_init(&rule, u->a);
+        for (size_t k = 0; k < inner.width; k++) {
+            buf_put(&rule, STR("─"));
+        }
+        struct tui_span rule_span = tui_span_styled(tmail_ui_keep_buf(u, &rule), tmail_ui_fg(c->border));
+        ui_line_at(u, &rule_span, 1, tui_rect(inner.x, (uint16_t)y, inner.width, 1), tui_style());
+        y++;
+    }
+    struct tui_rect body = tui_rect(inner.x, (uint16_t)y, inner.width, (uint16_t)(bottom > y ? bottom - y : 0));
+    bool focused = m->field == tmail_field_body;
+    tui_textarea_set_style(&m->body, tui_style_bg(tmail_ui_fg(c->text), c->bg));
+    tui_textarea_set_cursor_style(&m->body, focused && !m->sending ? tui_style_bg(tmail_ui_fg(c->bg), c->accent)
+                                                                   : tui_style_bg(tmail_ui_fg(c->text), c->bg));
+    if (body.height > 0) {
+        tui_textarea_render(&m->body, body, u->buf);
+    }
+    if (m->suggestions.len > 0 && has_typing) {
+        ui_composer_suggestions(u, area, typing);
+    }
+}
+
 // --- The status bar ---------------------------------------------------------------------------------
 
 // The keys that work where you are.
@@ -324,10 +573,16 @@ static str ui_hints(const struct tmail_app *app) {
             return STR("`Enter` search · `Esc` cancel · `Ctrl-u` clear");
         case tmail_prompt_tag:
             return STR("`Enter` tag · `Esc` cancel");
+        case tmail_prompt_attach:
+            return STR("`Enter` attach · `Esc` cancel");
         }
     }
     if (app->picker != nullptr || app->confirm != nullptr) {
         return STR("");
+    }
+    if (app->composer != nullptr) {
+        // The palette and Ctrl-e's editor aren't ported (ORD-362).
+        return STR("`Tab` next field · `Ctrl-s` send · `Ctrl-d` save draft · `Ctrl-o` attach · `Esc` close");
     }
     switch (app->focus) {
     case tmail_focus_sidebar:
@@ -492,6 +747,9 @@ static void ui_prompt(struct tmail_ui *u, struct tui_rect area) {
     case tmail_prompt_tag:
         buf_put(&label, STR(" New tag: one word, like work or receipts "));
         break;
+    case tmail_prompt_attach:
+        buf_put(&label, STR(" Attach a file: its full path, or drop it here "));
+        break;
     }
     uint16_t width = area.width < 80 ? area.width : 80;
     struct tui_rect rect = tui_rect((uint16_t)(area.x + (area.width - width) / 2),
@@ -647,6 +905,50 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `y` open · any other key cancels ");
         break;
     }
+    case tmail_confirm_send: {
+        // Every address it goes to (Bcc too) and every file, as asked about: what y sends.
+        title = STR(" Send? ");
+        size_t n = confirm->recipients.len;
+        if (confirm->subject.len == 0) {
+            buf_put(&text, STR("It has no subject. Send it to "));
+            tmail_plural(n, STR("recipient"), &text);
+            buf_put(&text, STR(" anyway?"));
+        } else {
+            buf_put(&text, STR("Send “"));
+            tmail_fit(buf_str(&confirm->subject), 50, &text);
+            buf_put(&text, STR("” to "));
+            tmail_plural(n, STR("recipient"), &text);
+            buf_put_byte(&text, '?');
+        }
+        enum : size_t { SHOWN = 8, FILES_SHOWN = 4 };
+        for (size_t k = 0; k < n && k < SHOWN; k++) {
+            buf_put(&text, STR("\n  "));
+            tmail_fit_middle(buf_str(&confirm->recipients.items[k]), 60, &text);
+        }
+        if (n > SHOWN) {
+            buf_format(&text, "\n  and %zu more", n - SHOWN);
+        }
+        size_t files = confirm->files.len;
+        if (files > 0) {
+            buf_put_byte(&text, '\n');
+            tmail_plural(files, STR("file"), &text);
+            buf_put_byte(&text, ':');
+            for (size_t k = 0; k < files && k < FILES_SHOWN; k++) {
+                buf_put(&text, STR("\n  "));
+                tmail_fit_middle(buf_str(&confirm->files.items[k]), 60, &text);
+            }
+            if (files > FILES_SHOWN) {
+                buf_format(&text, "\n  and %zu more", files - FILES_SHOWN);
+            }
+        }
+        hint = STR(" `y` send · any other key keeps writing ");
+        break;
+    }
+    case tmail_confirm_close_composer:
+        title = STR(" Close the message? ");
+        buf_put(&text, STR("Keep it in Drafts to finish later, or throw it away."));
+        hint = STR(" `y` save draft · `n` discard · any other key keeps writing ");
+        break;
     }
     str said = tmail_ui_keep_buf(u, &text);
     size_t width = tmail_cols(said);
@@ -690,7 +992,11 @@ void tmail_ui_draw(struct tmail_app *app, struct tui_buffer *buf) {
     uint16_t status_height = area.height < 1 ? area.height : 1;
     struct tui_rect body = tui_rect(area.x, area.y, area.width, (uint16_t)(area.height - status_height));
     struct tui_rect status = tui_rect(area.x, (uint16_t)(area.y + body.height), area.width, status_height);
-    ui_panes(&u, body);
+    if (app->composer != nullptr) {
+        ui_composer(&u, body);
+    } else {
+        ui_panes(&u, body);
+    }
     ui_status_bar(&u, status);
     if (app->picker != nullptr) {
         ui_picker(&u, body);

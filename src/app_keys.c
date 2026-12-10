@@ -312,8 +312,13 @@ static bool on_message_key(struct tmail_app *app, struct tui_key_event key) {
         tmail_app_toggle_flag(app, tmail_flag_flagged);
     } else if (is_char(key, 'u')) {
         tmail_app_toggle_flag(app, tmail_flag_seen);
+    } else if (is_char(key, 'r')) {
+        tmail_app_reply(app, tmail_pending_reply);
+    } else if (is_char(key, 'a')) {
+        tmail_app_reply(app, tmail_pending_reply_all);
+    } else if (is_char(key, 'f')) {
+        tmail_app_reply(app, tmail_pending_forward);
     } else {
-        // r, a and f (replying and forwarding) are chunk 11's.
         return false;
     }
     return true;
@@ -473,6 +478,9 @@ static void prompt_enter(struct tmail_app *app) {
     switch (kind) {
     case tmail_prompt_search:
         tmail_app_run_search(app, tmail_trim(buf_str(&text)));
+        break;
+    case tmail_prompt_attach:
+        tmail_app_attach(app, buf_str(&text));
         break;
     case tmail_prompt_tag: {
         struct tmail_groups groups = app->tagging;
@@ -669,6 +677,12 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
         case tmail_confirm_open_link:
             tmail_app_open_link(app, buf_str(&c->url));
             break;
+        case tmail_confirm_send:
+            tmail_app_send_message(app, true, c->print);
+            break;
+        case tmail_confirm_close_composer:
+            tmail_app_save_draft(app);
+            break;
         }
     } else if (early) {
         app->confirm = c; // a key too soon answers nothing
@@ -677,6 +691,9 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
         // Any key but y says no, once there's been time to read it: it comes up on its own, maybe
         // while keys are being pressed.
         tmail_app_agent_answer(app, c->ask, false);
+    } else if (c->kind == tmail_confirm_close_composer && is_char(key, 'n')) {
+        tmail_app_composer_close(app);
+        tmail_app_info(app, STR("Discarded"));
     }
     tmail_confirm_drop(c);
     ALLOC_DROP(app->a, c, 1);
@@ -697,9 +714,16 @@ void tmail_app_unsubscribe_here(struct tmail_app *app) {
     str link = buf_str(&r->parsed.unsubscribe);
     struct tmail_draft draft;
     if (tmail_mailto_draft(link, &draft, app->a)) {
-        // An address gets a message to write, in the composer: a later piece of chunk 11 (ORD-362).
+        // An address gets a message to write.
+        if (draft.subject.len == 0) {
+            buf_put(&draft.subject, STR("unsubscribe"));
+        }
+        buf_clear(&draft.body);
+        buf_put(&draft.body, STR("unsubscribe\n"));
+        size_t account = r->account;
+        tmail_app_pending_drop(app);
+        tmail_app_compose(app, account, tmail_compose_new, &draft);
         tmail_draft_drop(&draft);
-        tmail_app_info(app, STR("Writing mail isn't something this tuimail does yet"));
         return;
     }
     struct tmail_confirm c = {.kind = tmail_confirm_open_link};
@@ -717,9 +741,12 @@ void tmail_app_open_link(struct tmail_app *app, str url) {
     }
     struct tmail_draft draft;
     if (tmail_mailto_draft(url, &draft, app->a)) {
-        // The composer: a later piece of chunk 11 (ORD-362).
+        if (app->reader != nullptr) {
+            size_t account = app->reader->account;
+            tmail_app_pending_drop(app);
+            tmail_app_compose(app, account, tmail_compose_new, &draft);
+        }
         tmail_draft_drop(&draft);
-        tmail_app_info(app, STR("Writing mail isn't something this tuimail does yet"));
         return;
     }
     struct buf said;
@@ -747,7 +774,7 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
         return;
     }
     bool ctrl = ctrl_of(key);
-    if (ctrl && is_char(key, 'c') && app->confirm == nullptr) {
+    if (ctrl && is_char(key, 'c') && app->composer == nullptr && app->confirm == nullptr) {
         tmail_app_ask_quit(app);
         return;
     }
@@ -761,6 +788,11 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
     }
     if (app->picker != nullptr) {
         on_picker_key(app, key);
+        return;
+    }
+    if (app->composer != nullptr) {
+        // Ctrl-c closes it as Esc does.
+        tmail_app_on_composer_key(app, ctrl && is_char(key, 'c') ? tui_key_new(tui_key_code(tui_key_esc), 0) : key);
         return;
     }
     bool g = app->pending_g;
@@ -794,7 +826,11 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_pick_change(app);
             return;
         }
-        // ?, O, c, / and + (help, settings, writing, the palette, adding an account) are chunk 11's.
+        if (is_char(key, 'c')) {
+            tmail_app_compose_new(app);
+            return;
+        }
+        // ? (help) is chunk 11's.
     }
     if (key.code.key == tui_key_tab) {
         app->focus = app->focus == tmail_focus_sidebar                          ? tmail_focus_list
@@ -840,11 +876,12 @@ static void on_paste(struct tmail_app *app, str pasted) {
         tmail_app_info(app, STR("Answer the question first: y, or any other key"));
         return;
     }
+    pasted = tmail_first_chars(pasted, (size_t)4 << 20);
     struct tmail_prompt *p = app->prompt;
     if (p == nullptr) {
-        return; // the composer and the setup form are chunk 11's
+        tmail_app_composer_paste(app, pasted);
+        return;
     }
-    pasted = tmail_first_chars(pasted, (size_t)4 << 20);
     struct buf text;
     buf_init(&text, app->a);
     tmail_prompt_text(p, &text);
@@ -905,7 +942,7 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
             on_terminal(app, &events[i]);
         }
     }
-    bool writing = app->confirm == nullptr && app->prompt != nullptr;
+    bool writing = app->confirm == nullptr && (app->prompt != nullptr || app->composer != nullptr);
     if (!writing) {
         if (presses >= TMAIL_PASTED_KEYS) {
             tmail_app_info(app, STR("Pasted text goes where you write: press c, / or Tab first"));
@@ -918,7 +955,8 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
         }
         return;
     }
-    bool submit = last->code.key == tui_key_enter && before_typed;
+    bool in_body = app->composer != nullptr && app->composer->field == tmail_field_body && app->prompt == nullptr;
+    bool submit = last->code.key == tui_key_enter && before_typed && !in_body;
     struct tui_event paste = {.kind = tui_event_paste};
     buf_init(&paste.paste, app->a);
     for (size_t i = 0; i < n; i++) {
@@ -928,6 +966,8 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
         }
         if (typed(*k)) {
             put_utf8(&paste.paste, k->code.ch);
+        } else if (k->code.key == tui_key_enter && in_body) {
+            buf_put_byte(&paste.paste, '\n');
         } else if (k->code.key == tui_key_enter || k->code.key == tui_key_tab) {
             buf_put_byte(&paste.paste, ' ');
         }
