@@ -214,7 +214,10 @@ void tmail_app_reload(struct tmail_app *app) {
             str inbox = tmail_app_inbox(&app->accounts.items[i]);
             reload_from(app, i, &inbox);
         }
-        qsort(app->items.items, app->items.len, sizeof app->items.items[0], newest_first);
+        // With no account the list is empty and has no array: qsort's isn't to be null.
+        if (app->items.len > 1) {
+            qsort(app->items.items, app->items.len, sizeof app->items.items[0], newest_first);
+        }
     } else if (app->place.account < app->accounts.len) {
         str folder = buf_str(&app->place.folder);
         reload_from(app, app->place.account, app->has_search ? nullptr : &folder);
