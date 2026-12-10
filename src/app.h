@@ -483,6 +483,14 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_agent_saved,  // an agent's attachment saved (ok; its path in raw, its name in name, n
                             // bytes) or why not (error), for who; reply: the event's reference
     tmail_app_quit,
+    tmail_app_terminal, // terminal: what the terminal said, read together
+};
+// Events the terminal said, read together (a paste typed as keys comes at once).
+struct tmail_tui_events {
+    struct allocator *a;
+    struct tui_event *items;
+    size_t len;
+    size_t cap;
 };
 struct tmail_app_event {
     enum tmail_app_event_kind kind;
@@ -516,6 +524,7 @@ struct tmail_app_event {
     struct tmail_kept replying;
     struct tmail_kept draft_of;
     struct tmail_addrs to;
+    struct tmail_tui_events terminal;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -617,7 +626,9 @@ struct tmail_app {
     struct tmail_app_place place;
     struct tmail_status status;
     struct tmail_notifier notifier;     // new mail and agents' doings to tell, on the tick
-    struct tui_terminal *terminal;      // where notifications go: the run's (nullptr: nowhere)
+    struct tui_terminal *terminal;      // where notifications and the title go: the run's (nullptr: nowhere)
+    struct tmail_release release;       // a new release waiting for a safe moment
+    uint32_t title_unread;              // what the window's title says, when has_title_unread
     struct tmail_colors colors;
     struct tmail_change change;  // the change being made, kept once its key is done
     struct tmail_settings settings;
@@ -636,7 +647,8 @@ struct tmail_app {
     bool has_status;
     bool pending_g;
     bool agents_failed; // listening for agents failed, and was said
-    bool release_ready; // at-update said a new release is ready (release.rs)
+    bool restart; // quit for a new release: the run ends with TMAIL_RESTART_EXIT_CODE
+    bool has_title_unread;
     bool quit;
     bool demo;
 };
@@ -658,6 +670,15 @@ void tmail_app_error(struct tmail_app *app, str text);
 
 // Once a frame is drawn: lays the message out again for a new width.
 void tmail_app_after_draw(struct tmail_app *app);
+// What a restart now would take away.
+struct tmail_moment tmail_app_moment(const struct tmail_app *app);
+// Quits for the waiting release once nothing would be lost and the window is out of sight. Said
+// in the log only.
+void tmail_app_restart_if_due(struct tmail_app *app);
+// The run (run.c, App::run): takes the terminal, draws, and hands keys, events and the tick to the
+// app until it quits; then gives the terminal back as it was. app->restart says whether it quit
+// for a new release.
+STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
 // Every so often: the status line's expiry, the message under a resting cursor, periodic checks.
 void tmail_app_on_tick(struct tmail_app *app);
 uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);
