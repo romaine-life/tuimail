@@ -434,6 +434,32 @@ static void what_agents_do_and_ask_is_told_about(void) {
     tmail_app_drop(&app);
 }
 
+// With notifications off nothing is told, though a native pane's backend (which this test backend
+// stands for) takes no notification code: tuimail itself holds it back.
+static void notifications_off_tell_nothing(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.settings.notifications = tmail_notifications_off;
+    struct told t;
+    told_init(&t, &app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    size_t was = t.backend.notified;
+    tmail_app_on_tick(&app);
+    CHECK(t.backend.notified == was);
+    tmail_agent_reply_unref(reply);
+    buf_drop(&request);
+    buf_drop(&id);
+    told_drop(&t, &app);
+    tmail_app_drop(&app);
+}
+
 // The window's title says the inboxes' unread, and is set again only when that changes.
 static void the_title_counts_the_inboxes_unread(void) {
     struct tmail_app app;
@@ -1915,6 +1941,7 @@ int main(void) {
     agents_save_an_attachment_read_message_lists();
     new_mail_in_the_inbox_is_told_about();
     what_agents_do_and_ask_is_told_about();
+    notifications_off_tell_nothing();
     the_title_counts_the_inboxes_unread();
     a_ready_release_waits_until_the_window_is_out_of_sight();
     a_ready_release_restarts_when_no_client_is_attached();
