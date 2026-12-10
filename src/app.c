@@ -648,7 +648,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     buf_init(&app->status.text, a);
     tmail_change_init(&app->change, a);
     app->confirm_at = platform_timer_ms();
-    app->announced.account = TMAIL_NO_ACCOUNT;
+    tmail_notifier_init(&app->notifier, a);
     if (!demo) {
         app->link = session_link(app);
     }
@@ -769,8 +769,7 @@ void tmail_app_drop(struct tmail_app *app) {
     buf_drop(&app->status.text);
     tmail_keys_at_drop(&app->local_flags);
     tmail_keys_at_drop(&app->local_removed);
-    tmail_bufs_drop(&app->announced.senders);
-    tmail_bufs_drop(&app->announced.subjects);
+    tmail_notifier_drop(&app->notifier);
 }
 
 size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account) {
@@ -912,6 +911,18 @@ void tmail_app_on_tick(struct tmail_app *app) {
     if (r != nullptr && !r->marked_read && r->has_body && elapsed(r->opened_at, TMAIL_PREVIEW_READ_AFTER)) {
         tmail_app_mark_reader_read(app);
     }
+    struct buf title;
+    struct buf body;
+    buf_init(&title, app->a);
+    buf_init(&body, app->a);
+    if (tmail_notifier_due(&app->notifier, platform_timer_ms(), &title, &body) && app->terminal != nullptr) {
+        // Between frames; a terminal that can't take it misses one notification, as the Rust's
+        // write did.
+        struct error err;
+        (void)tui_terminal_notify(app->terminal, buf_str(&title), buf_str(&body), &err);
+    }
+    buf_drop(&body);
+    buf_drop(&title);
     uint64_t every = tmail_settings_check_every(&app->settings) * 1000;
     for (size_t i = 0; i < app->accounts.len; i++) {
         const struct tmail_app_account *acc = &app->accounts.items[i];
@@ -1543,10 +1554,15 @@ static void synced_checked(struct tmail_app *app, size_t i, const struct tmail_s
     tmail_uid_flags_list_drop(&flags);
 }
 
+// announce: new mail told about, with its account's name when there's more than one.
 static void announce_one(struct tmail_app *app, size_t i, const struct tmail_summary *s) {
-    app->announced.account = app->accounts.len > 1 ? i : TMAIL_NO_ACCOUNT;
-    tmail_bufs_push(&app->announced.senders, tmail_addr_short(&s->from), app->a);
-    tmail_bufs_push(&app->announced.subjects, buf_str(&s->subject), app->a);
+    struct buf account;
+    buf_init(&account, app->a);
+    if (app->accounts.len > 1) {
+        tmail_app_account_name(app, i, &account);
+    }
+    tmail_notifier_add(&app->notifier, buf_str(&account), tmail_addr_short(&s->from), buf_str(&s->subject));
+    buf_drop(&account);
 }
 
 void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_synced *s) {

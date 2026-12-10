@@ -332,6 +332,108 @@ static void an_agent_is_told_when_its_undo_isnt_made(void) {
     tmail_app_drop(&app);
 }
 
+// --- Notifications (chunk 11) ----------------------------------------------------------------------
+
+// A terminal over the test backend, which keeps the notifications it's told.
+struct told {
+    struct tui_test_backend backend;
+    struct tui_terminal terminal;
+};
+
+static void told_init(struct told *t, struct tmail_app *app) {
+    tui_test_backend_init(&t->backend, alloc_heap(), 80, 24);
+    struct error err;
+    CHECK(tui_terminal_init(&t->terminal, alloc_heap(), &t->backend.base,
+                            (struct tui_viewport){.kind = tui_viewport_fullscreen}, &err) == status_ok);
+    app->terminal = &t->terminal;
+}
+
+static void told_drop(struct told *t, struct tmail_app *app) {
+    app->terminal = nullptr;
+    tui_terminal_drop(&t->terminal);
+    tui_test_backend_drop(&t->backend);
+}
+
+// Whether the tick told the terminal title and body, last.
+static bool told_on_tick(struct tmail_app *app, struct told *t, const char *title, const char *body) {
+    size_t was = t->backend.notified;
+    tmail_app_on_tick(app);
+    return t->backend.notified == was + 1 && str_eq(buf_str(&t->backend.notified_title), str_from(title)) &&
+           str_eq(buf_str(&t->backend.notified_body), str_from(body));
+}
+
+// New unread mail in an inbox checked before is told about; with more than one account, with its
+// account's name (here one).
+static void new_mail_in_the_inbox_is_told_about(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct told t;
+    told_init(&t, &app);
+    str id = buf_str(&app.accounts.items[0].id);
+    // Checked before: its cache runs to 500.
+    struct tmail_known known = {.uidvalidity = 7, .low = 1, .high = 500};
+    struct tmail_err err;
+    CHECK(tmail_store_set_known(&app.store, id, STR("INBOX"), known, &err) == status_ok);
+    str raw = STR("From: Zoe <zoe@b.c>\r\nSubject: Tickets\r\nMessage-ID: <t@b.c>\r\n\r\nhi\r\n");
+    struct tmail_synced synced = {.uidvalidity = known.uidvalidity,
+                                  .low = known.low,
+                                  .high = known.high + 1,
+                                  .unread = 3,
+                                  .total = 30,
+                                  .new_headers = {.a = alloc_heap()},
+                                  .flags = {0}};
+    buf_init(&synced.folder, alloc_heap());
+    buf_put(&synced.folder, STR("INBOX"));
+    struct tmail_header *h = DECL_PUSH(synced.new_headers, alloc_heap());
+    tmail_header_init(h, alloc_heap());
+    tmail_summarize(raw, &h->summary, alloc_heap());
+    h->uid = known.high + 1;
+    h->size = (uint32_t)raw.len;
+    tmail_app_on_synced(&app, 0, &synced);
+    CHECK(told_on_tick(&app, &t, "Zoe", "Tickets"));
+    tmail_summary_drop(&h->summary);
+    ALLOC_DROP(synced.new_headers.a, synced.new_headers.items, synced.new_headers.cap);
+    buf_drop(&synced.folder);
+    told_drop(&t, &app);
+    tmail_app_drop(&app);
+}
+
+// An agent's question is told about as the agent's, never as a sender's mail; a change made
+// without asking says what it did.
+static void what_agents_do_and_ask_is_told_about(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    struct told t;
+    told_init(&t, &app);
+    struct buf id;
+    buf_init(&id, alloc_heap());
+    first_id(&app, &id);
+    struct buf request;
+    buf_init(&request, alloc_heap());
+    with_id(&request, "Claude Code", "move_to_trash", &id, "");
+    struct tmail_agent_reply *reply = agent_call(&app, request.ptr);
+    CHECK(told_on_tick(&app, &t, "AI agent Claude Code", "asks to move 1 message to Trash: answer in tuimail"));
+    tmail_agent_reply_unref(reply);
+    // Spaced out: the next waits its gap.
+    app.settings.confirm_agents = false;
+    with_id(&request, "Claude Code", "set_tag", &id, ",\"tag\":\"Receipts\",\"on\":true");
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    CHECK(agent_now(&app, request.ptr, &answer));
+    size_t was = t.backend.notified;
+    tmail_app_on_tick(&app);
+    CHECK(t.backend.notified == was);
+    app.notifier.last_sent -= TMAIL_NOTIFY_GAP_MS;
+    CHECK(told_on_tick(&app, &t, "Claude Code", "1 message tagged receipts"));
+    buf_drop(&answer);
+    buf_drop(&request);
+    buf_drop(&id);
+    told_drop(&t, &app);
+    tmail_app_drop(&app);
+}
+
 static void without_asking_a_change_is_made_at_once_and_said(void) {
     struct tmail_app app;
     app_new_at(&app, nullptr);
@@ -1441,6 +1543,11 @@ static void agents_save_an_attachment_read_message_lists(void) {
         buf_clear(&bytes);
         CHECK(platform_file_read(buf_str(&want), &bytes, &err) == status_ok && bytes.len == 22);
         CHECK(app.has_status && str_find(buf_str(&app.status.text), STR("Claude Code saved ")) < app.status.text.len);
+        CHECK(app.notifier.pending.len == 1 &&
+              str_eq(buf_str(&app.notifier.pending.items[0].from), STR("AI agent Claude Code")) &&
+              str_starts_with(buf_str(&app.notifier.pending.items[0].subject), STR("saved ")));
+        tmail_notifier_drop(&app.notifier);
+        tmail_notifier_init(&app.notifier, app.a);
     }
     save_call(&request, &id, 1);
     struct tmail_agent_reply *wrong = agent_call(&app, request.ptr);
@@ -1532,6 +1639,8 @@ int main(void) {
     agents_unsubscribe_within_their_limits();
     agents_turned_off_elsewhere_are_off_here();
     agents_save_an_attachment_read_message_lists();
+    new_mail_in_the_inbox_is_told_about();
+    what_agents_do_and_ask_is_told_about();
     an_agents_save_downloads_its_message_first_and_keeps_to_the_hour();
     CHECK(alloc_live() == before);
     return check_end("app_agents");

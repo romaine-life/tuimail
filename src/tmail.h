@@ -2217,6 +2217,41 @@ void tmail_unsubscribe_domain(str address, struct buf *out);
 // TMAIL_UNSUBSCRIBE_MS. Done if the site answers 2xx; a redirect isn't followed.
 STATUS enum status tmail_one_click(const struct tmail_unsub_target *target, struct tmail_err *err);
 
+// --- Notifications (notify.c) ----------------------------------------------------------------------------
+
+// Notifications go out at most this often (ms); what comes meanwhile waits and goes out together.
+#define TMAIL_NOTIFY_GAP_MS 3'000u
+#define TMAIL_NOTIFY_MAX_TITLE 60u
+#define TMAIL_NOTIFY_MAX_BODY 150u
+
+// Something to tell the user about: new mail, or what an agent did or asks.
+struct tmail_note {
+    struct buf account; // the account's name, when there's more than one; else empty
+    struct buf from;
+    struct buf subject;
+};
+struct tmail_notes {
+    struct allocator *a;
+    struct tmail_note *items;
+    size_t len;
+    size_t cap;
+};
+// What's waiting to be told, and when the last notification went out.
+struct tmail_notifier {
+    struct tmail_notes pending;
+    uint64_t last_sent; // platform_timer_ms
+    bool has_sent;
+};
+void tmail_notifier_init(struct tmail_notifier *n, struct allocator *a);
+void tmail_notifier_drop(struct tmail_notifier *n);
+void tmail_notifier_add(struct tmail_notifier *n, str account, str from, str subject);
+// What to send at now (platform_timer_ms), if anything: everything waiting, as one notification,
+// its title and text appended to title and body, each on one line and cut.
+bool tmail_notifier_due(struct tmail_notifier *n, uint64_t now, struct buf *title, struct buf *body);
+// How notifications reach the terminal: the setting, or for auto what the terminal named term (its
+// TERM) understands.
+enum tui_notify_code tmail_notify_code(enum tmail_notifications setting, str term);
+
 // --- A new release (release.c) --------------------------------------------------------------------------
 
 // The exit code at-tmux starts a pane again on, at once (EX_TEMPFAIL).
