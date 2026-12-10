@@ -281,6 +281,70 @@ static void every_size_of_window_draws(void) {
 
 // --- list.rs ------------------------------------------------------------------------------------------
 
+// Two accounts at one provider (app.rs's accounts_at_one_provider_are_told_apart, with two IMAP
+// accounts where the Rust's demo has a POP3 one, which the C hasn't).
+static void accounts_at_one_provider_are_told_apart(void) {
+    struct allocator *a = alloc_heap();
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, a);
+    tmail_demo_accounts(&accounts, a);
+    // As the setup form used to name them: both after the domain.
+    const char *const emails[] = {"sam@gmail.com", "sam.work@gmail.com"};
+    for (size_t i = 0; i < 2; i++) {
+        buf_clear(&accounts.items[i].name);
+        buf_put(&accounts.items[i].name, STR("gmail.com"));
+        buf_clear(&accounts.items[i].email);
+        buf_put(&accounts.items[i].email, str_from(emails[i]));
+    }
+    struct tmail_store store;
+    tmail_store_in_memory(&store);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, a);
+    struct tmail_app app;
+    tmail_app_init(&app, a, &store, &settings, accounts.items, 2, false, nullptr, true);
+    tmail_accounts_drop(&accounts);
+    app.icons = tmail_icons_plain;
+    tmail_demo_fill(&app.store, &app.accounts.items[1].account);
+    with_mail(&app);
+    struct tmail_app_place place = {.all_inboxes = true};
+    buf_init(&place.folder, app.a);
+    tmail_app_open_place(&app, &place);
+    struct buf name;
+    buf_init(&name, a);
+    tmail_app_account_name(&app, 0, &name);
+    CHECK(str_eq(buf_str(&name), STR("sam@gmail.com")));
+    buf_clear(&name);
+    tmail_app_account_name(&app, 1, &name);
+    CHECK(str_eq(buf_str(&name), STR("sam.work@gmail.com")));
+    struct buf shown;
+    screen(&app, 160, 30, &shown);
+    CHECK(has(&shown, "sam@gmail.com"));
+    CHECK(has(&shown, "sam.work@gmail.com"));
+    CHECK(!has(&shown, "[gmail.com]"));
+    buf_drop(&shown);
+
+    // Unnamed, as the setup form makes them now: the address in the sidebar, what's before the @
+    // in All inboxes' tags.
+    for (size_t i = 0; i < app.accounts.len; i++) {
+        buf_clear(&app.accounts.items[i].account.name);
+    }
+    buf_clear(&name);
+    tmail_app_account_name(&app, 1, &name);
+    CHECK(str_eq(buf_str(&name), STR("sam.work@gmail.com")));
+    buf_clear(&name);
+    tmail_app_account_tag(&app, 0, &name);
+    CHECK(str_eq(buf_str(&name), STR("sam")));
+    buf_clear(&name);
+    tmail_app_account_tag(&app, 1, &name);
+    CHECK(str_eq(buf_str(&name), STR("sam.work")));
+    buf_drop(&name);
+    screen(&app, 160, 30, &shown);
+    CHECK(has(&shown, "[sam]"));
+    CHECK(has(&shown, "[sam.work]"));
+    buf_drop(&shown);
+    tmail_app_drop(&app);
+}
+
 static void messages_show_newest_first_unread_in_bold(void) {
     struct tmail_app app;
     app_new(&app);
@@ -700,6 +764,7 @@ int main(void) {
     key_hints_show_their_keys_in_the_accent_color_and_fit_whole();
     every_size_of_window_draws();
     messages_show_newest_first_unread_in_bold();
+    accounts_at_one_provider_are_told_apart();
     a_conversation_is_drawn_as_a_tree_its_replies_by_their_text();
     a_row_with_a_wide_emoji_keeps_its_dates_in_line();
     tags_follow_the_subject_in_their_color();

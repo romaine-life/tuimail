@@ -588,6 +588,29 @@ static void a_ready_release_waits_for_questions_and_what_is_on_its_way(void) {
     tmail_app_drop(&app);
 }
 
+static void a_ready_release_never_takes_a_message_being_written(void) {
+    struct tmail_app app;
+    app_new_at(&app, nullptr);
+    with_mail(&app);
+    app.demo = false;
+    press(&app, 'c');
+    uint64_t until = platform_timer_ms() + 10'000;
+    while (app.composer == nullptr && platform_timer_ms() < until) {
+        (void)tmail_app_wait_event(&app, 100);
+    }
+    CHECK(app.composer != nullptr);
+    CHECK(release_ready(&app));
+    focus(&app, false);
+    tmail_app_restart_if_due(&app);
+    CHECK(!app.restart && !app.quit); // a message is being written
+    CHECK(app.composer != nullptr);
+    // Still out of sight once the message is done with: now it goes.
+    tmail_app_composer_close(&app);
+    tmail_app_restart_if_due(&app);
+    CHECK(app.restart && app.quit);
+    tmail_app_drop(&app);
+}
+
 // The world's move is a release too, restarted onto the build it names at the same safe moment.
 static void the_worlds_move_restarts_onto_its_build_once_out_of_sight(void) {
     struct tmail_app app;
@@ -1897,6 +1920,7 @@ int main(void) {
     a_ready_release_restarts_when_no_client_is_attached();
     a_ready_release_restarts_at_once_when_already_out_of_sight();
     a_ready_release_waits_for_questions_and_what_is_on_its_way();
+    a_ready_release_never_takes_a_message_being_written();
     the_worlds_move_restarts_onto_its_build_once_out_of_sight();
     the_demo_restarts_for_no_release();
     the_terminals_events_come_through_the_queue();
