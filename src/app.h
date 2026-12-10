@@ -5,8 +5,8 @@
 // Chunk 10a (ORD-362): the state, the workers' events, the list, the reader, the sidebar, flags,
 // tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
 // (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
-// attachments, and notifications come in the rest of chunk 11. The setup form, the palette, the
-// settings popup, the info panel, the undo list and the app's archive search aren't ported.
+// attachments, notifications and the ? popup with its settings tab come in the rest of chunk 11.
+// The setup form, the palette, the info panel and the app's archive search aren't ported yet.
 #ifndef TMAIL_APP_H
 #define TMAIL_APP_H
 
@@ -490,6 +490,72 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
 };
+// --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
+
+// Where a command's keys do what it says.
+enum tmail_where : uint8_t {
+    tmail_where_main,              // anywhere but the composer
+    tmail_where_pane,              // in the sidebar, the list or the message, whichever has the keys
+    tmail_where_message,           // on a message: in the list or the message, with one there
+    tmail_where_list,              // in the list
+    tmail_where_reader,            // reading a message
+    tmail_where_account,           // on an account in the sidebar
+    tmail_where_account_or_folder, // on an account or one of its folders in the sidebar
+    tmail_where_writing,           // writing a message
+    tmail_where_from,              // writing, on the From line
+    tmail_where_files,             // writing, on the Files line
+    tmail_where_anywhere,          // anywhere: the palette's own
+};
+// What picking a command does.
+enum tmail_command_run : uint8_t {
+    tmail_command_keys,           // presses its keys
+    tmail_command_search,         // opens the search box
+    tmail_command_search_archive, // opens the search of the session's archive
+    tmail_command_info,           // shows where this build came from
+    tmail_command_palette,        // opens the palette: listed with the keys, not in the palette
+};
+struct tmail_command {
+    str group; // the folder of the menu it's in
+    str name;  // what it's found by, and its action in the menu: each is different
+    str keys;  // its keys as the `?` list shows them; empty for the palette's own
+    str what;
+    enum tmail_where at;
+    enum tmail_command_run run;
+    struct tui_key_event presses[2]; // tmail_command_keys: what it presses
+    size_t n;
+};
+// Every command, in the order the `?` list shows them.
+extern const struct tmail_command tmail_commands[];
+extern const size_t tmail_commands_len;
+
+// --- The ? popup (app_help.c) -------------------------------------------------------------------------
+
+// Its tabs: every key, and the settings.
+enum tmail_help_tab : uint8_t {
+    tmail_help_keys,
+    tmail_help_settings,
+};
+// The settings tab's rows, the themes last.
+enum : size_t {
+    TMAIL_HELP_PREVIEW = 0,
+    TMAIL_HELP_PREFER_PLAIN = 1,
+    TMAIL_HELP_MARK_READ = 2,
+    TMAIL_HELP_THREADS = 3,
+    TMAIL_HELP_CONFIRM_DELETE = 4,
+    TMAIL_HELP_CONFIRM_SEND = 5,
+    TMAIL_HELP_NOTIFICATIONS = 6,
+    TMAIL_HELP_AGENTS = 7,
+    TMAIL_HELP_CONFIRM_AGENTS = 8,
+    TMAIL_HELP_THEMES = 9,
+    TMAIL_HELP_LAST = TMAIL_HELP_THEMES + TMAIL_THEME_COUNT - 1,
+};
+struct tmail_help {
+    enum tmail_help_tab tab;
+    size_t scroll;          // the keys tab's
+    size_t selected;        // the settings tab's row
+    size_t settings_scroll; // the settings tab's
+};
+
 // Events the terminal said, read together (a paste typed as keys comes at once).
 struct tmail_tui_events {
     struct allocator *a;
@@ -603,6 +669,8 @@ struct tmail_app {
     struct tmail_app_pending pending; // a reply waiting for its message
     struct tmail_app_appends appends; // appends waiting for the server, by id
     struct tmail_picker *picker;
+    struct tmail_help help; // when has_help: the ? popup
+    enum tui_notify_code *notify_code; // the run's backend's, set again with the setting (nullptr: none)
     struct tmail_confirm *confirm;
     uint64_t confirm_at;
     uint64_t next_job;
@@ -655,6 +723,7 @@ struct tmail_app {
     bool pending_g;
     bool agents_failed; // listening for agents failed, and was said
     struct tmail_app_sign_in *signing_in; // a sign-in waiting in the browser (app_sign_in.c); nullptr: none
+    bool has_help;
     bool restart; // quit for a new release: the run ends with TMAIL_RESTART_EXIT_CODE
     bool has_title_unread;
     bool quit;
@@ -687,6 +756,16 @@ void tmail_app_restart_if_due(struct tmail_app *app);
 // app until it quits; then gives the terminal back as it was. app->restart says whether it quit
 // for a new release.
 STATUS enum status tmail_run(struct tmail_app *app, struct error *err);
+
+// --- The ? popup (app_help.c) ---------------------------------------------------------------------
+
+// ? (the keys) or O (the settings) opens it on tab.
+void tmail_app_open_help(struct tmail_app *app, enum tmail_help_tab tab);
+// A key while it's open.
+void tmail_app_on_help_key(struct tmail_app *app, struct tui_key_event key);
+// Enter on the settings tab: turns the setting on row on or off, or picks the theme on it. Saved
+// at once.
+void tmail_app_change_setting(struct tmail_app *app, size_t row);
 
 // --- Signing in (app_sign_in.c, app.rs's sign_in) ---------------------------------------------------
 

@@ -1635,6 +1635,56 @@ static void agents_turned_off_elsewhere_are_off_here(void) {
     buf_drop(&dir);
 }
 
+// --- The settings tab (app.rs's change_setting and save_setting) -------------------------------------
+
+// O opens the settings; Enter turns the row's setting over and saves it in settings.toml at once,
+// keeping what the file said, and the settings read back are the app's.
+static void the_settings_tab_saves_a_change_at_once(void) {
+    struct buf dir;
+    buf_init(&dir, alloc_heap());
+    test_folder(&dir, "settings-tab");
+    str d = buf_str(&dir);
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    tmail_settings_path(d, &path);
+    write_settings(buf_str(&path), "check_minutes = 7\n");
+    struct tmail_app app;
+    app_new_at(&app, &d);
+    CHECK(app.settings.confirm_send);
+    tmail_app_on_key(&app, tui_key_new(tui_char('O'), 0));
+    CHECK(app.has_help && app.help.tab == tmail_help_settings);
+    CHECK(!tmail_app_nothing_open(&app));
+    for (size_t i = 0; i < TMAIL_HELP_CONFIRM_SEND; i++) {
+        tmail_app_on_key(&app, tui_key_new(tui_char('j'), 0));
+    }
+    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_enter), 0));
+    CHECK(!app.settings.confirm_send && app.settings.check_minutes == 7);
+    struct buf text;
+    buf_init(&text, alloc_heap());
+    bool missing = false;
+    struct error err;
+    CHECK(tmail_read_small(buf_str(&path), &text, &missing, &err) == status_ok);
+    CHECK(str_find(buf_str(&text), STR("confirm_send = false")) < text.len);
+    CHECK(str_find(buf_str(&text), STR("check_minutes = 7")) < text.len);
+    // The last theme, put on with Enter.
+    tmail_app_on_key(&app, tui_key_new(tui_char('G'), 0));
+    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_enter), 0));
+    str last = tmail_theme_id(TMAIL_THEME_COUNT - 1);
+    CHECK(str_eq(buf_str(&app.settings.theme), last));
+    buf_clear(&text);
+    CHECK(tmail_read_small(buf_str(&path), &text, &missing, &err) == status_ok);
+    CHECK(str_find(buf_str(&text), STR("theme = \"")) < text.len);
+    CHECK(str_find(buf_str(&text), last) < text.len);
+    // q closes it.
+    tmail_app_on_key(&app, tui_key_new(tui_char('q'), 0));
+    CHECK(!app.has_help && tmail_app_nothing_open(&app));
+    buf_drop(&text);
+    tmail_app_drop(&app);
+    buf_drop(&path);
+    test_remove_folder(d);
+    buf_drop(&dir);
+}
+
 // --- Saving attachments (chunk 11) -------------------------------------------------------------------
 
 static const char *const package =
@@ -1838,6 +1888,7 @@ int main(void) {
     an_agents_unsubscribe_isnt_waited_on_for_ever();
     agents_unsubscribe_within_their_limits();
     agents_turned_off_elsewhere_are_off_here();
+    the_settings_tab_saves_a_change_at_once();
     agents_save_an_attachment_read_message_lists();
     new_mail_in_the_inbox_is_told_about();
     what_agents_do_and_ask_is_told_about();

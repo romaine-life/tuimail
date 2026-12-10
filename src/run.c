@@ -125,12 +125,14 @@ enum status tmail_run(struct tmail_app *app, struct error *err) {
     backend.notify = tmail_notify_code(app->settings.notifications, buf_str(&term));
     buf_drop(&term);
     app->terminal = &terminal;
+    app->notify_code = &backend.notify;
     atomic_store(&run_reader_stop, false);
     struct platform_thread *reader = nullptr;
     struct error why;
     if (platform_thread_start(run_reader, app->events, 0, "tuimail-keys", &reader, &why) != status_ok) {
         error_set(err, "couldn't read the terminal: %s", why.text);
         app->terminal = nullptr;
+        app->notify_code = nullptr;
         run_restore();
         tui_terminal_drop(&terminal);
         tui_escape_backend_drop(&backend);
@@ -140,6 +142,7 @@ enum status tmail_run(struct tmail_app *app, struct error *err) {
     // The title from before tuimail's.
     (void)tui_terminal_title(&terminal, STR(""), &why);
     app->terminal = nullptr;
+    app->notify_code = nullptr;
     atomic_store(&run_reader_stop, true);
     tui_event_wake();
     platform_thread_join(reader);

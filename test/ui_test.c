@@ -534,10 +534,99 @@ static void tags_show_under_the_date(void) {
     tmail_app_drop(&app);
 }
 
+// --- The ? popup (mod.rs's the_help_lists_the_keys_then_the_settings) -------------------------------
+
+// Whether line holds words a then b, side by side.
+static bool words_follow(str line, str a, str b) {
+    str last = STR("");
+    size_t i = 0;
+    while (i < line.len) {
+        while (i < line.len && line.ptr[i] == ' ') {
+            i++;
+        }
+        size_t start = i;
+        while (i < line.len && line.ptr[i] != ' ') {
+            i++;
+        }
+        if (i == start) {
+            break;
+        }
+        str word = str_slice(line, start, i - start);
+        if (str_eq(last, a) && str_eq(word, b)) {
+            return true;
+        }
+        last = word;
+    }
+    return false;
+}
+
+static void the_help_lists_the_keys_then_the_settings(void) {
+    struct tmail_app app;
+    app_new(&app);
+    tmail_app_open_help(&app, tmail_help_keys);
+    struct buf shown;
+    screen(&app, 120, 40, &shown);
+    CHECK(has(&shown, "reply to all"));
+    str line = line_of(&shown, row_with(&shown, "check for mail"));
+    CHECK(str_find(line, STR(" R ")) < line.len && str_find(line, STR("check every account now")) < line.len);
+    line = line_of(&shown, row_with(&shown, "search here"));
+    CHECK(words_follow(line, STR("/"), STR("search")));
+    CHECK(!has(&shown, "Before sending"));
+    buf_drop(&shown);
+    tmail_app_open_help(&app, tmail_help_settings);
+    screen(&app, 120, 40, &shown);
+    CHECK(has(&shown, "Before sending"));
+    CHECK(has(&shown, "Catppuccin Mocha"));
+    line = line_of(&shown, row_with(&shown, "Catppuccin Mocha"));
+    CHECK(str_find(line, STR("●")) == line.len);
+    // The theme in use.
+    line = line_of(&shown, row_with(&shown, "Terminal"));
+    CHECK(str_find(line, STR("●")) < line.len);
+    buf_drop(&shown);
+    tmail_app_drop(&app);
+}
+
+// The settings tab's Enter changes the setting on its row; the demo keeps it for this run.
+static void the_settings_tab_turns_a_setting_over_and_picks_a_theme(void) {
+    struct tmail_app app;
+    app_new(&app);
+    CHECK(!app.has_data_dir);
+    tmail_app_open_help(&app, tmail_help_settings);
+    bool before = app.settings.confirm_send;
+    struct tui_key_event down = tui_key_new(tui_key_code(tui_key_down), 0);
+    struct tui_key_event enter = tui_key_new(tui_key_code(tui_key_enter), 0);
+    for (size_t i = 0; i < TMAIL_HELP_CONFIRM_SEND; i++) {
+        tmail_app_on_key(&app, down);
+    }
+    tmail_app_on_key(&app, enter);
+    CHECK(app.settings.confirm_send == !before);
+    struct buf shown;
+    screen(&app, 120, 40, &shown);
+    str line = line_of(&shown, row_with(&shown, "Before sending"));
+    CHECK(str_find(line, before ? STR("[ ]") : STR("[✓]")) < line.len);
+    buf_drop(&shown);
+    // G goes to the last theme; Enter puts it on.
+    tmail_app_on_key(&app, tui_key_new(tui_char('G'), 0));
+    CHECK(app.help.selected == TMAIL_HELP_LAST);
+    tmail_app_on_key(&app, enter);
+    str last = tmail_theme_id(TMAIL_THEME_COUNT - 1);
+    CHECK(str_eq(buf_str(&app.settings.theme), last));
+    struct tmail_colors colors;
+    tmail_colors_named(last, &colors);
+    CHECK(tmail_colors_eq(&app.colors, &colors));
+    tmail_colors_drop(&colors);
+    // Esc closes it, and keys go to the panes again.
+    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_esc), 0));
+    CHECK(!app.has_help);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
     sqlite_world_memory();
+    // The themes' names are kept for the process's life (alloc_process): the settings tab reads them.
+    (void)tmail_theme_name(0);
     size_t before = alloc_live();
     text_is_cut_to_fit_with_an_ellipsis();
     an_emoji_drawn_wide_is_cut_as_wide();
@@ -552,6 +641,8 @@ int main(void) {
     every_reply_destination_is_shown();
     a_message_shows_its_headers_then_its_text();
     tags_show_under_the_date();
+    the_help_lists_the_keys_then_the_settings();
+    the_settings_tab_turns_a_setting_over_and_picks_a_theme();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("ui_test");
