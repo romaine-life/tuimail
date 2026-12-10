@@ -24,6 +24,11 @@ static bool has(str hay, const char *needle) {
     return str_find(hay, str_from(needle)) < hay.len;
 }
 
+static void answers_nothing(void *ctx, struct serve_request *req) {
+    (void)ctx;
+    serve_close(req);
+}
+
 static void the_browser_comes_back_to_tuimail_on_both_loopback_addresses(void) {
     // Ports held on [::1] by another program: never one tuimail takes on 127.0.0.1 alone.
     enum { HELD = 300 };
@@ -40,17 +45,13 @@ static void the_browser_comes_back_to_tuimail_on_both_loopback_addresses(void) {
         holding++;
     }
     for (int i = 0; i < 30; i++) {
-        uint16_t port = 0;
-        struct platform_tcp_listener listeners[2];
-        size_t count = 0;
+        struct serve_server server;
         struct tmail_err err;
-        CHECK(tmail_oauth_loopback(&port, listeners, &count, &err) == status_ok);
+        CHECK(tmail_oauth_loopback(&server, answers_nothing, nullptr, &err) == status_ok);
         // With no IPv6 loopback here, 127.0.0.1's alone.
-        CHECK(count == (holding == 0 ? 1U : 2U));
-        CHECK(port != 0);
-        for (size_t l = 0; l < count; l++) {
-            platform_tcp_listener_close(&listeners[l]);
-        }
+        CHECK(server.listening == (holding == 0 ? 1U : 2U));
+        CHECK(server.port != 0);
+        serve_stop(&server);
     }
     for (size_t i = 0; i < holding; i++) {
         platform_tcp_listener_close(&held[i]);
@@ -359,58 +360,29 @@ static void a_sign_in_given_up_or_too_slow_ends_its_wait(void) {
     buf_drop(&code);
 }
 
-// A stream that reads input and takes whatever is written.
-struct canned {
-    str input;
-    size_t at;
-    struct buf written;
-};
-
-STATUS static enum status canned_read(void *self, void *buffer, size_t cap, uint64_t ms, size_t *got,
-                                      struct tmail_err *err) {
-    (void)ms;
-    (void)err;
-    struct canned *c = self;
-    size_t n = c->input.len - c->at < cap ? c->input.len - c->at : cap;
-    memcpy(buffer, &c->input.ptr[c->at], n);
-    c->at += n;
-    *got = n;
-    return status_ok;
-}
-
-STATUS static enum status canned_write(void *self, str bytes, uint64_t ms, struct tmail_err *err) {
-    (void)ms;
-    (void)err;
-    struct canned *c = self;
-    buf_put(&c->written, bytes);
-    return status_ok;
-}
-
 static void a_refused_sign_in_is_said(void) {
-    struct canned c = {
-        .input = STR("GET /?error=access_denied&error_description=The+user+said+no&state=s HTTP/1.1\r\n\r\n")};
-    buf_init(&c.written, heap());
-    struct tmail_io io = {.self = &c, .read = canned_read, .write = canned_write};
     enum tmail_oauth_return answer = tmail_oauth_not_ours;
     struct buf text;
     buf_init(&text, heap());
+    uint16_t status = 0;
+    const char *page = "";
     struct tmail_err err;
-    CHECK(tmail_oauth_callback(io, STR("s"), &answer, &text, &err) == status_ok);
+    CHECK(tmail_oauth_callback(STR("GET"), STR("/?error=access_denied&error_description=The+user+said+no&state=s"),
+                               STR("s"), &answer, &text, &status, &page, &err) == status_ok);
     CHECK(answer == tmail_oauth_refused);
     CHECK(has(buf_str(&text), "The user said no"));
-    CHECK(str_starts_with(buf_str(&c.written), STR("HTTP/1.1 200 OK\r\n")));
-    // Not a request at all.
-    c = (struct canned){.input = STR("POST / HTTP/1.1\r\n\r\n"), .written = c.written};
-    CHECK(tmail_oauth_callback(io, STR("s"), &answer, &text, &err) == status_failed);
+    CHECK(status == 200);
+    // Not a GET: closed unanswered.
+    CHECK(tmail_oauth_callback(STR("POST"), STR("/"), STR("s"), &answer, &text, &status, &page, &err) ==
+          status_failed);
     CHECK(str_eq(tmail_err_text(&err), STR("not a request")));
     // No code: a 400, and not taken.
-    buf_clear(&c.written);
-    c = (struct canned){.input = STR("GET /?state=s&code= HTTP/1.1\r\n\r\n"), .written = c.written};
-    CHECK(tmail_oauth_callback(io, STR("s"), &answer, &text, &err) == status_ok);
+    CHECK(tmail_oauth_callback(STR("GET"), STR("/?state=s&code="), STR("s"), &answer, &text, &status, &page, &err) ==
+          status_ok);
     CHECK(answer == tmail_oauth_not_ours);
-    CHECK(str_starts_with(buf_str(&c.written), STR("HTTP/1.1 400 Bad Request\r\n")));
+    CHECK(status == 400);
+    CHECK(str_eq(str_from(page), STR("No code came back.")));
     buf_drop(&text);
-    buf_drop(&c.written);
 }
 
 int main(void) {
