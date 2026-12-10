@@ -194,6 +194,94 @@ struct tmail_prompt {
 // The prompt's text, its lines joined; appended.
 void tmail_prompt_text(const struct tmail_prompt *p, struct buf *out);
 
+// --- The composer (composer.c: composer.rs) ------------------------------------------------------
+
+enum tmail_field : uint8_t {
+    tmail_field_from,
+    tmail_field_to,
+    tmail_field_cc,
+    tmail_field_bcc,
+    tmail_field_subject,
+    tmail_field_files, // the attachments, only when there are some
+    tmail_field_body,
+};
+enum : size_t { TMAIL_FIELDS = 7 };
+// The label a field is drawn with: "Files" for the attachments, none for the text.
+str tmail_field_label(enum tmail_field f);
+
+// What the message is, for the composer's title and what happens once it's sent.
+enum tmail_compose_kind : uint8_t {
+    tmail_compose_new,
+    tmail_compose_reply,
+    tmail_compose_forward,
+    tmail_compose_draft,
+};
+
+// A message kept on a server (app.rs's Kept): the account, folder, UIDVALIDITY and UID, when has.
+struct tmail_kept {
+    bool has;
+    size_t account;
+    struct buf folder;
+    uint32_t uidvalidity;
+    uint32_t uid;
+};
+void tmail_kept_set(struct tmail_kept *k, size_t account, str folder, uint32_t uidvalidity, uint32_t uid,
+                    struct allocator *a);
+void tmail_kept_drop(struct tmail_kept *k);
+
+struct tmail_composer {
+    struct allocator *a;
+    size_t account; // the account it's from
+    enum tmail_compose_kind kind;
+    struct tui_textarea to;
+    struct tui_textarea cc;
+    struct tui_textarea bcc;
+    struct tui_textarea subject;
+    struct tui_textarea body;
+    enum tmail_field field;
+    struct tmail_draft_files files;
+    size_t attachment; // the file the cursor is on, in the Files row
+    struct buf in_reply_to;
+    struct buf references;
+    struct tmail_kept replying; // the message replied to, marked answered once this is sent
+    struct tmail_kept draft_of; // the saved draft this replaces, deleted once this is sent or saved
+    struct tmail_addrs suggestions; // for the word being typed in To, Cc or Bcc
+    size_t suggestion;
+    bool sending; // sent, waiting for the server to say it took it
+    bool has_saving;
+    uint64_t saving; // saved in Drafts, waiting for the server: the append's id, when has_saving
+    uint64_t start;  // the fields as they started (tmail_draft_print), to tell whether they changed
+};
+
+// What a key in the composer asks the app to do.
+enum tmail_composer_action : uint8_t {
+    tmail_composer_none,
+    tmail_composer_send,
+    tmail_composer_save_draft,
+    tmail_composer_close, // Esc: close, asking first if something was written
+    tmail_composer_attach,
+    tmail_composer_previous_account, // From: the account before, or after
+    tmail_composer_next_account,
+};
+
+// A composer for draft, which it copies.
+void tmail_composer_init(struct tmail_composer *c, size_t account, enum tmail_compose_kind kind,
+                         const struct tmail_draft *draft, struct allocator *a);
+void tmail_composer_drop(struct tmail_composer *c);
+// The message as written so far. out is initialized here.
+void tmail_composer_draft(const struct tmail_composer *c, struct tmail_draft *out);
+// Whether anything was written since it opened.
+bool tmail_composer_changed(const struct tmail_composer *c);
+// The fields in order, the Files row only when there are files; how many.
+size_t tmail_composer_fields(const struct tmail_composer *c, enum tmail_field out[static TMAIL_FIELDS]);
+// The field being written in, or nullptr on From and Files.
+struct tui_textarea *tmail_composer_input(struct tmail_composer *c);
+// Adds pasted text where the cursor is: in a one-line field, on one line.
+void tmail_composer_paste(struct tmail_composer *c, str pasted);
+// A key; store completes addresses (nullptr: none are).
+enum tmail_composer_action tmail_composer_on_key(struct tmail_composer *c, struct tui_key_event key,
+                                                 struct tmail_store *store);
+
 // Messages of one account and folder, with the UIDVALIDITY their UIDs were read under: what a
 // choice made later (a tag) is for.
 struct tmail_group {
