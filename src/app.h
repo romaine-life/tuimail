@@ -882,7 +882,9 @@ void tmail_app_sign_in_free(struct tmail_app *app);
 struct tmail_world_moves;
 // Listens, on a thread of its own, for the world's move to this tuimail and for clients attaching
 // to its session and leaving, when it runs in a pane of a world: they come to the app on q as
-// tmail_app_moving and tmail_app_attached. Stopped, and freed, by tmail_world_stop.
+// tmail_app_moving and tmail_app_attached. Stopped, and freed, by tmail_world_stop. Called on the
+// app's run thread: in the world's process it hears on the app's own World (lang_world_current),
+// where a move carries the process and only clients are heard.
 struct tmail_world_moves *tmail_world_follow(struct platform_queue *q);
 // Stops hearing the world and waits for the thread. nullptr does nothing.
 void tmail_world_stop(struct tmail_world_moves *m);
