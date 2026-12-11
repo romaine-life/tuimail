@@ -366,7 +366,7 @@ static void the_agent_listener_goes_across_a_release(void) {
 
     // The release: what the save lists is handed to the next build.
     struct save_handing handing;
-    save_handing_start(&handing);
+    CHECK(save_handing_start(5000, &handing, &err) == status_ok);
     CHECK(handing.os.len == 1);
     struct platform_process self = {0};
     CHECK(platform_process_open(platform_process_id(), &self, &err) == status_ok);
