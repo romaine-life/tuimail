@@ -909,6 +909,11 @@ enum tmail_entry : uint8_t {
 };
 // false, with why appended to error, for an argument tuimail doesn't know.
 bool tmail_entry_parse(const str *args, size_t n, enum tmail_entry *out, struct buf *error);
+// tuimail's one copy in the world's process (FP-17), as spt's: the process's, not one-copy's lock,
+// which a move's old build still holds while the new build starts tuimail in its pane (ORD-1037).
+// False when it's already open here; let go when that run ends.
+bool tmail_entry_world_claim(void);
+void tmail_entry_world_let_go(void);
 // tuimail --help, naming data_dir. Appended.
 void tmail_help_text(str data_dir, struct buf *out);
 // tuimail --check: where things are and what tuimail found. Appended.

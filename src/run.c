@@ -6,6 +6,7 @@
 
 #include <stdatomic.h>
 
+#include "language.h"
 #include "platform.h"
 #include "tui_event.h"
 #include "tui_native.h"
@@ -86,6 +87,7 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
         tmail_app_check(app, i, true);
     }
     uint64_t next_tick = platform_timer_ms() + TICK_MS;
+    struct lang_world *w = lang_world_current();
     for (;;) {
         if (run_draw(app, t, err) != status_ok) {
             return status_failed;
@@ -93,6 +95,12 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
         tmail_app_after_draw(app);
         // A stopping spot: each turn, written only when where the person is changed (saved.c).
         tmail_saved_checkpoint(app);
+        // And the move's (ORD-1037): in the world's process, held here while a move lends the save
+        // to the new build, with nothing of this turn's unwritten. The tick changes what the save
+        // holds, so the wait below can't be the spot (language.h's lang_world_idle).
+        if (w != nullptr) {
+            lang_world_turn(w);
+        }
         // Every event comes back through here, so the first safe moment after release-ready is
         // seen as it comes.
         tmail_app_restart_if_due(app);
