@@ -95,11 +95,23 @@ static void check_says_what_tuimail_found(void) {
     decl_drop(&tmail_settings_decl, &settings);
 }
 
+// In the world's process tuimail's one copy is the process's: a second run says it's already open,
+// and once the first ends the next opens. one-copy's lock, which a move's old build still holds,
+// doesn't stop it (ORD-1037).
+static void in_the_world_one_copy_is_the_process(void) {
+    CHECK(tmail_entry_world_claim());
+    CHECK(!tmail_entry_world_claim());
+    tmail_entry_world_let_go();
+    CHECK(tmail_entry_world_claim());
+    tmail_entry_world_let_go();
+}
+
 int main(void) {
     size_t before = alloc_live();
     arguments_name_what_runs();
     help_says_where_things_are();
     check_says_what_tuimail_found();
+    in_the_world_one_copy_is_the_process();
     CHECK(alloc_live() == before);
     return check_end("entry_test");
 }

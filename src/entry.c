@@ -3,8 +3,20 @@
 #include "app.h"
 
 #include <one_copy.h>
+#include <stdatomic.h>
 
+#include "language.h"
 #include "platform.h"
+
+static atomic_bool start_world_open;
+
+bool tmail_entry_world_claim(void) {
+    return !atomic_exchange(&start_world_open, true);
+}
+
+void tmail_entry_world_let_go(void) {
+    atomic_store(&start_world_open, false);
+}
 
 // How Rust's Debug wrote an account's Security, which --check prints.
 static str security_shown(enum tmail_security s) {
@@ -292,8 +304,9 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
         buf_drop(&unlogged);
         return 1;
     }
-    // Piped, or from a script: there'd be nothing to draw on.
-    if (!platform_tty_is_terminal() || !platform_tty_stdout_is_terminal()) {
+    // Piped, or from a script: there'd be nothing to draw on. In the world's process it draws in its
+    // pane, which has no terminal (tui_init_native says where).
+    if (lang_world_current() == nullptr && (!platform_tty_is_terminal() || !platform_tty_stdout_is_terminal())) {
         print_error(STR("tuimail needs a terminal to run in (tuimail --help says more)"));
         tmail_store_close(&store);
         decl_drop(&tmail_settings_decl, settings);
@@ -366,6 +379,16 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
 // What can fail does so before the terminal is taken over, so errors print as normal text. The
 // exit code: 0, 1 for an error (said on stderr), TMAIL_RESTART_EXIT_CODE to restart onto a new
 // release.
+// The one copy let go: one-copy's lock, or in the world the process's.
+static void start_release(bool held, bool world_held, struct one_copy_lock *lock) {
+    if (held) {
+        one_copy_drop(lock);
+    }
+    if (world_held) {
+        tmail_entry_world_let_go();
+    }
+}
+
 static int start(bool check) {
     struct allocator *a = alloc_heap();
     struct buf data_dir;
@@ -379,10 +402,21 @@ static int start(bool check) {
     // One mail app at a time (FP-17): a second one says "tuimail is already open" and ends 1
     // before it reads or opens anything but its folder, never ending the process, which in the
     // world is every app's (kb c-world-is-one-process). --check and the commands run beside it.
-    // Let go when the app closes, so the world's next run opens.
+    // Let go when the app closes, so the world's next run opens. In the world's process the one copy
+    // is the process's, as spt's is: a move's new build starts it while the old build, which would
+    // still hold one-copy's lock, hasn't ended (ORD-1037).
     struct one_copy_lock lock;
     bool held = false;
-    if (!check) {
+    bool world_held = false;
+    if (!check && lang_world_current() != nullptr) {
+        if (!tmail_entry_world_claim()) {
+            struct error ignored;
+            (void)platform_stderr_write(STR("tuimail is already open\n"), &ignored);
+            buf_drop(&data_dir);
+            return 1;
+        }
+        world_held = true;
+    } else if (!check) {
         if (!one_copy_claim_or_say(STR("tuimail"), (struct one_copy_place){.folder = buf_str(&data_dir)}, &lock)) {
             buf_drop(&data_dir);
             return 1;
@@ -398,7 +432,7 @@ static int start(bool check) {
         print_error(str_from(err.text));
         buf_drop(&path);
         buf_drop(&data_dir);
-        if (held) one_copy_drop(&lock);
+        start_release(held, world_held, &lock);
         return 1;
     }
     buf_clear(&path);
@@ -411,7 +445,7 @@ static int start(bool check) {
         decl_drop(&tmail_settings_decl, &settings);
         buf_drop(&path);
         buf_drop(&data_dir);
-        if (held) one_copy_drop(&lock);
+        start_release(held, world_held, &lock);
         return 1;
     }
     bool keychain = tmail_init_keychain();
@@ -431,7 +465,7 @@ static int start(bool check) {
     tmail_bufs_drop(&unknown);
     buf_drop(&path);
     buf_drop(&data_dir);
-    if (held) one_copy_drop(&lock);
+    start_release(held, world_held, &lock);
     return code;
 }
 
