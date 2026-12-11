@@ -2,7 +2,8 @@
 // for tuimail's session (romaine-life/tuimail-session, outside the world, TUI-21): text from other
 // people made safe (text.c), the log (logfile.c), and, as the port goes on (ORD-362), accounts,
 // secrets, sign-in, the workers, IMAP, TLS and HTTP, reading and writing mail, the store and the
-// relay's wire. The app itself is src/tmail.h's.
+// relay's wire. The app's own parts are src/tmail.h's; the app, as ix/ix's table runs it in the
+// world's one process (kb c-world-is-one-process), is tmail_world_run below.
 #ifndef TMAIL_ENGINE_H
 #define TMAIL_ENGINE_H
 
@@ -595,5 +596,13 @@ STATUS enum status tmail_http_parse_response(str answer, uint16_t *status, struc
 // A form's POST, head and body, appended to out; refused when host, path or accept could end a line.
 STATUS enum status tmail_http_request(str host, str path, str accept, str form, struct buf *out,
                                       struct tmail_err *err);
+
+// --- The app ------------------------------------------------------------------------------------
+
+// tuimail, the world's app: ix/ix's app table runs it on a thread of ix.exe's own, and it draws in
+// the native pane it was started in (tui_init_native). args are the count words after its name; the
+// exit code. With no command it opens the mail app, one copy per person: a second says "tuimail is
+// already open" and ends 1, never ending the process. --check and the commands run beside it.
+int tmail_world_run(const str *args, size_t count);
 
 #endif

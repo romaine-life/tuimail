@@ -367,10 +367,18 @@ static int start(bool check) {
         buf_drop(&data_dir);
         return 1;
     }
-    // One mail app at a time (FP-17): a second one says "tuimail is already open" and exits 1
-    // before it reads or opens anything but its folder. --check and the commands run beside it.
+    // One mail app at a time (FP-17): a second one says "tuimail is already open" and ends 1
+    // before it reads or opens anything but its folder, never ending the process, which in the
+    // world is every app's (kb c-world-is-one-process). --check and the commands run beside it.
+    // Let go when the app closes, so the world's next run opens.
+    struct one_copy_lock lock;
+    bool held = false;
     if (!check) {
-        one_copy_claim_or_exit(STR("tuimail"), (struct one_copy_place){.folder = buf_str(&data_dir)});
+        if (!one_copy_claim_or_say(STR("tuimail"), (struct one_copy_place){.folder = buf_str(&data_dir)}, &lock)) {
+            buf_drop(&data_dir);
+            return 1;
+        }
+        held = true;
     }
     struct buf path;
     buf_init(&path, a);
@@ -381,6 +389,7 @@ static int start(bool check) {
         print_error(str_from(err.text));
         buf_drop(&path);
         buf_drop(&data_dir);
+        if (held) one_copy_drop(&lock);
         return 1;
     }
     buf_clear(&path);
@@ -393,6 +402,7 @@ static int start(bool check) {
         decl_drop(&tmail_settings_decl, &settings);
         buf_drop(&path);
         buf_drop(&data_dir);
+        if (held) one_copy_drop(&lock);
         return 1;
     }
     bool keychain = tmail_init_keychain();
@@ -412,6 +422,7 @@ static int start(bool check) {
     tmail_bufs_drop(&unknown);
     buf_drop(&path);
     buf_drop(&data_dir);
+    if (held) one_copy_drop(&lock);
     return code;
 }
 
@@ -442,5 +453,11 @@ int tmail_main(const str *args, size_t count) {
         code = run_command(entry);
         break;
     }
+    return code;
+}
+
+int tmail_world_run(const str *args, size_t count) {
+    int code = tmail_main(args, count);
+    tmail_log_close();
     return code;
 }
