@@ -10,6 +10,11 @@
 struct tmail_world_moves {
     struct platform_mutex lock;
     struct lang_world *world; // the subscription's, while it hears: closed to stop it
+    // The app's own World in the world's process (ORD-1004), read on its run thread: the process is
+    // no world's caller, so it is asked instead, and never closed here; its subscription is, while
+    // it hears, to stop it.
+    struct lang_world *app;
+    struct lang_subscription *hearing; // app's, under lock
     bool stopped;
     struct platform_queue *q; // the app's, referenced
     struct platform_thread *thread;
@@ -45,12 +50,12 @@ bool tmail_world_attached_in(const struct lang_record *record) {
 }
 
 // Whether a client of the world is attached to this tuimail's session, asked on a connection of its
-// own (the one that hears moves is a subscription). One the world can't answer counts as attached,
-// as tuimail took it before it asked (TUI-20).
-static bool session_attached(void) {
-    struct lang_mine mine;
+// own (the one that hears moves is a subscription), or in the world's process on the app's World.
+// One the world can't answer counts as attached, as tuimail took it before it asked (TUI-20).
+static bool session_attached(struct lang_world *app) {
+    struct lang_mine mine = {.world = app};
     struct lang_world_error werr;
-    if (connect_caller(&mine, &werr) != status_ok) {
+    if (app == nullptr && connect_caller(&mine, &werr) != status_ok) {
         lang_mine_drop(&mine);
         return true;
     }
@@ -66,14 +71,16 @@ static bool session_attached(void) {
         attached = tmail_world_attached_in(record);
     }
     lang_free(alloc_heap(), &lang_record_desc, record);
-    lang_mine_drop(&mine);
+    if (app == nullptr) {
+        lang_mine_drop(&mine);
+    }
     return attached;
 }
 
-static void post_attached(struct platform_queue *q) {
+static void post_attached(struct platform_queue *q, struct lang_world *app) {
     struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
     tmail_app_event_init(e, tmail_app_attached);
-    e->ok = session_attached();
+    e->ok = session_attached(app);
     tmail_app_post(q, e);
 }
 
@@ -86,8 +93,49 @@ static void post_moving(struct platform_queue *q, str exe) {
 
 // It hears on one connection for the world's life: the sessions role carries it across its own
 // move, so its end means the world is gone, which is logged once with what tuimail no longer hears.
+// In the world's process it hears on the app's own World: a move there carries the whole process
+// (the world holds its apps at their stopping spots), so a Moving is never this tuimail's to restart
+// for, and only clients attaching and leaving are heard.
+static void moves_run_in_process(struct tmail_world_moves *m) {
+    int32_t kinds[] = {lang_event_client_attached, lang_event_client_detached};
+    struct lang_subscribe subscribe = {.events = {kinds, 2}};
+    struct lang_subscription *heard = nullptr;
+    struct lang_world_error werr;
+    platform_mutex_lock(&m->lock);
+    bool go = !m->stopped;
+    platform_mutex_unlock(&m->lock);
+    if (!go) {
+        return;
+    }
+    if (lang_world_subscribe(m->app, &subscribe, &heard, &werr) != status_ok) {
+        tmail_log_warning(STR("the world refused to tell tuimail of its clients"), TMAIL_NO_ACCOUNT);
+        return;
+    }
+    platform_mutex_lock(&m->lock);
+    m->hearing = heard;
+    if (m->stopped) {
+        lang_subscription_close(heard);
+    }
+    platform_mutex_unlock(&m->lock);
+    post_attached(m->q, m->app);
+    struct lang_event *event = nullptr;
+    while (lang_subscription_recv(heard, &event)) {
+        post_attached(m->q, m->app);
+        lang_free(alloc_heap(), &lang_event_desc, event);
+        event = nullptr;
+    }
+    platform_mutex_lock(&m->lock);
+    m->hearing = nullptr;
+    platform_mutex_unlock(&m->lock);
+    lang_subscription_free(heard);
+}
+
 static void moves_run(void *arg) {
     struct tmail_world_moves *m = arg;
+    if (m->app != nullptr) {
+        moves_run_in_process(m);
+        return;
+    }
     struct lang_mine mine;
     struct lang_world_error werr;
     if (connect_caller(&mine, &werr) != status_ok) {
@@ -120,7 +168,7 @@ static void moves_run(void *arg) {
         lang_mine_drop(&mine);
         return;
     }
-    post_attached(m->q);
+    post_attached(m->q, nullptr);
     struct lang_event *event = nullptr;
     while (lang_subscription_recv(moves, &event)) {
         const struct lang_moving *moving = lang_event_get_moving(event);
@@ -128,7 +176,7 @@ static void moves_run(void *arg) {
             post_moving(m->q, moving->exe);
         } else if (event->event_case == lang_event_is_client_attached ||
                    event->event_case == lang_event_is_client_detached) {
-            post_attached(m->q);
+            post_attached(m->q, nullptr);
         }
         lang_free(alloc_heap(), &lang_event_desc, event);
         event = nullptr;
@@ -150,6 +198,7 @@ struct tmail_world_moves *tmail_world_follow(struct platform_queue *q) {
     struct tmail_world_moves *m = ALLOC_ZEROED(alloc_heap(), struct tmail_world_moves, 1);
     platform_mutex_init(&m->lock);
     m->q = platform_queue_ref(q);
+    m->app = lang_world_current();
     struct error err;
     if (platform_thread_start(moves_run, m, 0, "tuimail-moves", &m->thread, &err) != status_ok) {
         m->thread = nullptr;
@@ -164,6 +213,9 @@ void tmail_world_stop(struct tmail_world_moves *m) {
     }
     platform_mutex_lock(&m->lock);
     m->stopped = true;
+    if (m->hearing != nullptr) {
+        lang_subscription_close(m->hearing);
+    }
     if (m->world != nullptr) {
         // Its subscription ends, and so does the thread.
         lang_world_close(m->world);
