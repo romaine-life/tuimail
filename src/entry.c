@@ -3,7 +3,6 @@
 #include "app.h"
 
 #include <one_copy.h>
-#include <stdio.h>
 
 #include "platform.h"
 
@@ -20,14 +19,21 @@ static str security_shown(enum tmail_security s) {
     return STR("Tls");
 }
 
-// Writes to stdout. A reader that stops early (`tuimail --help | head -1`) is fine.
+// Writes to stdout, through platform, which writes to the stream the command's starter handed it
+// (the shell's view, a pipe) or the process's own (kb c-world-shell-children-and-move). A reader
+// that stops early (`tuimail --help | head -1`) is fine.
 static void print(str text) {
-    (void)fwrite(text.ptr, 1, text.len, stdout);
-    (void)fflush(stdout);
+    struct error ignored;
+    (void)platform_stdout_write(text, &ignored);
 }
 
 static void print_error(str text) {
-    (void)fprintf(stderr, "Error: %.*s\n", (int)text.len, text.ptr);
+    struct buf line;
+    buf_init(&line, alloc_heap());
+    buf_format(&line, "Error: %.*s\n", (int)text.len, text.ptr);
+    struct error ignored;
+    (void)platform_stderr_write(buf_str(&line), &ignored);
+    buf_drop(&line);
 }
 
 bool tmail_entry_parse(const str *args, size_t n, enum tmail_entry *out, struct buf *error) {
@@ -224,8 +230,11 @@ static int run_command(enum tmail_entry entry) {
     struct allocator *a = alloc_heap();
     if (entry == tmail_entry_version) {
         str version = tmail_version();
-        (void)fprintf(stdout, "tuimail %.*s\n", (int)version.len, version.ptr);
-        (void)fflush(stdout);
+        struct buf line;
+        buf_init(&line, a);
+        buf_format(&line, "tuimail %.*s\n", (int)version.len, version.ptr);
+        print(buf_str(&line));
+        buf_drop(&line);
         return 0;
     }
     struct buf data_dir;

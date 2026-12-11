@@ -441,8 +441,14 @@ STATUS static enum status stdin_read(void *self, void *buffer, size_t cap, size_
     return platform_tty_read_stdin(buffer, cap, got, err);
 }
 
+// self is the streams the command was handed (nullptr: the process's own). A call answers on its
+// own thread, which starts with none, so it is handed the command's first; the calls end before
+// the command does (call_free joins them), so the streams outlive them.
 static void stdout_write(void *self, str line) {
-    (void)self;
+    const struct platform_stdio *handed = self;
+    if (platform_stdio_current() != handed) {
+        platform_stdio_set_current(handed);
+    }
     struct error e;
     (void)platform_stdout_write(line, &e);
 }
@@ -463,8 +469,11 @@ enum status tmail_mcp_run(str data_dir, bool demo, struct tmail_err *err) {
     struct buf socket;
     buf_init(&socket, alloc_heap());
     tmail_agent_socket(data_dir, demo, &socket);
-    enum status s = tmail_mcp_serve(buf_str(&socket), (struct tmail_mcp_io){.read = stdin_read, .write = stdout_write},
-                                    err);
+    // The streams the command was handed, for the calls' threads (none: the process's own).
+    const struct platform_stdio *now = platform_stdio_current();
+    struct platform_stdio handed = now != nullptr ? *now : (struct platform_stdio){0};
+    struct tmail_mcp_io io = {.self = now != nullptr ? &handed : nullptr, .read = stdin_read, .write = stdout_write};
+    enum status s = tmail_mcp_serve(buf_str(&socket), io, err);
     if (s != status_ok) {
         tmail_log_failed(STR("serving an agent"), TMAIL_NO_ACCOUNT, err->class);
     }
