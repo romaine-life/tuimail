@@ -4,7 +4,7 @@
 // GreenMail on the job's network with its two accounts, alice and bob, and sets IMAP_HOST,
 // IMAPS_PORT and the rest (pipeline-templates' services.mjs); elsewhere they say so and pass, as
 // live.rs's are ignored. Locally, with Docker, live.rs's commands start it and fetch its
-// certificate; then `GREENMAIL_CERT=/tmp/greenmail.pem ammon .`.
+// certificate; then `GREENMAIL_CERT=/tmp/greenmail.pem bootstrap test ix/tuimail=<folder>`.
 //
 // They share alice's and bob's mail, so they run one after another. live.rs's POP3 test isn't
 // ported: the C has no POP3 (ORD-362).

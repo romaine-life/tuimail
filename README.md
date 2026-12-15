@@ -246,9 +246,12 @@ A new release or a crash doesn't lose your place: tuimail keeps it in `tuimail.s
 
 ## Building and testing
 
-C, built by [Ammon](https://forgejo.romaine.life/romaine-life/ammon) with its pinned toolchain, from the components listed in `uses` and the outside code they name, from the world's outside list (ix/ix `release/outside.pin`, on its `c-ixexe` branch until birth). Beside checkouts of each, one `--with` apiece:
+C, built by [anvil/builder](https://forgejo.romaine.life/anvil/builder) with its pinned toolchain,
+from the components listed in `uses` and the outside code they name, from the world's outside list
+(ix/ix `release/outside.pin`, on its `c-ixexe` branch until birth). In an ix/ix checkout (its ix.md,
+§8.1), naming this one's folder:
 
-    ammon . --with ix/base=<ix/base> --with ix/tui=<ix/tui> ... --outside <release/outside.pin>
+    bootstrap test ix/tuimail=<this checkout>
 
 That builds the program and the tests under ASan and UBSan, and runs them. [TESTING.md](TESTING.md) has the rest.
 

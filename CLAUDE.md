@@ -16,9 +16,11 @@ The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail
 
 ## Building
 
-C, built by [Ammon](https://forgejo.romaine.life/romaine-life/ammon) with its pinned toolchain, from the components in `uses` and the outside code they name, from the world's outside list (ix/ix `release/outside.pin`):
+C, built by [anvil/builder](https://forgejo.romaine.life/anvil/builder) with its pinned toolchain,
+from the components in `uses` and the outside code they name, from the world's outside list (ix/ix
+`release/outside.pin`):
 
-    ammon . --name ix/tuimail --with ix/base=<ix/base> --with ix/tui=<ix/tui> ... --outside <release/outside.pin> -j 4
+    bootstrap test ix/tuimail=<this checkout>   # in an ix/ix checkout (ix.md §8.1)
 
 That builds `out/debug/bin/ix.tuimail.exe` and the tests under ASan and UBSan, and runs them. Run clang-tidy and c-checker before pushing. The names in `src/` take the prefix `tmail_`. `include/tuimail.h` is the engine's public part (what lib.rs made public); `src/tmail.h` is the rest of the engine, `src/app.h` the app. `src/main.c` is tuimail as its own program for this repo's builds; in the world it is the tuimail role (`tmail_main`).
 

@@ -6,8 +6,8 @@ PowerShell below is development tooling only.
 
 ## Build and automated checks
 
-Build and test from the feature worktree as README.md's "Building and testing" says: Ammon builds
-the program and the tests under ASan and UBSan and runs them, each test's output in
+Build and test from the feature worktree as README.md's "Building and testing" says: anvil/builder
+builds the program and the tests under ASan and UBSan and runs them, each test's output in
 `out/test-address/logs/<test>.log`. The C suite also runs LeakSanitizer and ThreadSanitizer on
 Linux, clang-tidy and c-checker; run clang-tidy and c-checker too before pushing. Check each
 command's exit code, and keep local builds and tests to four cores (`-j 4`: nelsonpc is a gaming
