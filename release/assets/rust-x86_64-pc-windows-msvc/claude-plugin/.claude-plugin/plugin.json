@@ -1,8 +1,0 @@
-{
-  "name": "tuimail",
-  "description": "Reads and sorts the user's mail through the tuimail they have open (tuimail mcp).",
-  "author": {
-    "name": "romaine-life"
-  },
-  "repository": "https://forgejo.romaine.life/ix/tuimail"
-}

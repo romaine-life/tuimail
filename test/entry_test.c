@@ -32,8 +32,6 @@ static bool refused(const char *const *words, size_t n, const char *says) {
 static void arguments_name_what_runs(void) {
     CHECK(parses(nullptr, 0, tmail_entry_run));
     CHECK(parses((const char *const[]){"--check"}, 1, tmail_entry_check));
-    CHECK(parses((const char *const[]){"mcp"}, 1, tmail_entry_mcp));
-    CHECK(parses((const char *const[]){"mcp", "--demo"}, 2, tmail_entry_mcp_demo));
     CHECK(parses((const char *const[]){"release-ready"}, 1, tmail_entry_release_ready));
     CHECK(parses((const char *const[]){"-h"}, 1, tmail_entry_help));
     CHECK(parses((const char *const[]){"--help"}, 1, tmail_entry_help));
@@ -42,7 +40,8 @@ static void arguments_name_what_runs(void) {
     // What follows an option is let be, as the Rust's start did.
     CHECK(parses((const char *const[]){"--check", "x"}, 2, tmail_entry_check));
     CHECK(refused((const char *const[]){"--demo"}, 1, "unknown argument \"--demo\"; see tuimail --help"));
-    CHECK(refused((const char *const[]){"mcp", "x"}, 2, "unknown argument \"x\"; see tuimail --help"));
+    // Agents reach tuimail on ix's port, never by a command.
+    CHECK(refused((const char *const[]){"mcp"}, 1, "unknown argument \"mcp\"; see tuimail --help"));
     CHECK(refused((const char *const[]){"release-ready", "now"}, 2, "unknown argument \"now\"; see tuimail --help"));
     // Cleaned: an argument can't write to the terminal.
     CHECK(refused((const char *const[]){"a\x07[2J\x7f" "b"}, 1, "unknown argument \"a[2Jb\"; see tuimail --help"));

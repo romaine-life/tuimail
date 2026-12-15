@@ -57,14 +57,6 @@ bool tmail_entry_parse(const str *args, size_t n, enum tmail_entry *out, struct 
     size_t bad = n; // the argument tuimail doesn't know, when below n
     if (str_eq(first, STR("--check"))) {
         *out = tmail_entry_check;
-    } else if (str_eq(first, STR("mcp"))) {
-        // An agent's: stdout is the agent's, for MCP only.
-        *out = tmail_entry_mcp;
-        if (n >= 2 && str_eq(args[1], STR("--demo"))) {
-            *out = tmail_entry_mcp_demo;
-        } else if (n >= 2) {
-            bad = 1;
-        }
     } else if (str_eq(first, STR("release-ready"))) {
         // at-update's, after it installs a release: the open tuimail is told, and restarts onto
         // it when that loses nothing.
@@ -97,17 +89,16 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "vim keys.\n"
                      "\n"
                      "Usage: tuimail [-h | --help] [-V | --version] [--check]\n"
-                     "       tuimail mcp\n"
                      "       tuimail release-ready\n"
                      "\n"
                      "Inside the app, ? lists the keys and q quits. Accounts are kept in\n"
                      "accounts.toml in the folder below; --check says what tuimail found.\n"
                      "\n"
-                     "tuimail mcp is for AI agents (Claude Code, Claude Desktop, Cursor, ...):\n"
-                     "an MCP server that reads and sorts your mail through the tuimail you\n"
-                     "have open, once AI agents is on in its settings. Agents can mark, star,\n"
-                     "tag, move and move to Trash; each change shows, can be undone with z,\n"
-                     "and asks you first unless you turn that off. Nothing is deleted or sent.\n"
+                     "AI agents (Claude Code in ix) read and sort your mail through the\n"
+                     "tuimail you have open, once AI agents is on in its settings. Agents can\n"
+                     "mark, star, tag, move and move to Trash; each change shows, can be undone\n"
+                     "with z, and asks you first unless you turn that off. Nothing is deleted\n"
+                     "or sent.\n"
                      "\n"
                      "tuimail release-ready tells the tuimail you have open that a new release\n"
                      "is installed: it restarts onto it once nothing is being written or on\n"
@@ -237,7 +228,7 @@ void tmail_check_text(str data_dir, const struct tmail_settings *settings, const
     }
 }
 
-// The commands that never take the terminal: help, the version, mcp and release-ready.
+// The commands that never take the terminal: help, the version and release-ready.
 static int run_command(enum tmail_entry entry) {
     struct allocator *a = alloc_heap();
     if (entry == tmail_entry_version) {
@@ -259,24 +250,17 @@ static int run_command(enum tmail_entry entry) {
         buf_drop(&data_dir);
         return 1;
     }
-    int code = 0;
     if (entry == tmail_entry_help) {
         struct buf out;
         buf_init(&out, a);
         tmail_help_text(buf_str(&data_dir), &out);
         print(buf_str(&out));
         buf_drop(&out);
-    } else if (entry == tmail_entry_release_ready) {
-        print(tmail_release_tell(buf_str(&data_dir)));
     } else {
-        struct tmail_err terr;
-        if (tmail_mcp_run(buf_str(&data_dir), entry == tmail_entry_mcp_demo, &terr) != status_ok) {
-            print_error(tmail_err_text(&terr));
-            code = 1;
-        }
+        print(tmail_release_tell(buf_str(&data_dir)));
     }
     buf_drop(&data_dir);
-    return code;
+    return 0;
 }
 
 // tuimail itself, on the terminal: settings are moved in.
@@ -490,8 +474,6 @@ int tmail_main(const str *args, size_t count) {
         break;
     case tmail_entry_help:
     case tmail_entry_version:
-    case tmail_entry_mcp:
-    case tmail_entry_mcp_demo:
     case tmail_entry_release_ready:
         code = run_command(entry);
         break;

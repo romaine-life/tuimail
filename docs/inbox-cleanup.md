@@ -1,6 +1,6 @@
 # Inbox cleanup with an agent
 
-How an AI agent connected through `tuimail mcp` helps the user catch up on mail and cut down
+How an AI agent connected to tuimail's MCP server helps the user catch up on mail and cut down
 what arrives, one decision at a time. The user decides; the agent finds, explains and does.
 Everything here goes through tuimail's agent tools (`search_messages`, `read_message`,
 `mark_read`, `move_messages`, `mark_spam`, `unsubscribe`), so every change shows in the

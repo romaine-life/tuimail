@@ -1,5 +1,5 @@
 // app.rs's tests of agents' reads (chunk 11a), changes (11b), reading messages (11c) and unsubscribing (11d) carried over: an app on the demo's first account and
-// mail, in memory, connecting nowhere, asked as `tuimail mcp` would ask it.
+// mail, in memory, connecting nowhere, asked as the MCP server would ask it.
 #include "../src/app.h"
 
 #include <stdatomic.h>
@@ -66,7 +66,7 @@ static void with_mail(struct tmail_app *app) {
     tmail_app_reload(app);
 }
 
-// What the app answered at once to a request written as `tuimail mcp` writes one: its JSON (or
+// What the app answered at once to a request written as the MCP server writes one: its JSON (or
 // why not) in out, and whether it was what was asked for.
 static bool agent_now(struct tmail_app *app, const char *request, struct buf *out) {
     struct tmail_agent_request r;
@@ -1032,7 +1032,7 @@ static void list_mail(struct tmail_app *app, uint32_t uid, const char *headers, 
 static const char *const by_mail =
     "List-Unsubscribe: <mailto:leave@lists.example?subject=Stop%20it>, <https://lists.example/u?id=1>\r\n";
 
-// The unsubscribe call for these ids, written as `tuimail mcp` writes it.
+// The unsubscribe call for these ids, written as the MCP server writes it.
 static void unsubscribe_call(struct buf *out, const struct buf *ids, size_t n) {
     buf_clear(out);
     buf_put(out, STR("{\"client\":\"Claude Code\",\"call\":{\"tool\":\"unsubscribe\",\"ids\":["));
@@ -1583,7 +1583,7 @@ static void agents_list_accounts_and_changes(void) {
     tmail_app_drop(&app);
 }
 
-// An agent asking through the socket, on its own thread, as `tuimail mcp` does.
+// An agent asking through the socket, on its own thread, as the MCP server does.
 struct asker {
     struct buf socket;
     struct tmail_agent_request request;
@@ -1596,7 +1596,7 @@ struct asker {
 static void ask_run(void *arg) {
     struct asker *k = arg;
     struct tmail_err err;
-    k->st = tmail_agent_ask(buf_str(&k->socket), &k->request, 10'000, nullptr, &k->ok, &k->answer, &err);
+    k->st = tmail_agent_ask(buf_str(&k->socket), &k->request, 10'000, &k->ok, &k->answer, &err);
     atomic_store(&k->done, true);
 }
 

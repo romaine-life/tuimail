@@ -1132,7 +1132,7 @@ static void ui_settings_lines(struct tmail_ui *u, struct tui_text *out, size_t *
     tmail_ui_push(out, u->a, nullptr, 0);
     ui_setting_heading(u, out, STR(" AI agents"));
     ui_setting(u, out, TMAIL_HELP_AGENTS, ui_check(s->agents),
-               STR("Let AI agents read and sort your mail (tuimail mcp)"), cursor);
+               STR("Let AI agents read and sort your mail"), cursor);
     ui_setting(u, out, TMAIL_HELP_CONFIRM_AGENTS, ui_check(s->confirm_agents),
                STR("Ask before each change an agent makes"), cursor);
     tmail_ui_push(out, u->a, nullptr, 0);

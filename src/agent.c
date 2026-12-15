@@ -1,11 +1,11 @@
-// AI agents' way to the user's mail (agent.rs). `tuimail mcp` (mcp.c), the MCP server an agent
+// AI agents' way to the user's mail (agent.rs). tuimail's MCP server (mcp.c), which an agent
 // starts, asks the open tuimail over a socket in the data folder, and tuimail answers through the
 // app's sink: it reads from its cache, and changes mail as the user's own keys do, asking first
 // unless the settings say not to. Nothing is ever deleted for good: there's no call for it.
 //
 // tuimail listens only while the "AI agents" setting is on. The socket is in the data folder (only
 // the user's), and a connection is answered only if it comes from a program of the same user;
-// `tuimail mcp` asks only a listener of the same user. A request is one line of JSON, at most 64
+// The MCP server asks only a listener of the same user. A request is one line of JSON, at most 64
 // KB; its answer one line, at most 4 MB.
 //
 // Not as the Rust (ORD-362): on Windows the socket is ix/platform's AF_UNIX socket, as elsewhere,
@@ -971,69 +971,6 @@ void tmail_agent_listener_stop(struct tmail_agent_listener *l) {
 
 // --- Asking -----------------------------------------------------------------------------------------------
 
-#define MAX_ASKS 64u
-
-struct tmail_agent_asks {
-    struct platform_mutex lock;
-    bool stopped;
-    struct platform_stream *streams[MAX_ASKS];
-};
-
-struct tmail_agent_asks *tmail_agent_asks_new(void) {
-    struct tmail_agent_asks *a = ALLOC_ZEROED(alloc_heap(), struct tmail_agent_asks, 1);
-    platform_mutex_init(&a->lock);
-    return a;
-}
-
-void tmail_agent_asks_stop(struct tmail_agent_asks *a) {
-    platform_mutex_lock(&a->lock);
-    a->stopped = true;
-    for (size_t i = 0; i < MAX_ASKS; i++) {
-        if (a->streams[i] != nullptr) {
-            platform_stream_shutdown(*a->streams[i]);
-        }
-    }
-    platform_mutex_unlock(&a->lock);
-}
-
-void tmail_agent_asks_free(struct tmail_agent_asks *a) {
-    if (a == nullptr) {
-        return;
-    }
-    platform_mutex_finish(&a->lock);
-    ALLOC_DROP(alloc_heap(), a, 1);
-}
-
-// Puts s among the asks under way: false when they've been stopped (or there's no room).
-static bool asks_add(struct tmail_agent_asks *a, struct platform_stream *s) {
-    if (a == nullptr) {
-        return true;
-    }
-    platform_mutex_lock(&a->lock);
-    bool added = false;
-    for (size_t i = 0; i < MAX_ASKS && !a->stopped && !added; i++) {
-        if (a->streams[i] == nullptr) {
-            a->streams[i] = s;
-            added = true;
-        }
-    }
-    platform_mutex_unlock(&a->lock);
-    return added;
-}
-
-static void asks_remove(struct tmail_agent_asks *a, struct platform_stream *s) {
-    if (a == nullptr) {
-        return;
-    }
-    platform_mutex_lock(&a->lock);
-    for (size_t i = 0; i < MAX_ASKS; i++) {
-        if (a->streams[i] == s) {
-            a->streams[i] = nullptr;
-        }
-    }
-    platform_mutex_unlock(&a->lock);
-}
-
 static void not_listening(struct tmail_err *err) {
     tmail_fail(err, tmail_class_word(tmail_class_agent, STR("not-listening")), TMAIL_AGENT_NOT_LISTENING);
 }
@@ -1065,7 +1002,7 @@ STATUS static enum status read_wire(str line, bool *ok, struct buf *answer) {
 }
 
 enum status tmail_agent_ask(str path, const struct tmail_agent_request *request, uint64_t within_ms,
-                            struct tmail_agent_asks *asks, bool *ok, struct buf *answer, struct tmail_err *err) {
+                            bool *ok, struct buf *answer, struct tmail_err *err) {
     *ok = false;
     struct buf out;
     buf_init(&out, alloc_heap());
@@ -1095,12 +1032,6 @@ enum status tmail_agent_ask(str path, const struct tmail_agent_request *request,
                    "what answers at tuimail's socket isn't yours: not asked");
         return status_failed;
     }
-    if (!asks_add(asks, &s)) {
-        platform_stream_close(&s);
-        buf_drop(&out);
-        not_listening(err);
-        return status_failed;
-    }
     enum status st = status_failed;
     size_t sent = 0;
     enum platform_stream_failure why;
@@ -1128,7 +1059,6 @@ enum status tmail_agent_ask(str path, const struct tmail_agent_request *request,
             st = status_ok;
         }
     }
-    asks_remove(asks, &s);
     platform_stream_close(&s);
     buf_drop(&line);
     buf_drop(&out);

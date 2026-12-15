@@ -10,7 +10,7 @@ This is a personal fork of erictran308/tuimail (remote `upstream`, push disabled
 
 The data folder holds Nelson's accounts, a cache of his mail and the changes `Z` lists, and his sign-ins are in the keychain: don't run the app against it to check a change. Verify with tests: the screen drawn into a buffer (`test/ui_test.c`), the app on the tests' made-up mail (`src/demo.c`) with no network (`test/app*_test.c`). TESTING.md has the isolated run, with `LOCALAPPDATA` pointed at a temporary folder. `--demo` isn't ported.
 
-The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail` in the data folder (`src/entry.c`), so a second prints `tuimail is already open` and exits 1. `--check`, `--help`, `--version`, `mcp` and `release-ready` never take it.
+The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail` in the data folder (`src/entry.c`), so a second prints `tuimail is already open` and exits 1. `--check`, `--help`, `--version` and `release-ready` never take it.
 
 `test/live_test.c` runs against GreenMail, only where `GREENMAIL_CERT` names its certificate: the C suite's `check-services` job, through the `service-greenmail` topic (nelsonpc has no Docker). Its header has the local commands.
 
@@ -26,7 +26,7 @@ Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`
 
 ## Releasing
 
-tuimail ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then the installed `tuimail.exe` (`C:\Program Files\at-home\tuimail\current`) and the `mail` window run the last Rust release, and nothing merged here reaches them. The session (romaine-life/tuimail-session) runs the image the Rust last built (`v0.2.5.34`, pinned by its digest, TUI-21); its image and chart are out of scope until after birth (kb c-world-house-cluster), so build or change nothing for it. `release/assets/rust-x86_64-pc-windows-msvc/claude-plugin/` is the Claude plugin the Rust release published (`.mcp.json` runs the installed `tuimail.exe mcp`).
+tuimail ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then the installed `tuimail.exe` (`C:\Program Files\at-home\tuimail\current`) and the `mail` window run the last Rust release, and nothing merged here reaches them. The session (romaine-life/tuimail-session) runs the image the Rust last built (`v0.2.5.34`, pinned by its digest, TUI-21); its image and chart are out of scope until after birth (kb c-world-house-cluster), so build or change nothing for it.
 
 ## The world's rules
 

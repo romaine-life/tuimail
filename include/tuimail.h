@@ -144,7 +144,7 @@ void tmail_source_file(str file, struct buf *out);
 // Starts the log in data_dir, saying so ("start version=... accounts=n"). A failure means it can't
 // be written, which the app says on the screen.
 STATUS enum status tmail_log_open(str data_dir, size_t accounts, struct error *err);
-// Starts the log without a word: for `tuimail mcp`, which agents start often.
+// Starts the log without a word: for a command that runs beside the open tuimail.
 STATUS enum status tmail_log_join(str data_dir, struct error *err);
 // Starts the log on stdout, saying so: for the session, whose pod's output is its log.
 void tmail_log_to_stdout(size_t accounts);
@@ -604,5 +604,18 @@ STATUS enum status tmail_http_request(str host, str path, str accept, str form, 
 // exit code. With no command it opens the mail app, one copy per person: a second says "tuimail is
 // already open" and ends 1, never ending the process. --check and the commands run beside it.
 int tmail_world_run(const str *args, size_t count);
+
+// tuimail's MCP server, over HTTP (Model Context Protocol's Streamable HTTP): one message an agent
+// POSTs to ix's port (/claude/mcp/tuimail), answered by a call. It keeps no session: every message
+// stands alone. Each tool asks the open tuimail, which checks it, asks the user unless told not to
+// and makes it as the user's keys would, so a call takes as long as the user does, up to 5.5
+// minutes. From any thread, several at once.
+enum tmail_mcp_answer : uint8_t {
+    tmail_mcp_replied,    // 200, application/json: out
+    tmail_mcp_accepted,   // 202, no body: a notification, which needs nothing back
+    tmail_mcp_unreadable, // 400: not one JSON-RPC message
+};
+// body is the POST's, client what the agent is called, shown to the user (never trusted).
+enum tmail_mcp_answer tmail_mcp_message(str body, str client, struct buf *out);
 
 #endif

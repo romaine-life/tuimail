@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "tuimail": {
-      "command": "C:/Program Files/at-home/tuimail/current/tuimail.exe",
-      "args": ["mcp"]
-    }
-  }
-}

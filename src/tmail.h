@@ -1854,7 +1854,7 @@ struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker
 
 // --- AI agents' way to the mail (agent.c) ---------------------------------------------------------------
 //
-// `tuimail mcp` (mcp.c), the MCP server an agent starts, asks the open tuimail over a socket in the
+// tuimail's MCP server (mcp.c), which an agent reaches on ix's port, asks the open tuimail over a socket in the
 // data folder, and tuimail answers (the app's side: tmail_agent_sink). A request is one line of
 // JSON, at most 64 KB, and so is its answer (at most 4 MB). The socket is in the private data
 // folder, made only the user's, and each side talks only to a process of the same user
@@ -1881,9 +1881,9 @@ struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker
 // The longest request read, and answer.
 #define TMAIL_AGENT_MAX_REQUEST (64u << 10)
 #define TMAIL_AGENT_MAX_ANSWER (4u << 20)
-// How long `tuimail mcp` waits for an answer: a little longer than a change waits for the user.
+// How long the MCP server waits for an answer: a little longer than a change waits for the user.
 #define TMAIL_AGENT_ANSWER_WITHIN_MS (5u * 60'000u + 30'000u)
-// Why `tuimail mcp` gets no answer.
+// Why the MCP server gets no answer.
 #define TMAIL_AGENT_NOT_LISTENING                                                                                  \
     "tuimail isn't open, or its AI agents setting is off. Ask the user to open tuimail and turn on AI agents in "  \
     "its settings (O)."
@@ -1943,7 +1943,7 @@ DECL_RECORD(tmail_agent_undo_args, TMAIL_AGENT_UNDO_ARGS);
 
 // The calls, each by its name ("tool" in a request) and the kind of its arguments (none: no
 // arguments, and none others either). release_ready isn't an agent's: `tuimail release-ready`
-// (release.c), at-update's word that a new release is installed; `tuimail mcp` has no tool for it.
+// (release.c), at-update's word that a new release is installed; the MCP server has no tool for it.
 #define TMAIL_AGENT_TOOLS(X)                                                                                       \
     X(list_accounts, none)                                                                                         \
     X(list_folders, folder)                                                                                        \
@@ -1990,7 +1990,7 @@ struct tmail_agent_call {
     } args;
 };
 
-// What `tuimail mcp` asks, for the program named client (as it calls itself: shown to the user,
+// What the MCP server asks, for the program named client (as ix's port names it: shown to the user,
 // never trusted).
 // What a tool's arguments are: nothing, or one of the records above.
 enum tmail_agent_takes : uint8_t {
@@ -2132,21 +2132,14 @@ intptr_t tmail_agent_listener_socket(struct tmail_agent_listener *l);
 // tuimail answers there now (one a release handed this socket to, or one started since).
 void tmail_agent_listener_stop(struct tmail_agent_listener *l);
 
-// Asks under way together, so they can be stopped at once (`tuimail mcp` at its end).
-struct tmail_agent_asks;
-struct tmail_agent_asks *tmail_agent_asks_new(void);
-// Ends every ask under way, and fails any made after.
-void tmail_agent_asks_stop(struct tmail_agent_asks *a);
-void tmail_agent_asks_free(struct tmail_agent_asks *a);
-
-// Asks the tuimail listening at path (asks nullptr for none), waiting at most within_ms for its
+// Asks the tuimail listening at path, waiting at most within_ms for its
 // answer: status_ok when it answered, *ok saying whether with what was asked for (answer: its JSON)
 // or a refusal (answer: why). Failed when it gave none: err's text is the agent's, its class the
 // log's.
 STATUS enum status tmail_agent_ask(str path, const struct tmail_agent_request *request, uint64_t within_ms,
-                                   struct tmail_agent_asks *asks, bool *ok, struct buf *answer, struct tmail_err *err);
+                                   bool *ok, struct buf *answer, struct tmail_err *err);
 
-// --- `tuimail mcp` (mcp.c) ------------------------------------------------------------------------------
+// --- The MCP server (mcp.c) ------------------------------------------------------------------------------
 
 // What every agent is told about this server (Claude Code reads up to 2,048 characters of it).
 // JSON text written again through decl's writer, keys in their order: false when it isn't JSON, or
@@ -2161,23 +2154,17 @@ bool tmail_json_put(struct decl_json_writer *w, struct yyjson_val *v);
 str tmail_mcp_instructions(void);
 str tmail_mcp_tools(void);
 
-// Where MCP's lines come from and go: read as platform_tty_read_stdin reads (*got 0 at the end);
-// write takes one line without its newline, from any thread, one at a time.
-struct tmail_mcp_io {
-    void *self;
-    enum status (*read)(void *self, void *buffer, size_t cap, size_t *got, struct error *err);
-    void (*write)(void *self, str line);
+// Where the MCP server asks: the open tuimail's socket, and whether it last answered, so what fails
+// to reach it is logged once, as "asking tuimail". Shared by every message answered at once.
+struct tmail_mcp {
+    str socket;
+    struct platform_mutex lock;
+    struct tmail_link link;
 };
-
-// Serves MCP until the input ends, each tool a request to the tuimail at socket, what fails to
-// reach it logged once as "asking tuimail". Failed (class connection lost) when the input ends
-// before the agent said who it is.
-STATUS enum status tmail_mcp_serve(str socket, struct tmail_mcp_io io, struct tmail_err *err);
-// `tuimail mcp [--demo]`: tmail_mcp_serve on stdin and stdout, joining tuimail.log (not for the
-// demo's agents), what failed logged as "serving an agent".
-// tuimail mcp [--demo]: serves MCP on stdin and stdout until the agent closes them, its failures
-// logged to tuimail.log as "serving an agent" (not the demo's).
-STATUS enum status tmail_mcp_run(str data_dir, bool demo, struct tmail_err *err);
+void tmail_mcp_init(struct tmail_mcp *m, str socket);
+void tmail_mcp_finish(struct tmail_mcp *m);
+// tmail_mcp_message (tuimail.h) on m.
+enum tmail_mcp_answer tmail_mcp_message_on(struct tmail_mcp *m, str body, str client, struct buf *out);
 
 // --- Links in mail (link.c) -----------------------------------------------------------------------
 

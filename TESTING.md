@@ -76,7 +76,7 @@ it, end the server.
 ## Update the existing window
 
 The C ships inside `ix.exe` once the world is born (kb c-world-birth-playbook). Until then, the
-`mail` window on each home PC and the `tuimail mcp` each Claude session starts run the last Rust
+`mail` window on each home PC runs the last Rust
 release, installed at `C:\Program Files\at-home\tuimail\current`, and nothing merged here reaches
 them. The session on the home cluster is romaine-life/tuimail-session's, which runs the image the
 Rust last built (TUI-21). Nothing here changes it: it's out of scope until after birth (kb

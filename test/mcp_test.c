@@ -1,5 +1,5 @@
 // mcp.rs's tests carried over, and the protocol as the Rust's rmcp spoke it (captured from
-// `tuimail mcp --demo`): an agent's lines in, the answers out, through a stand-in for stdio.
+// `tuimail mcp --demo`): an agent's messages in, the answers out.
 #include "../src/tmail.h"
 
 #include <string.h>
@@ -13,76 +13,43 @@
 
 #define MAX_OUT 32u
 
-// The agent's side: its lines, given one read at a time (with sequential, each only once the one
-// before it has been answered), then the end once expect answers have come (or 20 s have passed).
+// The agent's side: each message POSTed in turn, and what came back.
 struct agent_io {
-    const char *const *lines;
-    size_t count;
-    size_t next;
-    bool sequential;
-    size_t expect;
-    struct platform_mutex lock;
-    struct platform_cond wrote;
     struct buf out[MAX_OUT];
     size_t outs;
+    size_t accepted;
+    size_t unreadable;
 };
 
-STATUS static enum status agent_read(void *self, void *buffer, size_t cap, size_t *got, struct error *err) {
-    (void)err;
-    struct agent_io *a = self;
-    platform_mutex_lock(&a->lock);
-    uint64_t until = platform_timer_ms() + 20'000;
-    *got = 0;
-    if (a->next < a->count) {
-        while (a->sequential && a->outs < a->next && platform_timer_ms() < until) {
-            (void)platform_cond_wait_ms(&a->wrote, &a->lock, 50);
-        }
-        str line = str_from(a->lines[a->next++]);
-        CHECK(line.len + 1 <= cap);
-        memcpy(buffer, line.ptr, line.len);
-        ((char *)buffer)[line.len] = '\n';
-        *got = line.len + 1;
-    } else {
-        while (a->outs < a->expect && platform_timer_ms() < until) {
-            (void)platform_cond_wait_ms(&a->wrote, &a->lock, 50);
-        }
-    }
-    platform_mutex_unlock(&a->lock);
-    return status_ok;
-}
-
-static void agent_write(void *self, str line) {
-    struct agent_io *a = self;
-    platform_mutex_lock(&a->lock);
-    CHECK(line.len > 0 && line.ptr[line.len - 1] == '\n');
-    if (a->outs < MAX_OUT) {
-        buf_init(&a->out[a->outs], alloc_heap());
-        buf_put(&a->out[a->outs], str_slice(line, 0, line.len - 1));
-        a->outs++;
-    }
-    platform_cond_broadcast(&a->wrote);
-    platform_mutex_unlock(&a->lock);
-}
-
-static void agent_init(struct agent_io *a, const char *const *lines, size_t count, size_t expect) {
+static void agent_sends(struct agent_io *a, str socket, const char *const *lines, size_t count) {
     memset(a, 0, sizeof *a);
-    a->lines = lines;
-    a->count = count;
-    a->expect = expect;
-    platform_mutex_init(&a->lock);
-    platform_cond_init(&a->wrote);
+    struct tmail_mcp m;
+    tmail_mcp_init(&m, socket);
+    for (size_t i = 0; i < count; i++) {
+        struct buf *out = &a->out[a->outs];
+        buf_init(out, alloc_heap());
+        switch (tmail_mcp_message_on(&m, str_from(lines[i]), STR("Claude Code"), out)) {
+        case tmail_mcp_replied:
+            CHECK(out->len > 0 && str_find(buf_str(out), STR("\n")) == out->len);
+            a->outs++;
+            continue;
+        case tmail_mcp_accepted:
+            a->accepted++;
+            break;
+        case tmail_mcp_unreadable:
+            a->unreadable++;
+            break;
+        }
+        CHECK(out->len == 0);
+        buf_drop(out);
+    }
+    tmail_mcp_finish(&m);
 }
 
 static void agent_drop(struct agent_io *a) {
     for (size_t i = 0; i < a->outs; i++) {
         buf_drop(&a->out[i]);
     }
-    platform_cond_finish(&a->wrote);
-    platform_mutex_finish(&a->lock);
-}
-
-static struct tmail_mcp_io io_of(struct agent_io *a) {
-    return (struct tmail_mcp_io){.self = a, .read = agent_read, .write = agent_write};
 }
 
 // The answer to request id (its JSON), or an empty str.
@@ -116,6 +83,7 @@ static void the_protocol_is_answered_as_rmcp_answered_it(void) {
         "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-code\",\"title\":\"Claude Code\",\"version\":\"2\"}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
         "not JSON at all",
+        "[]",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}",
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_everything\"}}",
@@ -130,10 +98,8 @@ static void the_protocol_is_answered_as_rmcp_answered_it(void) {
         "\"clientInfo\":{\"name\":\"x\"}}}",
     };
     struct agent_io a;
-    agent_init(&a, lines, sizeof lines / sizeof lines[0], 10);
-    struct tmail_err err;
-    CHECK(tmail_mcp_serve(buf_str(&socket), io_of(&a), &err) == status_ok);
-    CHECK(a.outs == 10);
+    agent_sends(&a, buf_str(&socket), lines, sizeof lines / sizeof lines[0]);
+    CHECK(a.outs == 10 && a.accepted == 1 && a.unreadable == 2);
 
     struct buf want;
     buf_init(&want, alloc_heap());
@@ -219,10 +185,7 @@ static void a_call_nothing_answers_is_logged_once_with_nothing_of_it(void) {
     buf_init(&socket, alloc_heap());
     tmail_agent_socket(buf_str(&dir), false, &socket);
     struct agent_io a;
-    agent_init(&a, three_calls, 3, 3);
-    struct tmail_err err;
-    // Never initialized: the end then is a failure, as rmcp's, but the calls are answered first.
-    CHECK(tmail_mcp_serve(buf_str(&socket), io_of(&a), &err) == status_failed);
+    agent_sends(&a, buf_str(&socket), three_calls, 3);
     CHECK(a.outs == 3);
     for (size_t i = 0; i < a.outs; i++) {
         CHECK(str_ends_with(buf_str(&a.out[i]), STR("\"isError\":true}}")));
@@ -257,10 +220,7 @@ static void an_answer_that_doesnt_read_is_logged_until_one_does(void) {
     struct platform_thread *t = nullptr;
     CHECK(platform_thread_start(answers_run, &s, 0, "answers", &t, &e) == status_ok);
     struct agent_io a;
-    agent_init(&a, three_calls, 3, 3);
-    a.sequential = true;
-    struct tmail_err err;
-    (void)tmail_mcp_serve(buf_str(&socket), io_of(&a), &err);
+    agent_sends(&a, buf_str(&socket), three_calls, 3);
     CHECK(a.outs == 3);
     if (a.outs == 3) {
         CHECK(str_ends_with(buf_str(&a.out[0]), STR("\"isError\":true}}")));
@@ -294,30 +254,6 @@ static void an_answer_is_shown_as_serde_json_pretty_prints_it(void) {
     buf_clear(&out);
     CHECK(!tmail_json_rewrite(STR("what?"), decl_json_pretty, &out));
     buf_drop(&out);
-}
-
-static void an_agent_gone_before_it_starts_is_logged(void) {
-    struct buf dir;
-    buf_init(&dir, alloc_heap());
-    test_folder(&dir, "mcp");
-    struct error e;
-    CHECK(tmail_log_join(buf_str(&dir), &e) == status_ok);
-    struct agent_io a;
-    agent_init(&a, nullptr, 0, 0);
-    struct tmail_err err;
-    CHECK(tmail_mcp_serve(STR("nowhere"), io_of(&a), &err) == status_failed);
-    tmail_log_failed(STR("serving an agent"), TMAIL_NO_ACCOUNT, err.class);
-    tmail_log_close();
-    struct buf log;
-    buf_init(&log, alloc_heap());
-    read_log(buf_str(&dir), &log);
-    str events[4] = {0};
-    CHECK(events_of(buf_str(&log), events, 4) == 1);
-    CHECK(str_eq(events[0], STR("error failed op=\"serving an agent\" class=connection-lost")));
-    buf_drop(&log);
-    agent_drop(&a);
-    test_remove_folder(buf_str(&dir));
-    buf_drop(&dir);
 }
 
 static void the_instructions_fit_what_agents_read(void) {
@@ -374,7 +310,6 @@ int main(void) {
     the_protocol_is_answered_as_rmcp_answered_it();
     a_call_nothing_answers_is_logged_once_with_nothing_of_it();
     an_answer_that_doesnt_read_is_logged_until_one_does();
-    an_agent_gone_before_it_starts_is_logged();
     CHECK(alloc_live() == before);
     return check_end("mcp_test");
 }

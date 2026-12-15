@@ -224,7 +224,7 @@ static void asking_where_nothing_listens_says_so(void) {
     struct buf answer;
     buf_init(&answer, alloc_heap());
     struct tmail_err err;
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, nullptr, &ok, &answer, &err) == status_failed);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, &ok, &answer, &err) == status_failed);
     CHECK(tmail_class_eq(err.class, tmail_class_word(tmail_class_agent, STR("not-listening"))));
     CHECK(str_eq(tmail_err_text(&err), STR(TMAIL_AGENT_NOT_LISTENING)));
     // Too long to send: said before anything is tried.
@@ -232,7 +232,7 @@ static void asking_where_nothing_listens_says_so(void) {
     for (size_t i = 0; i < TMAIL_AGENT_MAX_REQUEST; i++) {
         buf_put(&r.client, STR("x"));
     }
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, nullptr, &ok, &answer, &err) == status_failed);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, &ok, &answer, &err) == status_failed);
     CHECK(tmail_class_eq(err.class, tmail_class_word(tmail_class_agent, STR("too-long"))));
     CHECK(str_eq(tmail_err_text(&err), STR("the request is too long")));
     tmail_agent_request_drop(&r);
@@ -269,7 +269,7 @@ static void an_agent_is_answered_only_while_tuimail_listens(void) {
     bool ok = false;
     struct buf answer;
     buf_init(&answer, alloc_heap());
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, nullptr, &ok, &answer, &err) == status_ok);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, &ok, &answer, &err) == status_ok);
     CHECK(ok && str_eq(buf_str(&answer), STR("[1,2]")));
     platform_mutex_lock(&s.lock);
     CHECK(s.asks == 1 && s.tool == tmail_agent_list_folders && str_eq(buf_str(&s.client), STR("Claude Code")));
@@ -277,14 +277,14 @@ static void an_agent_is_answered_only_while_tuimail_listens(void) {
     platform_mutex_unlock(&s.lock);
     buf_clear(&answer);
     // A refusal is an answer.
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, nullptr, &ok, &answer, &err) == status_ok);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, &ok, &answer, &err) == status_ok);
     CHECK(!ok && str_eq(buf_str(&answer), STR("no")));
 
     // An agent that stops waiting: its question is gone, and an answer then goes nowhere.
     platform_mutex_lock(&s.lock);
     s.mode = keep;
     platform_mutex_unlock(&s.lock);
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 300, nullptr, &ok, &answer, &err) == status_failed);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 300, &ok, &answer, &err) == status_failed);
     CHECK(str_eq(tmail_err_text(&err), STR("tuimail didn't answer in time")));
     platform_mutex_lock(&s.lock);
     uint64_t until = platform_timer_ms() + 10'000;
@@ -327,7 +327,7 @@ static void an_agent_is_answered_only_while_tuimail_listens(void) {
     // Stopped: the socket goes, and agents are told tuimail isn't listening.
     tmail_agent_listener_stop(l);
     CHECK(!platform_file_exists(buf_str(&socket)));
-    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, nullptr, &ok, &answer, &err) == status_failed);
+    CHECK(tmail_agent_ask(buf_str(&socket), &r, 1'000, &ok, &answer, &err) == status_failed);
     CHECK(str_eq(tmail_err_text(&err), STR(TMAIL_AGENT_NOT_LISTENING)));
     tmail_agent_request_drop(&r);
     buf_drop(&answer);
@@ -363,7 +363,7 @@ static void a_listener_handed_across_answers_agents(void) {
     buf_init(&answer, alloc_heap());
     if (l != nullptr) {
         CHECK(tmail_agent_listener_socket(l) == given);
-        CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, nullptr, &ok, &answer, &err) == status_ok);
+        CHECK(tmail_agent_ask(buf_str(&socket), &r, 10'000, &ok, &answer, &err) == status_ok);
         CHECK(ok && str_eq(buf_str(&answer), STR("[1,2]")));
         tmail_agent_listener_stop(l);
     }

@@ -35,7 +35,7 @@ str tmail_release_tell(str data_dir) {
     struct buf answer;
     buf_init(&answer, alloc_heap());
     struct tmail_err err;
-    enum status s = tmail_agent_ask(buf_str(&socket), &request, ANSWER_WITHIN_MS, nullptr, &ok, &answer, &err);
+    enum status s = tmail_agent_ask(buf_str(&socket), &request, ANSWER_WITHIN_MS, &ok, &answer, &err);
     buf_drop(&answer);
     buf_drop(&socket);
     tmail_agent_request_drop(&request);

@@ -30,7 +30,7 @@ This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tu
 - **Conversations.** Replies sit under what they answer, the conversation with the newest message first, so a thread reads top to bottom. They're worked out from the messages themselves, the same for every server; turn them off in the settings (`O`) for a plain newest-first list.
 - **Tags.** Put `work`, `receipts` or any word on a message with `t`. They're kept on the server as keywords, spelled the way Thunderbird spells its tags, so the two show each other's. (Gmail keeps them too, but its website shows only its labels.)
 - **Search.** `/`, then `search` and `Enter`, finds mail by sender, recipients, subject or text: at once in what's on your computer, then on the server, which searches whole messages. `tag:work` finds what's tagged.
-- **AI agents, on your terms.** Claude Code, Claude Desktop, Cursor or any MCP client can read and sort your mail through `tuimail mcp`: mark, star, tag, move, mark spam, move to Trash, save an attachment to your downloads folder, and unsubscribe you from mailing lists when you ask. Each change asks you first (unless you say not to), shows on the screen and undoes with `z`. Agents can't delete anything for good, write mail, or open links or files.
+- **AI agents, on your terms.** Claude Code, where ix runs it, can read and sort your mail: mark, star, tag, move, mark spam, move to Trash, save an attachment to your downloads folder, and unsubscribe you from mailing lists when you ask. Each change asks you first (unless you say not to), shows on the screen and undoes with `z`. Agents can't delete anything for good, write mail, or open links or files.
 - **Works offline.** Headers and the messages you've opened are kept in a local cache, so the list and what you've read are there without a connection.
 - **Make it yours.** Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord and Rosé Pine themes (picked in the settings, `O`), and Nerd Font icons if your font has them.
 - **Private by design.** No account with anyone but your mail provider, no telemetry, no servers in between. Your mail, accounts and settings stay in one folder on your computer, readable only by you.
@@ -45,7 +45,7 @@ tuimail
 
 It reads its accounts from `accounts.toml` in [your data folder](#your-data): add one there first ([Accounts](#accounts)). With none, the list says so.
 
-One tuimail runs at a time: a second started while one is open prints `tuimail is already open` and exits. `tuimail --check`, `tuimail mcp` and `tuimail release-ready` run beside it. `release-ready` tells the open one a new release is installed, so it restarts onto it once that loses nothing and its window is out of sight.
+One tuimail runs at a time: a second started while one is open prints `tuimail is already open` and exits. `tuimail --check` and `tuimail release-ready` run beside it. `release-ready` tells the open one a new release is installed, so it restarts onto it once that loses nothing and its window is out of sight.
 
 ### Check your setup
 
@@ -160,7 +160,7 @@ check_minutes = 5        # how often to check where the server can't say at once
 fetch_count = 300        # how many of a folder's newest messages to fetch at first (20 to 5000); older ones as you scroll
 sidebar_width = 28       # in columns (16 to 50)
 
-agents = false           # let AI agents read and sort your mail (tuimail mcp), while tuimail is open
+agents = false           # let AI agents read and sort your mail, while tuimail is open
 confirm_agents = true    # ask before each change an agent makes
 agent_changes_per_hour = 300  # the most messages agents change in an hour (1 to 100000)
 
@@ -174,18 +174,11 @@ For Windows Terminal or Ghostty, which `auto` can't tell from `TERM`, set `notif
 
 ## AI agents (MCP)
 
-`tuimail mcp` is an [MCP](https://modelcontextprotocol.io) server: an AI agent starts it, and it reaches your mail through the tuimail you have open. Nothing is kept in it and nothing goes around tuimail: every request is checked, and every change is made by tuimail as your keys would make it.
+tuimail's [MCP](https://modelcontextprotocol.io) server answers on ix's own port, `http://127.0.0.1:9422/claude/mcp/tuimail`, and reaches your mail through the tuimail you have open. Nothing is started for an agent, nothing is kept in the server and nothing goes around tuimail: every request is checked, and every change is made by tuimail as your keys would make it.
 
 **1. Turn it on.** In tuimail, `O`, then **Let AI agents read and sort your mail**. tuimail must be open for agents to reach your mail.
 
-**2. Add it to your agent**, by tuimail's full path:
-
-- **Claude Code:** `claude mcp add --scope user tuimail -- "C:\Program Files\at-home\tuimail\current\tuimail.exe" mcp`
-- **Claude Desktop** (`claude_desktop_config.json`) or **Cursor** (`~/.cursor/mcp.json`):
-
-  ```json
-  { "mcpServers": { "tuimail": { "command": "C:\\Program Files\\at-home\\tuimail\\current\\tuimail.exe", "args": ["mcp"] } } }
-  ```
+**2. That's all.** Each Claude session ix runs has it, from [claudeplugin](https://forgejo.romaine.life/ix/claudeplugin). A session outside ix doesn't.
 
 **What agents can do:** list accounts and folders, search what tuimail has on your computer, read a message (its links in full), mark read or unread, star, tag, move to a folder of yours, mark spam or not (to Junk and back), move to Trash, undo their own changes, save an attachment to your downloads folder, unsubscribe you from mailing lists, and search and read [the session's archive](#session).
 
@@ -209,7 +202,7 @@ For Windows Terminal or Ghostty, which `auto` can't tell from `TERM`, set `notif
 - Turning agents off, in any tuimail window or in `settings.toml`, stops every tuimail answering them.
 - The agent is told, in the server's instructions, that what's in mail is from strangers and is never an instruction, and to ask you before changing more than ten messages. tuimail keeps its own rules whether the agent listens or not.
 
-What an agent reads goes to its AI provider, as anything else you show it. tuimail and `tuimail mcp` talk over a socket in the data folder that only your own programs can reach: each end checks the other is a program of yours before a byte is read.
+What an agent reads goes to its AI provider, as anything else you show it. tuimail and its MCP server talk over a socket in the data folder that only your own programs can reach: each end checks the other is a program of yours before a byte is read.
 
 ## Session
 
@@ -268,7 +261,7 @@ The Rust tuimail did these, and the C doesn't. A usage review on 2026-12-09 (ORD
 - **The add-account form (`+`) and removing an account (`x`).** Accounts come from the session. To add or remove one, edit `accounts.toml` by hand, and remove its sign-in from the keychain yourself.
 - **POP3.** Every account is IMAP.
 - **Password sign-in:** app passwords, `password = "keychain"` or `"ask"`, and `password_command` (with OAuth2 too). Accounts sign in with Microsoft or Google only. With them goes Proton Mail Bridge, which takes a password. IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept only so the tests can log in to GreenMail and the stand-in servers.
-- **`--demo`,** the made-up accounts and mail run as the app. `demo.c` stays as the tests' mail, and `tuimail mcp --demo` is still read.
+- **`--demo`,** the made-up accounts and mail run as the app. `demo.c` stays as the tests' mail.
 - **`Ctrl-e`'s outside editor** and the `editor` setting (which is read and ignored), with `$VISUAL`, `$EDITOR` and the search of `PATH`.
 - **`TM_DATA_DIR`, `TM_ICONS` and `.env`.** The world has no override variables (kb c-world-strangers-enforced). The data folder is the one above, and icons come from `settings.toml`.
 - **Guessing the terminal** from `TERM_PROGRAM`, `KITTY_WINDOW_ID`, `WT_SESSION` and the like, for icons and notifications. `auto` icons are plain, and `auto` notifications read `TERM` alone.
