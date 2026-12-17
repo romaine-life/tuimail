@@ -84,6 +84,18 @@ STATUS static enum status run_draw(struct tmail_app *app, struct tui_terminal *t
     return tui_terminal_end(t, &frame, err);
 }
 
+// What closing tuimail's pane does now: nothing while it asks something, Esc to what else is over the list, else Ctrl-c,
+// which asks first about what hasn't reached the server or a message being written.
+static void run_say_close(const struct tmail_app *app) {
+    struct tui_key_event key = tui_key_new(tui_char('c'), TUI_KEY_CONTROL);
+    if (app->confirm != nullptr) {
+        key = tui_key_new(tui_key_code(tui_key_null), 0);
+    } else if (app->prompt != nullptr || app->picker != nullptr || app->has_help || app->palette != nullptr) {
+        key = tui_key_new(tui_key_code(tui_key_esc), 0);
+    }
+    tui_event_close_key(key);
+}
+
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
     tmail_app_listen_for_agents(app);
     for (size_t i = 0; i < app->accounts.len; i++) {
@@ -97,6 +109,7 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
             return status_failed;
         }
         tmail_app_after_draw(app);
+        run_say_close(app);
         // A stopping spot: each turn, written only when where the person is changed (saved.c).
         tmail_saved_checkpoint(app);
         // And the move's (ORD-1037): in the world's process, held here while a move lends the save
