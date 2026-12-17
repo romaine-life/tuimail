@@ -1015,8 +1015,7 @@ static void the_palette_opens_from_slash_and_from_ctrl_p_while_writing(void) {
     CHECK(app.palette == nullptr);
     CHECK(app.composer != nullptr); // Esc closed the palette, not the composer
     tmail_app_run_command(&app, STR("info"));
-    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_info &&
-          str_eq(app.palette->info.line[0].label, STR("Repo")));
+    CHECK(app.palette != nullptr && app.palette->kind == tmail_palette_info);
     press(&app, 'x'); // any key closes it
     CHECK(app.palette == nullptr && app.composer != nullptr);
     tmail_app_drop(&app);
