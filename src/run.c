@@ -31,7 +31,11 @@ static void run_reader(void *arg) {
     for (;;) {
         bool ready = false;
         struct error err;
-        if (tui_event_poll(UINT64_MAX, &ready, &err) != status_ok || atomic_load(&run_reader_stop)) {
+        if (tui_event_poll(UINT64_MAX, &ready, &err) != status_ok) {
+            tmail_app_post(q, run_event_new(tmail_app_quit)); // the pane has closed
+            break;
+        }
+        if (atomic_load(&run_reader_stop)) {
             break;
         }
         if (!ready) {
