@@ -340,7 +340,7 @@ void tmail_app_show_info(struct tmail_app *app) {
     buf_init(&p->why, app->a);
     struct timespec now = {0};
     (void)timespec_get(&now, TIME_UTC);
-    buildinfo_read(now, app->a, &p->info);
+    buildinfo_read(STR("ix/tuimail"), now, app->a, &p->info);
     app->palette = p;
 }
 

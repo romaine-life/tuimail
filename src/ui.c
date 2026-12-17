@@ -1345,7 +1345,7 @@ void tmail_ui_palette_open(struct tmail_ui *u, const struct fzt_host_frame *fzt,
 static void ui_info(struct tmail_ui *u, const struct buildinfo_lines *info, struct tui_rect inner) {
     const struct tmail_colors *c = &u->app->colors;
     size_t label_width = 0;
-    for (size_t i = 0; i < BUILDINFO_LINES; i++) {
+    for (size_t i = 0; i < info->len; i++) {
         size_t w = tmail_cols(info->line[i].label);
         label_width = w > label_width ? w : label_width;
     }
@@ -1353,7 +1353,7 @@ static void ui_info(struct tmail_ui *u, const struct buildinfo_lines *info, stru
     size_t room = inner.width > label_width + 1 ? inner.width - label_width - 1 : 0;
     struct tui_text text;
     tui_text_init(&text, u->a);
-    for (size_t i = 0; i < BUILDINFO_LINES; i++) {
+    for (size_t i = 0; i < info->len; i++) {
         struct buf label;
         buf_init(&label, u->a);
         buf_put_byte(&label, ' ');
