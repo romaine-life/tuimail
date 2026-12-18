@@ -38,3 +38,5 @@ sqlite
 mbedtls
 tomlc17
 yyjson
+# Whether its session is shown, and its restart: calls on the core through the run's line (sessions/calls.h).
+ix/sessions
