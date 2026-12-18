@@ -13,6 +13,7 @@
 // are checked to be this user's by platform_unix_peer_is_me. A socket file is told from a stale
 // one by whether something of this user's answers there, not by its device, inode and owner.
 #include "tmail.h"
+#include "tmail_doors.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -901,7 +902,7 @@ enum status tmail_agent_listen(str path, struct tmail_agent_sink sink, struct tm
     }
     struct tmail_agent_listener *l = agent_listener_new(path, sink);
     struct error e;
-    if (platform_unix_listen(path, &l->socket, &e) != status_ok) {
+    if (tmail_door_agent(path, &l->socket, &e) != status_ok) { // its door (doors.h)
         tmail_fail_from(err, TMAIL_CLASS(other), &e);
         tmail_err_context(err, STR("cannot listen for agents"));
         agent_listener_free(l);
