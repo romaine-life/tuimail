@@ -772,7 +772,7 @@ STATUS static enum status oauth_token_request(enum tmail_provider provider, cons
     }
     struct tmail_endpoint e = {.host = host, .port = 443, .security = tmail_security_tls, .trust = trust};
     struct tmail_conn *conn = nullptr;
-    if (tmail_connect(&e, &conn, err) != status_ok) {
+    if (tmail_connect(&e, tmail_way_token, &conn, err) != status_ok) {
         netclient_tls_trust_free(trust);
         return status_failed;
     }

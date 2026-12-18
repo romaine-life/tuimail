@@ -5,6 +5,7 @@
 // to write what was queued. A frame that isn't a relay message, a text frame, a close or a failure
 // ends the connection.
 #include "tmail.h"
+#include "tmail_doors.h"
 
 #include <stdatomic.h>
 
@@ -280,7 +281,10 @@ enum status tmail_relay_connect(const struct tmail_relay_address *address, struc
         .max_message = TMAIL_RELAY_MAX_MESSAGE,
     };
     struct netclient_error e;
-    enum status s = netclient_ws_open(r->client, &request, &r->ws, &e);
+    // The session's door (doors.h), or a test's stand-in on loopback.
+    struct decl_door_test test;
+    bool stand_in = decl_door_stand_in(request.url, &test);
+    enum status s = tmail_door_relay_ws(stand_in ? &test : nullptr, r->client, &request, &r->ws, &e);
     tmail_secret_drop(&bearer);
     buf_drop(&url);
     if (s != status_ok) {

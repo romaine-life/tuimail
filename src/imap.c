@@ -746,7 +746,7 @@ enum status tmail_imap_connect(const struct tmail_endpoint *e, str user, str sec
         return status_failed;
     }
     struct tmail_conn *conn = nullptr;
-    if (tmail_connect(e, &conn, err) != status_ok) {
+    if (tmail_connect(e, tmail_way_imap, &conn, err) != status_ok) {
         return status_failed;
     }
     tmail_imap_init(im, tmail_conn_io(conn));

@@ -486,7 +486,7 @@ enum status tmail_smtp_open(const struct tmail_endpoint *e, str user, str secret
                             struct tmail_smtp *s, struct tmail_err *err) {
     struct tmail_conn *conn = nullptr;
     *s = (struct tmail_smtp){0};
-    if (tmail_connect(e, &conn, err) != status_ok) {
+    if (tmail_connect(e, tmail_way_smtp, &conn, err) != status_ok) {
         return status_failed;
     }
     tmail_smtp_init(s, tmail_conn_io(conn));

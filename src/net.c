@@ -8,6 +8,7 @@
 #include <platform/text.h>
 
 #include "netclient.h"
+#include "tmail_doors.h"
 
 // What a buffered reader holds at most: tokio's BufReader's 8 KiB.
 #define NET_READER_SIZE ((size_t)8 << 10)
@@ -343,45 +344,79 @@ static void net_fail_with(struct tmail_err *err, struct tmail_class class, str c
     tmail_fail(err, class, "%.*s: %s", (int)context.len, context.ptr, cause->text);
 }
 
-// Dials each address host resolves to until one answers, within deadline. On failure the last
-// one's words are in cause and *timed_out says whether the time ran out.
-STATUS static enum status net_dial(str host, uint16_t port, uint64_t deadline, struct platform_stream *stream,
-                            struct buf *dialed, bool *timed_out, struct tmail_class *class, struct error *cause) {
-    *timed_out = false;
-    *class = tmail_class_word(tmail_class_io, STR("Other"));
-    struct platform_buf_list addresses;
-    platform_buf_list_init(&addresses, alloc_heap());
-    enum platform_lookup_failure lookup = platform_lookup_other;
-    enum status result = status_failed;
-    if (platform_net_lookup(host, &addresses, &lookup, cause) != status_ok) {
-        platform_buf_list_drop(&addresses);
-        return status_failed;
+typedef enum status net_door_fn(const struct decl_door_test *test, str host, uint16_t port, uint64_t ms,
+                                 struct platform_stream *out, struct error *err);
+
+// The door a connection for way to host at port goes through (doors.h): a server on this computer through the
+// local one, any other through its way's door at that port. nullptr, said in cause, when none reaches it.
+static net_door_fn *net_door(enum tmail_way way, str host, uint16_t port, struct error *cause) {
+    if (tmail_is_local(host)) {
+        return tmail_door_local_dial;
     }
-    if (addresses.len == 0) {
-        error_set(cause, "no address");
-    }
-    for (size_t i = 0; i < addresses.len && result != status_ok; i++) {
-        bool over = false;
-        uint64_t left = net_left(deadline, &over);
-        if (over) {
-            *timed_out = true;
-            break;
+    static const struct {
+        enum tmail_way way;
+        const char *far;
+        net_door_fn *dial;
+    } doors[] = {
+        {tmail_way_imap, tmail_door_imap_far, tmail_door_imap_dial},
+        {tmail_way_imap, tmail_door_imap_starttls_far, tmail_door_imap_starttls_dial},
+        {tmail_way_smtp, tmail_door_smtps_far, tmail_door_smtps_dial},
+        {tmail_way_smtp, tmail_door_submission_far, tmail_door_submission_dial},
+        {tmail_way_smtp, tmail_door_smtp_far, tmail_door_smtp_dial},
+        {tmail_way_token, tmail_door_microsoft_token_far, tmail_door_microsoft_token_dial},
+        {tmail_way_token, tmail_door_google_token_far, tmail_door_google_token_dial},
+        {tmail_way_unsubscribe, tmail_door_unsubscribe_far, tmail_door_unsubscribe_dial},
+    };
+    struct buf asked;
+    buf_init(&asked, alloc_heap());
+    buf_format(&asked, "tcp://%.*s:%u", (int)host.len, host.ptr, (unsigned)port);
+    net_door_fn *found = nullptr;
+    for (size_t i = 0; i < sizeof doors / sizeof doors[0] && found == nullptr; i++) {
+        str rest;
+        if (doors[i].way == way && decl_door_fits(str_from(doors[i].far), buf_str(&asked), &rest) && rest.len == 0) {
+            found = doors[i].dial;
         }
-        enum platform_stream_failure why = platform_stream_other;
-        // Windows retries a refused SYN for seconds; a cap keeps a refusal quick, as Rust's is.
-        if (platform_tcp_dial(buf_str(&addresses.items[i]), port, left, 2, stream, &why, cause) == status_ok) {
-            buf_put(dialed, buf_str(&addresses.items[i]));
-            result = status_ok;
-        } else {
-            *timed_out = why == platform_stream_timed_out;
-            *class = net_stream_class(why);
-        }
     }
-    platform_buf_list_drop(&addresses);
-    return result;
+    if (found == nullptr) {
+        error_set(cause, "%.*s:%u isn't a server tuimail's doors reach (its doors.h)", (int)host.len, host.ptr,
+                  (unsigned)port);
+    }
+    buf_drop(&asked);
+    return found;
 }
 
-enum status tmail_connect(const struct tmail_endpoint *e, struct tmail_conn **out, struct tmail_err *err) {
+// Dials host at port through way's door, each address it resolves to until one answers, within deadline. On
+// failure its words are in cause and *timed_out says whether the time ran out.
+STATUS static enum status net_dial(str host, uint16_t port, enum tmail_way way, uint64_t deadline,
+                                   struct platform_stream *stream, struct buf *dialed, bool *timed_out,
+                                   struct tmail_class *class, struct error *cause) {
+    *timed_out = false;
+    *class = tmail_class_word(tmail_class_io, STR("Other"));
+    net_door_fn *door = net_door(way, host, port, cause);
+    if (door == nullptr) {
+        return status_failed;
+    }
+    bool over = false;
+    uint64_t left = net_left(deadline, &over);
+    if (over) {
+        *timed_out = true;
+        return status_failed;
+    }
+    // A server on this computer is dialed as 127.0.0.1, the local door's far end.
+    if (door == tmail_door_local_dial) {
+        host = STR("127.0.0.1");
+    }
+    if (door(nullptr, host, port, left, stream, cause) != status_ok) {
+        (void)net_left(deadline, &over);
+        *timed_out = over;
+        return status_failed;
+    }
+    buf_put(dialed, host);
+    return status_ok;
+}
+
+enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, struct tmail_conn **out,
+                          struct tmail_err *err) {
     *out = nullptr;
     struct buf shown;
     buf_init(&shown, alloc_heap());
@@ -403,7 +438,7 @@ enum status tmail_connect(const struct tmail_endpoint *e, struct tmail_conn **ou
     bool timed_out = false;
     struct tmail_class class;
     struct error cause;
-    if (net_dial(host, e->port, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
+    if (net_dial(host, e->port, way, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
         if (timed_out) {
             tmail_fail(err, TMAIL_CLASS(timeout), "%.*s didn't answer", (int)shown.len, shown.ptr);
         } else {

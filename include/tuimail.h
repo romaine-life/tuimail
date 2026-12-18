@@ -556,9 +556,19 @@ STATUS enum status tmail_tls_trust(str certificate, struct netclient_tls_trust *
 
 // A connection, encrypted or (only to this computer) not.
 struct tmail_conn;
+// What a connection is for, which says the doors it may go through (doors.h): a server on this computer through
+// the local door alone, any other through the door for its purpose and port.
+enum tmail_way : uint8_t {
+    tmail_way_imap,
+    tmail_way_smtp,
+    tmail_way_token,
+    tmail_way_unsubscribe,
+};
 // Opens the TCP connection, and for tmail_security_tls the TLS session on it. STARTTLS endpoints
 // come back plain: the protocol asks for TLS first (tmail_start_tls).
-STATUS enum status tmail_connect(const struct tmail_endpoint *e, struct tmail_conn **out, struct tmail_err *err);
+// Another server than the way's doors reach is refused.
+STATUS enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, struct tmail_conn **out,
+                                 struct tmail_err *err);
 // TLS over the plain connection c, the server checked as e->host; refused on one already encrypted.
 STATUS enum status tmail_start_tls(struct tmail_conn *c, const struct tmail_endpoint *e, struct tmail_err *err);
 // The connection as an io, borrowed while it lives.
