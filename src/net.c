@@ -345,7 +345,8 @@ static void net_fail_with(struct tmail_err *err, struct tmail_class class, str c
 }
 
 typedef enum status net_door_fn(const struct decl_door_test *test, str host, uint16_t port, uint64_t ms,
-                                 struct platform_stream *out, struct error *err);
+                                 uint32_t retry_cap_s, struct platform_stream *out, enum platform_stream_failure *why,
+                                 struct error *err);
 
 // The door a connection for way to host at port goes through (doors.h): a server on this computer through the
 // local one, any other through its way's door at that port. nullptr, said in cause, when none reaches it.
@@ -406,9 +407,10 @@ STATUS static enum status net_dial(str host, uint16_t port, enum tmail_way way, 
     if (door == tmail_door_local_dial) {
         host = STR("127.0.0.1");
     }
-    if (door(nullptr, host, port, left, stream, cause) != status_ok) {
-        (void)net_left(deadline, &over);
-        *timed_out = over;
+    // A connect's retries capped at two seconds: Windows retries a SYN answered with a reset for about four.
+    enum platform_stream_failure why = platform_stream_other;
+    if (door(nullptr, host, port, left, 2, stream, &why, cause) != status_ok) {
+        *timed_out = why == platform_stream_timed_out;
         return status_failed;
     }
     buf_put(dialed, host);
