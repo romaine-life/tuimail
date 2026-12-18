@@ -246,7 +246,7 @@ A new release or a crash doesn't lose your place: tuimail keeps it in `tuimail.s
 
 ## Building and testing
 
-C, built by [anvil/builder](https://forgejo.romaine.life/anvil/builder) with its pinned toolchain,
+C, built by [ix/builder](https://forgejo.romaine.life/ix/builder) with its pinned toolchain,
 from the components listed in `uses` and the outside code they name, from the world's outside list
 (ix/ix `release/outside.pin`, on its `c-ixexe` branch until birth). In an ix/ix checkout (its ix.md,
 §8.1), naming this one's folder:

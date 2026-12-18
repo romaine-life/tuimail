@@ -16,7 +16,7 @@ The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail
 
 ## Building
 
-C, built by [anvil/builder](https://forgejo.romaine.life/anvil/builder) with its pinned toolchain,
+C, built by [ix/builder](https://forgejo.romaine.life/ix/builder) with its pinned toolchain,
 from the components in `uses` and the outside code they name, from the world's outside list (ix/ix
 `release/outside.pin`):
 
