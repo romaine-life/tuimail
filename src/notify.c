@@ -47,7 +47,7 @@ static void plain(str text, struct buf *out) {
     bool space = false;
     size_t start = out->len;
     while (at < s.len) {
-        uint32_t c = tmail_utf8_next(s, &at);
+        uint32_t c = utf8_next(s, &at);
         if (tmail_is_whitespace(c)) {
             space = true;
             continue;
@@ -56,7 +56,7 @@ static void plain(str text, struct buf *out) {
             buf_put_byte(out, ' ');
         }
         space = false;
-        tmail_utf8_put(out, c);
+        utf8_encode(out, c);
     }
     buf_drop(&clean);
 }

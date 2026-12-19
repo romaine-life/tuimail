@@ -323,7 +323,7 @@ static str threads_trim_start(str s) {
     size_t at = 0;
     while (at < s.len) {
         size_t next = at;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &next))) {
+        if (!tmail_is_whitespace(utf8_next(s, &next))) {
             break;
         }
         at = next;
@@ -345,7 +345,7 @@ static str threads_trim(str s) {
         }
         start--;
         size_t at = start;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &at))) {
+        if (!tmail_is_whitespace(utf8_next(s, &at))) {
             break;
         }
         end = start;

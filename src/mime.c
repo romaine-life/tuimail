@@ -54,81 +54,6 @@ static bool eq_ignore_case(str a, str b) {
 
 // ---- text in charsets ----------------------------------------------------------------------------
 
-// How many continuation bytes follow a lead byte, and the range the first of them must be in.
-struct utf8_lead {
-    size_t need;
-    uint8_t lo;
-    uint8_t hi;
-};
-
-static struct utf8_lead utf8_need(uint8_t lead) {
-    struct utf8_lead l = {.need = 0, .lo = 0x80, .hi = 0xBF};
-    if (lead >= 0xC2 && lead <= 0xDF) {
-        l.need = 1;
-    } else if (lead == 0xE0) {
-        l.need = 2;
-        l.lo = 0xA0;
-    } else if (lead == 0xED) {
-        l.need = 2;
-        l.hi = 0x9F;
-    } else if (lead >= 0xE1 && lead <= 0xEF) {
-        l.need = 2;
-    } else if (lead == 0xF0) {
-        l.need = 3;
-        l.lo = 0x90;
-    } else if (lead == 0xF4) {
-        l.need = 3;
-        l.hi = 0x8F;
-    } else if (lead >= 0xF1 && lead <= 0xF3) {
-        l.need = 3;
-    }
-    return l;
-}
-
-static const char replacement[] = "\xEF\xBF\xBD";
-
-void tmail_utf8_lossy(str bytes, struct buf *out) {
-    size_t at = 0;
-    while (at < bytes.len) {
-        uint8_t lead = (uint8_t)bytes.ptr[at];
-        if (lead < 0x80) {
-            buf_put_byte(out, (char)lead);
-            at++;
-            continue;
-        }
-        struct utf8_lead l = utf8_need(lead);
-        size_t need = l.need;
-        uint8_t lo = l.lo;
-        uint8_t hi = l.hi;
-        if (need == 0) {
-            buf_put(out, STR(replacement));
-            at++;
-            continue;
-        }
-        // The longest start of a well-formed sequence is one U+FFFD (the maximal subpart).
-        size_t got = 0;
-        while (got < need) {
-            size_t i = up(up(at, 1), got);
-            if (i >= bytes.len) {
-                break;
-            }
-            uint8_t b = (uint8_t)bytes.ptr[i];
-            uint8_t min = got == 0 ? lo : 0x80;
-            uint8_t max = got == 0 ? hi : 0xBF;
-            if (b < min || b > max) {
-                break;
-            }
-            got++;
-        }
-        if (got == need) {
-            buf_put(out, str_slice(bytes, at, up(need, 1)));
-        } else {
-            buf_put(out, STR(replacement));
-        }
-        at = up(up(at, 1), got);
-    }
-}
-
 // mail-parser's cp1252 table: the five bytes Windows leaves out are U+FFFD.
 static uint32_t cp1252(uint8_t b) {
     if (b == 0x81 || b == 0x8D || b == 0x8F || b == 0x90 || b == 0x9D) {
@@ -216,20 +141,8 @@ static bool charset_in(str name, const char *const *list, size_t count) {
 
 static void single_byte(str bytes, uint32_t (*table)(uint8_t), struct buf *out) {
     for (size_t i = 0; i < bytes.len; i++) {
-        tmail_utf8_put(out, table((uint8_t)bytes.ptr[i]));
+        utf8_encode(out, table((uint8_t)bytes.ptr[i]));
     }
-}
-
-static bool valid_utf8(str bytes) {
-    size_t at = 0;
-    while (at < bytes.len) {
-        size_t from = at;
-        uint32_t c = tmail_utf8_next(bytes, &at);
-        if (c == 0xFFFD && !str_eq(str_slice(bytes, from, down(at, from)), STR(replacement))) {
-            return false;
-        }
-    }
-    return true;
 }
 
 void tmail_mime_charset(str charset, bool has_charset, str bytes, struct buf *out) {
@@ -245,13 +158,13 @@ void tmail_mime_charset(str charset, bool has_charset, str bytes, struct buf *ou
     }
     str key = {name, len};
     bool other = len > 0 && charset_in(key, charset_other, sizeof charset_other / sizeof charset_other[0]) &&
-                 !valid_utf8(bytes);
+                 !utf8_valid(bytes);
     if (other || (len > 0 && charset_in(key, charset_cp1252, sizeof charset_cp1252 / sizeof charset_cp1252[0]))) {
         single_byte(bytes, cp1252, out);
     } else if (len > 0 && charset_in(key, charset_latin9, sizeof charset_latin9 / sizeof charset_latin9[0])) {
         single_byte(bytes, latin9, out);
     } else {
-        tmail_utf8_lossy(bytes, out);
+        utf8_lossy(out, bytes, utf8_lossy_rust);
     }
 }
 
@@ -335,19 +248,6 @@ static str ms_token(const struct ms *m, size_t start, size_t end) {
 }
 
 // ---- decoders (decoders/) ----------------------------------------------------------------------
-
-static int hex_value(int c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
 
 static int b64_value(int c) {
     if (c >= 'A' && c <= 'Z') {
@@ -464,13 +364,13 @@ static bool decode_quoted_printable_word(struct ms *m, struct buf *out) {
         } else if (state == 0) {
             buf_put_byte(out, (char)c);
         } else if (state == 1) {
-            hex1 = hex_value(c);
+            hex1 = hex_digit_value((char)c);
             if (hex1 < 0) {
                 return false;
             }
             state = 2;
         } else {
-            int hex2 = hex_value(c);
+            int hex2 = hex_digit_value((char)c);
             state = 0;
             if (hex2 < 0) {
                 return false;
@@ -667,7 +567,7 @@ static size_t decode_quoted_printable_mime(struct ms *m, str boundary, struct bu
             ws = ascii_whitespace(c) ? up(ws, 1) : 0;
             buf_put_byte(out, (char)c);
         } else if (state == 1) {
-            hex1 = hex_value(c);
+            hex1 = hex_digit_value((char)c);
             if (hex1 >= 0) {
                 state = 2;
             } else if (!ascii_whitespace(c)) {
@@ -677,7 +577,7 @@ static size_t decode_quoted_printable_mime(struct ms *m, str boundary, struct bu
                 ws = 0;
             }
         } else {
-            int hex2 = hex_value(c);
+            int hex2 = hex_digit_value((char)c);
             state = 0;
             if (hex2 >= 0) {
                 buf_put_byte(out, (char)(((unsigned)hex1 << 4U) | (unsigned)hex2));
@@ -856,7 +756,7 @@ bool tmail_mime_text(const struct tmail_mime_header *h, str raw, struct buf *out
                     }
                     struct buf piece;
                     buf_init(&piece, alloc_heap());
-                    tmail_utf8_lossy(ms_token(&m, start, end), &piece);
+                    utf8_lossy(&piece, ms_token(&m, start, end), utf8_lossy_rust);
                     tokens_push(&t, buf_str(&piece));
                     buf_drop(&piece);
                     start = 0;
@@ -914,7 +814,7 @@ void tmail_mime_ids(const struct tmail_mime_header *h, str raw, struct tmail_buf
                 } else if (invalid_start > 0) {
                     struct buf text;
                     buf_init(&text, alloc_heap());
-                    tmail_utf8_lossy(ms_token(&m, invalid_start, invalid_end), &text);
+                    utf8_lossy(&text, ms_token(&m, invalid_start, invalid_end), utf8_lossy_rust);
                     tmail_bufs_push(out, buf_str(&text), a);
                     buf_drop(&text);
                 }
@@ -933,7 +833,7 @@ void tmail_mime_ids(const struct tmail_mime_header *h, str raw, struct tmail_buf
             }
             struct buf text;
             buf_init(&text, alloc_heap());
-            tmail_utf8_lossy(ms_token(&m, start, end), &text);
+            utf8_lossy(&text, ms_token(&m, start, end), utf8_lossy_rust);
             tmail_bufs_push(&ids, buf_str(&text), alloc_heap());
             buf_drop(&text);
             start = 0;
@@ -984,17 +884,6 @@ static size_t month_hash(int c) {
 }
 
 static const uint8_t month_map[31] = {5, 0, 0, 0, 10, 3, 0, 0, 0, 7, 1, 0, 0, 0, 12, 6, 0, 0, 0, 8, 4, 0, 0, 0, 2, 9, 0, 0, 0, 0, 11};
-
-static int64_t days_from_civil(int64_t year, uint32_t month, uint32_t day) {
-    // date.rs's to_timestamp_local, in days.
-    uint32_t m_adj = month - 3U;
-    int64_t carry = m_adj > month ? 1 : 0;
-    uint32_t adjust = carry > 0 ? 12U : 0U;
-    int64_t y_adj = year + 4800 - carry;
-    int64_t month_days = (int64_t)(((m_adj + adjust) * 62719U + 769U) / 2048U);
-    int64_t leap_days = y_adj / 4 - y_adj / 100 + y_adj / 400;
-    return y_adj * 365 + leap_days + month_days + ((int64_t)day - 1) - 2472632;
-}
 
 static void date_reset(uint32_t parts[7], uint32_t sizes[7]) {
     static const uint32_t initial[7] = {2, 2, 4, 2, 2, 2, 4};
@@ -1128,7 +1017,7 @@ bool tmail_mime_date(const struct tmail_mime_header *h, str raw, int64_t *out) {
     }
     uint32_t year = parts[2] <= 49 ? parts[2] + 2000U : parts[2] <= 99 ? parts[2] + 1900U : parts[2];
     year &= 0xFFFFU; // a u16
-    int64_t local = days_from_civil(year, month, (uint8_t)parts[0]) * 86400 + (int64_t)(uint8_t)parts[3] * 3600 +
+    int64_t local = date_days(year, month, (uint8_t)parts[0]) * 86400 + (int64_t)(uint8_t)parts[3] * 3600 +
                     (int64_t)(uint8_t)parts[4] * 60 + (int64_t)(uint8_t)parts[5];
     int64_t tz_hour = (int64_t)((parts[6] / 100U) % 24U);
     int64_t tz_minute = (int64_t)((parts[6] % 100U) % 60U);
@@ -1200,7 +1089,7 @@ static void ap_token(struct addr_parser *p) {
     }
     struct buf piece;
     buf_init(&piece, alloc_heap());
-    tmail_utf8_lossy(ms_token(p->m, p->start, p->end), &piece);
+    utf8_lossy(&piece, ms_token(p->m, p->start, p->end), utf8_lossy_rust);
     tokens_push(list, buf_str(&piece));
     buf_drop(&piece);
     p->start = 0;
@@ -1262,7 +1151,7 @@ static void ap_address(struct addr_parser *p) {
         str ns = buf_str(&n);
         size_t at = 0;
         while (at < ns.len) {
-            spaced = spaced || tmail_is_whitespace(tmail_utf8_next(ns, &at));
+            spaced = spaced || tmail_is_whitespace(utf8_next(ns, &at));
         }
         addr->has_name = true;
         if (!spaced) {
@@ -1579,7 +1468,7 @@ static bool ct_add_attribute(struct ct_parser *p) {
         fault("tuimail: a content type's name in a value"); // mail-parser's unreachable!()
     }
     buf_clear(to);
-    tmail_utf8_lossy(ms_token(p->m, p->start, p->end), to);
+    utf8_lossy(to, ms_token(p->m, p->start, p->end), utf8_lossy_rust);
     if (!p->is_lower) {
         ct_lower(to);
         p->is_lower = true;
@@ -1611,7 +1500,7 @@ static void ct_add_parameter(struct ct_parser *p) {
     }
     struct buf part;
     buf_init(&part, alloc_heap());
-    tmail_utf8_lossy(ms_token(p->m, p->start, p->end), &part);
+    utf8_lossy(&part, ms_token(p->m, p->start, p->end), utf8_lossy_rust);
     if (!p->has_charset) {
         p->has_charset = true;
         buf_clear(&p->charset);
@@ -1641,7 +1530,7 @@ static void ct_add_partial(struct ct_parser *p, bool to_here) {
     size_t end = quoted && to_here ? down(p->m->at, 1) : p->end;
     struct buf part;
     buf_init(&part, alloc_heap());
-    tmail_utf8_lossy(ms_token(p->m, p->start, end), &part);
+    utf8_lossy(&part, ms_token(p->m, p->start, end), utf8_lossy_rust);
     tokens_push(&p->values, buf_str(&part));
     buf_drop(&part);
     if (!quoted) {
@@ -1664,13 +1553,13 @@ static bool ct_decode_hex(str s, struct buf *out) {
         } else if (state == 0) {
             buf_put_byte(out, (char)c);
         } else if (state == 1) {
-            hex1 = hex_value(c);
+            hex1 = hex_digit_value((char)c);
             if (hex1 < 0) {
                 return false;
             }
             state = 2;
         } else {
-            int hex2 = hex_value(c);
+            int hex2 = hex_digit_value((char)c);
             state = 0;
             if (hex2 < 0) {
                 return false;
@@ -1692,7 +1581,7 @@ static void ct_add_value(struct ct_parser *p) {
     if (has_value) {
         str bytes = ms_token(p->m, p->start, p->end);
         if (!p->remove_crlf) {
-            tmail_utf8_lossy(bytes, &value);
+            utf8_lossy(&value, bytes, utf8_lossy_rust);
         } else {
             p->remove_crlf = false;
             struct buf kept;
@@ -1702,7 +1591,7 @@ static void ct_add_value(struct ct_parser *p) {
                     buf_put_byte(&kept, bytes.ptr[i]);
                 }
             }
-            tmail_utf8_lossy(buf_str(&kept), &value);
+            utf8_lossy(&value, buf_str(&kept), utf8_lossy_rust);
             buf_drop(&kept);
         }
     } else if (!has_values) {
@@ -2647,7 +2536,7 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
                 if (msg_at(doc, msg)->parts.len == 0) {
                     outer->encoding_problem = true;
                     outer->kind = tmail_mime_kind_text;
-                    tmail_utf8_lossy(ms_bytes(&m, outer->offset_body, end), &outer->data);
+                    utf8_lossy(&outer->data, ms_bytes(&m, outer->offset_body, end), utf8_lossy_rust);
                 } else {
                     outer->kind = tmail_mime_kind_message;
                     outer->nested = msg;
@@ -2714,7 +2603,7 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
                 str text = ms_bytes(&m, outer->offset_body, m.at);
                 // What's before the boundary's last appearance and its "--", when it's all UTF-8.
                 bool cut = false;
-                if (state.has_boundary && valid_utf8(text) && valid_utf8(buf_str(&state.boundary))) {
+                if (state.has_boundary && utf8_valid(text) && utf8_valid(buf_str(&state.boundary))) {
                     str b = buf_str(&state.boundary);
                     for (size_t i = text.len; i >= b.len && i > 0 && !cut; i--) {
                         size_t at = down(i, b.len);
@@ -2736,7 +2625,7 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
                     }
                 }
                 if (!cut) {
-                    tmail_utf8_lossy(text, &outer->data);
+                    utf8_lossy(&outer->data, text, utf8_lossy_rust);
                 }
             } else {
                 outer->kind = tmail_mime_kind_message;
@@ -2832,7 +2721,7 @@ bool tmail_mime_text_contents(const struct tmail_mime *doc, const struct tmail_m
     case tmail_mime_kind_inline_binary:
     case tmail_mime_kind_message:
         *out = tmail_mime_contents(doc, part);
-        return valid_utf8(*out);
+        return utf8_valid(*out);
     case tmail_mime_kind_multipart:
         return false;
     }

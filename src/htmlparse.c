@@ -130,13 +130,7 @@ static int hp_digit(char c, bool hex) {
     if (c >= '0' && c <= '9') {
         return c - '0';
     }
-    if (hex && c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (hex && c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
+    return hex ? hex_digit_value(c) : -1;
 }
 
 // A legacy name that name starts with, the longest; its length, or 0.
@@ -239,7 +233,7 @@ static void hp_decode(str s, bool attr, struct buf *out) {
             uint32_t c = 0;
             size_t took = hp_reference(s, tmail_size_add(i, 1), attr, &c);
             if (took > 0) {
-                tmail_utf8_put(out, c);
+                utf8_encode(out, c);
                 i = tmail_size_add(i, tmail_size_add(took, 1));
                 continue;
             }

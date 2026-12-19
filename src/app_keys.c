@@ -960,7 +960,7 @@ static void on_paste(struct tmail_app *app, str pasted) {
         str rest = buf_str(&line);
         size_t at = 0;
         while (at < rest.len && app->palette != nullptr) {
-            uint32_t ch = tmail_utf8_next(rest, &at);
+            uint32_t ch = utf8_next(rest, &at);
             tmail_app_on_palette_key(app, tui_key_new(tui_char(ch), 0));
         }
         buf_drop(&line);

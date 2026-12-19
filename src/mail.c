@@ -62,7 +62,7 @@ static size_t char_count(str s) {
     size_t at = 0;
     size_t n = 0;
     while (at < s.len) {
-        (void)tmail_utf8_next(s, &at);
+        (void)utf8_next(s, &at);
         n++;
     }
     return n;
@@ -157,7 +157,7 @@ void tmail_addr_display(const struct tmail_addr *x, struct buf *out) {
     bool special = false;
     size_t at = 0;
     while (at < name.len && !special) {
-        special = name_special(tmail_utf8_next(name, &at));
+        special = name_special(utf8_next(name, &at));
     }
     if (special) {
         buf_put_byte(out, '"');
@@ -654,7 +654,7 @@ static bool device_name(str stem) {
     if (n.len == 0) {
         return false;
     }
-    uint32_t c = tmail_utf8_next(n, &at);
+    uint32_t c = utf8_next(n, &at);
     return at == n.len && ((c >= '0' && c <= '9') || c == 0xB9 || c == 0xB2 || c == 0xB3);
 }
 
@@ -865,7 +865,7 @@ bool tmail_usable_link(str url) {
     }
     size_t at = 0;
     while (at < url.len) {
-        uint32_t c = tmail_utf8_next(url, &at);
+        uint32_t c = utf8_next(url, &at);
         if (tmail_is_whitespace(c) || tmail_is_control(c) || tmail_is_hidden(c)) {
             return false;
         }
@@ -883,7 +883,7 @@ static bool after_alphanumeric(str text, size_t i) {
         }
     }
     size_t at = start;
-    return tmail_is_alphanumeric(tmail_utf8_next(text, &at));
+    return tmail_is_alphanumeric(utf8_next(text, &at));
 }
 
 bool tmail_find_url(str text, size_t *start, size_t *end) {
@@ -906,7 +906,7 @@ bool tmail_find_url(str text, size_t *start, size_t *end) {
         size_t at = 0;
         while (at < tail.len) {
             size_t here = at;
-            uint32_t c = tmail_utf8_next(tail, &at);
+            uint32_t c = utf8_next(tail, &at);
             if (tmail_is_whitespace(c) || c == '<' || c == '>' || c == '"' || c == '`') {
                 stop = here;
                 break;
@@ -1613,7 +1613,7 @@ static str trim_end(str s) {
     size_t end = 0;
     size_t at = 0;
     while (at < s.len) {
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &at))) {
+        if (!tmail_is_whitespace(utf8_next(s, &at))) {
             end = at;
         }
     }
@@ -1646,30 +1646,12 @@ struct civil {
     int minute;
 };
 
-// Unix seconds as the local zone's date and time (Howard Hinnant's days_from_civil, inverted).
+// Unix seconds as the local zone's date and time (ix/base's calendar, the zone ix/platform's).
 static struct civil civil_of(int64_t t) {
-    int64_t local = t + platform_utc_offset(t);
-    int64_t days = local >= 0 ? local / 86400 : -((-local + 86399) / 86400);
-    int64_t secs = local - days * 86400;
-    struct civil c = {0};
-    c.hour = (int)(secs / 3600);
-    c.minute = (int)(secs % 3600 / 60);
-    c.weekday = (int)(((days % 7) + 11) % 7); // 1970-01-01 was a Thursday
-    int64_t z = days + 719468;
-    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    int64_t doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    c.day = (int)(doy - (153 * mp + 2) / 5 + 1);
-    c.month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    c.year = yoe + era * 400 + (c.month <= 2 ? 1 : 0);
-    return c;
+    struct date_wall w = date_wall_of((struct date_moment){.unix = t, .offset = platform_utc_offset(t)});
+    return (struct civil){
+        .year = w.year, .month = w.month, .day = w.day, .weekday = w.weekday, .hour = w.hour, .minute = w.minute};
 }
-
-static const char *const weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
 // Past what chrono holds (about 262,000 years either way) there is no date.
 static bool in_range(int64_t t) {
@@ -1685,9 +1667,9 @@ void tmail_short_date(int64_t timestamp, int64_t now, struct buf *out) {
     if (at.year == today.year && at.month == today.month && at.day == today.day) {
         buf_format(out, "%02d:%02d", at.hour, at.minute);
     } else if (now - timestamp >= 0 && now - timestamp < (int64_t)6 * 86400) {
-        buf_format(out, "%s %02d:%02d", weekdays[at.weekday], at.hour, at.minute);
+        buf_format(out, "%.3s %02d:%02d", date_weekday_name(at.weekday).ptr, at.hour, at.minute);
     } else if (at.year == today.year) {
-        buf_format(out, "%d %s", at.day, months[at.month - 1]);
+        buf_format(out, "%d %.3s", at.day, date_month_name(at.month).ptr);
     } else {
         buf_format(out, "%04lld-%02d-%02d", (long long)at.year, at.month, at.day);
     }
@@ -1698,7 +1680,7 @@ void tmail_long_date(int64_t timestamp, struct buf *out) {
         return;
     }
     struct civil at = civil_of(timestamp);
-    buf_format(out, "%s %d %s %04lld %02d:%02d", weekdays[at.weekday], at.day, months[at.month - 1],
+    buf_format(out, "%.3s %d %.3s %04lld %02d:%02d", date_weekday_name(at.weekday).ptr, at.day, date_month_name(at.month).ptr,
                (long long)at.year, at.hour, at.minute);
 }
 

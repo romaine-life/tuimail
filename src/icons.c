@@ -70,7 +70,7 @@ bool tmail_icon_mode_parse(str s, enum tmail_icon_mode *out) {
     size_t end = s.len;
     while (start < end) {
         size_t at = start;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &at))) {
+        if (!tmail_is_whitespace(utf8_next(s, &at))) {
             break;
         }
         start = at;
@@ -81,7 +81,7 @@ bool tmail_icon_mode_parse(str s, enum tmail_icon_mode *out) {
             back--;
         }
         size_t at = back;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &at))) {
+        if (!tmail_is_whitespace(utf8_next(s, &at))) {
             break;
         }
         end = back;

@@ -429,12 +429,12 @@ static bool four_lines(str id, struct buf *text, str parts[4]) {
     if (id.len > MAX_ID) {
         return false;
     }
-    if (!tmail_base64_decode(tmail_base64_url, tmail_trim(id), text)) {
+    if (!base64_decode(text, base64_url_raw, tmail_trim(id))) {
         return false;
     }
     struct buf lossy;
     buf_init(&lossy, alloc_heap());
-    tmail_utf8_lossy(buf_str(text), &lossy);
+    utf8_lossy(&lossy, buf_str(text), utf8_lossy_rust);
     bool utf8 = str_eq(buf_str(&lossy), buf_str(text));
     buf_drop(&lossy);
     if (!utf8) {
@@ -464,7 +464,7 @@ void tmail_agent_handle(str account, str folder, uint32_t uidvalidity, uint32_t 
     buf_init(&text, alloc_heap());
     buf_format(&text, "%.*s\n%.*s\n%u\n%u", (int)account.len, account.ptr, (int)folder.len, folder.ptr, uidvalidity,
                uid);
-    tmail_base64_encode(tmail_base64_url, buf_str(&text), out);
+    base64_encode(out, base64_url_raw, buf_str(&text));
     buf_drop(&text);
 }
 
@@ -487,7 +487,7 @@ void tmail_agent_place(int64_t date, str account, str folder, uint32_t uid, stru
     buf_init(&text, alloc_heap());
     buf_format(&text, "%lld\n%.*s\n%.*s\n%u", (long long)date, (int)account.len, account.ptr, (int)folder.len,
                folder.ptr, uid);
-    tmail_base64_encode(tmail_base64_url, buf_str(&text), out);
+    base64_encode(out, base64_url_raw, buf_str(&text));
     buf_drop(&text);
 }
 

@@ -57,7 +57,7 @@ bool tmail_is_alphanumeric(uint32_t c) {
     unicode_compile();
     struct buf one;
     buf_init(&one, alloc_heap());
-    tmail_utf8_put(&one, c);
+    utf8_encode(&one, c);
     pcre2_general_context *memory = pcre2_world_context(alloc_heap());
     pcre2_match_data *md = pcre2_match_data_create(1, memory);
     int rc = pcre2_match(unicode_compiled[unicode_alnum], (PCRE2_SPTR)one.ptr, one.len, 0, 0, md,
@@ -71,7 +71,7 @@ bool tmail_is_alphanumeric(uint32_t c) {
 void tmail_to_lower(str text, struct buf *out) {
     struct buf valid;
     buf_init(&valid, alloc_heap());
-    tmail_utf8_lossy(text, &valid);
+    utf8_lossy(&valid, text, utf8_lossy_rust);
     if (str_eq(buf_str(&valid), text)) {
         uniseg_lowercase(out, text);
     } else {

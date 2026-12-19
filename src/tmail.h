@@ -6,6 +6,9 @@
 #include "tuimail.h"
 
 #include "authclient.h"
+#include "base/codec.h"
+#include "base/dates.h"
+#include "base/utf8.h"
 #include "decl.h"
 #include "serve.h"
 #include "sqlite_world.h"
@@ -285,8 +288,6 @@ void tmail_mime_ctype_drop(struct tmail_mime_ctype *ct);
 // An attribute's value (mail-parser's first of that name), or false.
 bool tmail_mime_attr(const struct tmail_mime_ctype *ct, str name, str *value);
 
-// Bytes as UTF-8, each invalid sequence one U+FFFD (Rust's from_utf8_lossy); appended.
-void tmail_utf8_lossy(str bytes, struct buf *out);
 // Bytes in the named charset as UTF-8 (mail-parser's charset_decoder, then lossy UTF-8); appended.
 void tmail_mime_charset(str charset, bool has_charset, str bytes, struct buf *out);
 
@@ -949,18 +950,6 @@ STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account
 void tmail_preview(str text, struct buf *out);
 // The preview of a whole message, appended (lays out HTML: not on a small stack).
 void tmail_preview_of(str raw, struct buf *out);
-
-// --- Base64 (base64.c) --------------------------------------------------------------------------
-
-// Standard (RFC 4648 §4, with padding) or URL-safe without padding (§5, as OAuth's PKCE).
-enum tmail_base64 : uint8_t {
-    tmail_base64_standard,
-    tmail_base64_url,
-};
-void tmail_base64_encode(enum tmail_base64 alphabet, str bytes, struct buf *out);
-// Appends the bytes; false when text isn't base64 of that alphabet (padding as it requires),
-// leaving out as it was.
-bool tmail_base64_decode(enum tmail_base64 alphabet, str text, struct buf *out);
 
 // --- IMAP's modified UTF-7 (utf7.c) -------------------------------------------------------------
 

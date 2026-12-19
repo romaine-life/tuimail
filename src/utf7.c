@@ -28,7 +28,7 @@ static bool utf7_from_utf16(const uint16_t *units, size_t count, struct buf *out
         } else if (u >= 0xDC00U && u <= 0xDFFFU) {
             return false;
         }
-        tmail_utf8_put(out, u);
+        utf8_encode(out, u);
     }
     return true;
 }
@@ -136,7 +136,7 @@ void tmail_utf7_encode(str name, struct buf *out) {
     size_t count = 0;
     size_t at = 0;
     while (at < name.len) {
-        uint32_t c = tmail_utf8_next(name, &at);
+        uint32_t c = utf8_next(name, &at);
         if (c >= ' ' && c <= '~') {
             utf7_flush(pending, count, out);
             count = 0;

@@ -478,7 +478,7 @@ static bool relay_valid_utf8(str s) {
     size_t at = 0;
     while (at < s.len) {
         size_t from = at;
-        if (tmail_utf8_next(s, &at) == 0xFFFD &&
+        if (utf8_next(s, &at) == 0xFFFD &&
             !str_eq(str_slice(s, from, tmail_size_sub(at, from)), (str){replacement, 3})) {
             return false;
         }

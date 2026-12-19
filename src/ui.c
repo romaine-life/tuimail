@@ -1242,7 +1242,7 @@ static void ui_lit(struct tui_line *line, str text, const struct fzt_indexes *in
     size_t at = 0;
     for (size_t i = 0; at < text.len; i++) {
         size_t start = at;
-        (void)tmail_utf8_next(text, &at);
+        (void)utf8_next(text, &at);
         tui_line_push(line, tui_span_styled(str_slice(text, start, at - start), ui_has_index(indices, i) ? matched : style));
     }
 }

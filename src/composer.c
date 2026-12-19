@@ -90,7 +90,7 @@ static str composer_trim_start(str text) {
     size_t at = 0;
     while (at < text.len) {
         size_t before = at;
-        if (!tmail_is_whitespace(tmail_utf8_next(text, &at))) {
+        if (!tmail_is_whitespace(utf8_next(text, &at))) {
             return str_slice(text, before, text.len - before);
         }
     }
@@ -107,7 +107,7 @@ static size_t composer_chars(const struct tui_textarea *t) {
         str line = tui_textarea_line(t, row);
         size_t at = 0;
         while (at < line.len) {
-            (void)tmail_utf8_next(line, &at);
+            (void)utf8_next(line, &at);
             n++;
         }
     }

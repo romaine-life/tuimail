@@ -52,7 +52,7 @@ bool tmail_tag_normalize(str typed, struct buf *out) {
     bool in_word = false;
     while (at < typed.len) {
         size_t from = at;
-        uint32_t c = tmail_utf8_next(typed, &at);
+        uint32_t c = utf8_next(typed, &at);
         if (tmail_is_whitespace(c)) {
             in_word = false;
             continue;
@@ -72,7 +72,7 @@ bool tmail_tag_normalize(str typed, struct buf *out) {
     size_t chars = 0;
     at = 0;
     while (ok && at < t.len) {
-        uint32_t c = tmail_utf8_next(t, &at);
+        uint32_t c = utf8_next(t, &at);
         chars++;
         // Not a letter that shows as nothing (a Hangul filler): "work" and "work" with one would
         // look the same.
@@ -260,14 +260,14 @@ void tmail_tags_from_stored(str stored, struct tmail_bufs *out) {
     size_t at = 0;
     while (at < stored.len && taken < (size_t)TMAIL_MAX_TAGS * 4) {
         size_t from = at;
-        uint32_t c = tmail_utf8_next(stored, &at);
+        uint32_t c = utf8_next(stored, &at);
         if (tmail_is_whitespace(c)) {
             continue;
         }
         size_t end = at;
         while (end < stored.len) {
             size_t next = end;
-            if (tmail_is_whitespace(tmail_utf8_next(stored, &next))) {
+            if (tmail_is_whitespace(utf8_next(stored, &next))) {
                 break;
             }
             end = next;

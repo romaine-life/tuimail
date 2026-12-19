@@ -278,7 +278,7 @@ STATUS static enum status smtp_step(struct tmail_smtp *s, str line, uint16_t wan
 static void smtp_base64(str verb, str plain, struct buf *out) {
     buf_clear(out);
     buf_put(out, verb);
-    tmail_base64_encode(tmail_base64_standard, plain, out);
+    base64_encode(out, base64_standard, plain);
 }
 
 enum status tmail_smtp_login(struct tmail_smtp *s, str user, str secret, enum tmail_auth auth,

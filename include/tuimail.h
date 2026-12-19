@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "base.h"
+#include "base/utf8.h"
 #include "decl.h"
 #include "netclient.h"
 
@@ -39,12 +40,9 @@ void tmail_bufs_push(struct tmail_bufs *list, str s, struct allocator *a);
 // --- Text from other people (text.c) ----------------------------------------------------------------
 //
 // Everything in a message (names, subjects, bodies, file names) comes from its sender, so it is
-// cleaned before it is shown or copied. Text is UTF-8; a byte that isn't is read as U+FFFD.
+// cleaned before it is shown or copied. Text is UTF-8, read with ix/base (base/utf8.h): a byte that isn't
+// is read as U+FFFD.
 
-// The next character of s at *at, moving *at past it.
-uint32_t tmail_utf8_next(str s, size_t *at);
-// Appends c as UTF-8.
-void tmail_utf8_put(struct buf *out, uint32_t c);
 // Rust's char::is_control: C0, DEL and C1.
 bool tmail_is_control(uint32_t c);
 // Rust's char::is_whitespace (Unicode's White_Space).

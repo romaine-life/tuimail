@@ -1054,7 +1054,7 @@ static bool store_next_word(str text, size_t *at, str *word) {
     size_t i = *at;
     while (i < text.len) {
         size_t next = i;
-        if (!tmail_is_whitespace(tmail_utf8_next(text, &next))) {
+        if (!tmail_is_whitespace(utf8_next(text, &next))) {
             break;
         }
         i = next;
@@ -1066,7 +1066,7 @@ static bool store_next_word(str text, size_t *at, str *word) {
     size_t end = i;
     while (end < text.len) {
         size_t next = end;
-        if (tmail_is_whitespace(tmail_utf8_next(text, &next))) {
+        if (tmail_is_whitespace(utf8_next(text, &next))) {
             break;
         }
         end = next;
@@ -1945,7 +1945,7 @@ void tmail_preview(str text, struct buf *out) {
         }
         buf_put(&joined, line);
         for (size_t i = 0; i < line.len;) {
-            (void)tmail_utf8_next(line, &i);
+            (void)utf8_next(line, &i);
             chars++;
         }
         if (chars > 200) {

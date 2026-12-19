@@ -29,70 +29,6 @@ void tmail_bufs_push(struct tmail_bufs *list, str s, struct allocator *a) {
     buf_put(b, s);
 }
 
-uint32_t tmail_utf8_next(str s, size_t *at) {
-    const unsigned char *p = (const unsigned char *)s.ptr;
-    size_t i = *at;
-    uint32_t c = p[i];
-    size_t need = 0;
-    uint32_t min = 0;
-    if (c < 0x80) {
-        *at = i + 1;
-        return c;
-    }
-    if (c >= 0xC2 && c <= 0xDF) {
-        need = 1;
-        c &= 0x1F;
-        min = 0x80;
-    } else if (c >= 0xE0 && c <= 0xEF) {
-        need = 2;
-        c &= 0x0F;
-        min = 0x800;
-    } else if (c >= 0xF0 && c <= 0xF4) {
-        need = 3;
-        c &= 0x07;
-        min = 0x10000;
-    } else {
-        *at = i + 1;
-        return 0xFFFD;
-    }
-    if (s.len - i - 1 < need) {
-        *at = i + 1;
-        return 0xFFFD;
-    }
-    for (size_t k = 1; k <= need; k++) {
-        uint32_t b = p[i + k];
-        if ((b & 0xC0) != 0x80) {
-            *at = i + 1;
-            return 0xFFFD;
-        }
-        c = (c << 6) | (b & 0x3F);
-    }
-    if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
-        *at = i + 1;
-        return 0xFFFD;
-    }
-    *at = i + need + 1;
-    return c;
-}
-
-void tmail_utf8_put(struct buf *out, uint32_t c) {
-    if (c < 0x80) {
-        buf_put_byte(out, (char)c);
-    } else if (c < 0x800) {
-        buf_put_byte(out, (char)(0xC0 | (c >> 6)));
-        buf_put_byte(out, (char)(0x80 | (c & 0x3F)));
-    } else if (c < 0x10000) {
-        buf_put_byte(out, (char)(0xE0 | (c >> 12)));
-        buf_put_byte(out, (char)(0x80 | ((c >> 6) & 0x3F)));
-        buf_put_byte(out, (char)(0x80 | (c & 0x3F)));
-    } else {
-        buf_put_byte(out, (char)(0xF0 | (c >> 18)));
-        buf_put_byte(out, (char)(0x80 | ((c >> 12) & 0x3F)));
-        buf_put_byte(out, (char)(0x80 | ((c >> 6) & 0x3F)));
-        buf_put_byte(out, (char)(0x80 | (c & 0x3F)));
-    }
-}
-
 bool tmail_is_control(uint32_t c) {
     return c < 0x20 || (c >= 0x7F && c <= 0x9F);
 }
@@ -118,12 +54,12 @@ void tmail_clean(str text, struct buf *out) {
     size_t at = 0;
     while (at < text.len) {
         size_t from = at;
-        uint32_t c = tmail_utf8_next(text, &at);
+        uint32_t c = utf8_next(text, &at);
         if (tmail_is_hidden(c)) {
             continue;
         }
         if (c == 0xFFFD && at - from == 1 && (unsigned char)text.ptr[from] >= 0x80) {
-            tmail_utf8_put(out, c);
+            utf8_encode(out, c);
         } else {
             buf_put(out, str_slice(text, from, at - from));
         }
@@ -133,7 +69,7 @@ void tmail_clean(str text, struct buf *out) {
 str tmail_first_chars(str text, size_t n) {
     size_t at = 0;
     for (size_t i = 0; i < n && at < text.len; i++) {
-        (void)tmail_utf8_next(text, &at);
+        (void)utf8_next(text, &at);
     }
     return str_slice(text, 0, at);
 }
@@ -144,7 +80,7 @@ str tmail_trim(str text) {
     size_t at = 0;
     while (at < text.len) {
         size_t here = at;
-        if (!tmail_is_whitespace(tmail_utf8_next(text, &at))) {
+        if (!tmail_is_whitespace(utf8_next(text, &at))) {
             if (start == text.len) {
                 start = here;
             }
@@ -158,7 +94,7 @@ static size_t text_char_count(str text) {
     size_t at = 0;
     size_t n = 0;
     while (at < text.len) {
-        (void)tmail_utf8_next(text, &at);
+        (void)utf8_next(text, &at);
         n++;
     }
     return n;
@@ -178,7 +114,7 @@ void tmail_one_line(str text, size_t max, struct buf *out) {
     bool in_word = false;
     while (at < c.len) {
         size_t from = at;
-        uint32_t ch = tmail_utf8_next(c, &at);
+        uint32_t ch = utf8_next(c, &at);
         if (tmail_is_whitespace(ch)) {
             in_word = false;
             continue;
@@ -287,7 +223,7 @@ static void text_wrap_line(str line, size_t width, struct tmail_strs *out) {
                     size_t j = 0;
                     while (j < one.len) {
                         size_t k = j;
-                        (void)tmail_utf8_next(one, &k);
+                        (void)utf8_next(one, &k);
                         *DECL_PUSH(units, alloc_heap()) = (struct text_unit){from + j, k - j};
                         j = k;
                     }

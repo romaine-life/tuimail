@@ -230,7 +230,7 @@ static bool oauth_decode(str s, struct buf *out) {
     size_t at = 0;
     while (at < got.len) {
         size_t before = at;
-        uint32_t ch = tmail_utf8_next(got, &at);
+        uint32_t ch = utf8_next(got, &at);
         if (ch == 0xFFFD && !(at - before == 3 && (unsigned char)got.ptr[before] == 0xEF &&
                               (unsigned char)got.ptr[before + 1] == 0xBF && (unsigned char)got.ptr[before + 2] == 0xBD)) {
             return false;
@@ -275,7 +275,7 @@ enum status tmail_oauth_random_token(struct buf *out, struct tmail_err *err) {
         tmail_fail(err, TMAIL_CLASS(other), "the system's random numbers failed");
         return status_failed;
     }
-    tmail_base64_encode(tmail_base64_url, (str){.ptr = (const char *)bytes, .len = sizeof bytes}, out);
+    base64_encode(out, base64_url_raw, (str){.ptr = (const char *)bytes, .len = sizeof bytes});
     mbedtls_platform_zeroize(bytes, sizeof bytes);
     return status_ok;
 }
@@ -294,7 +294,7 @@ enum status tmail_oauth_challenge(str verifier, struct buf *out, struct tmail_er
         tmail_fail(err, TMAIL_CLASS(other), "sha256: PSA status %d", (int)st);
         return status_failed;
     }
-    tmail_base64_encode(tmail_base64_url, (str){.ptr = (const char *)digest, .len = sizeof digest}, out);
+    base64_encode(out, base64_url_raw, (str){.ptr = (const char *)digest, .len = sizeof digest});
     return status_ok;
 }
 
@@ -359,7 +359,7 @@ static const struct buf *oauth_get(const struct tmail_bufs *names, const struct 
 static void oauth_lossy(str bytes, struct buf *out) {
     size_t at = 0;
     while (at < bytes.len) {
-        tmail_utf8_put(out, tmail_utf8_next(bytes, &at));
+        utf8_encode(out, utf8_next(bytes, &at));
     }
 }
 

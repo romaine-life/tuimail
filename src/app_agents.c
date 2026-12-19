@@ -81,22 +81,11 @@ static void agents_date(struct decl_json_writer *w, int64_t t) {
         return;
     }
     int32_t offset = platform_utc_offset(t);
-    int64_t local = t + offset;
-    int64_t days = local / 86400;
-    int64_t secs = local - days * 86400;
-    int64_t z = days + 719468;
-    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    int64_t doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    int day = (int)(doy - (153 * mp + 2) / 5 + 1);
-    int month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    struct date_wall at = date_wall_of((struct date_moment){.unix = t, .offset = offset});
     int32_t off = offset < 0 ? -offset : offset;
     char text[48];
-    int n = snprintf(text, sizeof text, "%04lld-%02d-%02dT%02d:%02d:%02d%c%02d:%02d", (long long)year, month, day,
-                     (int)(secs / 3600), (int)(secs % 3600 / 60), (int)(secs % 60), offset < 0 ? '-' : '+',
+    int n = snprintf(text, sizeof text, "%04lld-%02d-%02dT%02d:%02d:%02d%c%02d:%02d", (long long)at.year, at.month, at.day,
+                     at.hour, at.minute, at.second, offset < 0 ? '-' : '+',
                      (int)(off / 3600), (int)(off % 3600 / 60));
     decl_json_string(w, (str){text, n > 0 ? (size_t)n : 0});
 }

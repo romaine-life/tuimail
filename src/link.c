@@ -4,26 +4,13 @@
 
 #include "uniseg.h"
 
-static int link_hex_digit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
 // Two characters as a byte, as Rust's u8::from_str_radix(h, 16) reads them (a leading '+' is
 // allowed, so "+A" is 10), or -1.
 static int link_hex_byte(char a, char b) {
     if (a == '+') {
-        return link_hex_digit(b);
+        return hex_digit_value(b);
     }
-    int hi = link_hex_digit(a), lo = link_hex_digit(b);
+    int hi = hex_digit_value(a), lo = hex_digit_value(b);
     return hi < 0 || lo < 0 ? -1 : hi * 16 + lo;
 }
 
@@ -40,7 +27,7 @@ void tmail_percent_decoded(str s, struct buf *out) {
             i++;
         }
     }
-    tmail_utf8_lossy(buf_str(&bytes), out);
+    utf8_lossy(out, buf_str(&bytes), utf8_lossy_rust);
     buf_drop(&bytes);
 }
 
@@ -56,7 +43,7 @@ static bool link_is_ascii(str s) {
 static size_t link_char_count(str s) {
     size_t n = 0;
     for (size_t at = 0; at < s.len; n++) {
-        (void)tmail_utf8_next(s, &at);
+        (void)utf8_next(s, &at);
     }
     return n;
 }
@@ -87,7 +74,7 @@ static uint32_t punycode_adapt(uint32_t delta, uint32_t points, bool first) {
 // label with its letters outside ASCII as '?', appended.
 static void link_unreadable(str label, struct buf *out) {
     for (size_t at = 0; at < label.len;) {
-        uint32_t c = tmail_utf8_next(label, &at);
+        uint32_t c = utf8_next(label, &at);
         buf_put_byte(out, c < 0x80 ? (char)c : '?');
     }
 }
@@ -102,7 +89,7 @@ static void link_ascii_label(str label, struct buf *out) {
     uint32_t points[link_max_label];
     size_t count = 0;
     for (size_t at = 0; at < label.len; count++) {
-        uint32_t c = tmail_utf8_next(label, &at);
+        uint32_t c = utf8_next(label, &at);
         if (count == link_max_label) {
             link_unreadable(label, out);
             return;
@@ -240,7 +227,7 @@ void tmail_link_host(str url, struct buf *out) {
     } else {
         size_t skip = 0;
         for (size_t n = 0; n < count - 79; n++) {
-            (void)tmail_utf8_next(shown, &skip);
+            (void)utf8_next(shown, &skip);
         }
         buf_put(out, STR("…"));
         buf_put(out, str_slice(shown, skip, shown.len - skip));

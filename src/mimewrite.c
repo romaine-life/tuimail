@@ -402,13 +402,9 @@ static void write_q_words(struct fold *f, str text, bool phrase, bool is_ascii, 
     }
 }
 
-static size_t base64_encoded_len(size_t len) {
-    return (len + 2) / 3 * 4;
-}
-
 static void fold_base64(struct fold *f, str bytes) {
     size_t start = f->out->len;
-    tmail_base64_encode(tmail_base64_standard, bytes, f->out);
+    base64_encode(f->out, base64_standard, bytes);
     f->column += f->out->len - start;
 }
 
@@ -418,7 +414,7 @@ static bool is_char_boundary(str s, size_t at) {
 
 static void write_b_words(struct fold *f, str text, str tail) {
     size_t overhead = B_OVERHEAD;
-    size_t whole = overhead + base64_encoded_len(text.len);
+    size_t whole = overhead + base64_encoded_len(base64_standard, text.len);
     if (whole <= max_encoded_word && word_fits(f, whole + tail.len)) {
         begin_word(f, whole + tail.len);
         fold_write(f, STR(b_utf8));
@@ -429,7 +425,7 @@ static void write_b_words(struct fold *f, str text, str tail) {
     }
     str rest = text;
     for (;;) {
-        whole = sat_add(overhead, base64_encoded_len(rest.len));
+        whole = sat_add(overhead, base64_encoded_len(base64_standard, rest.len));
         size_t budget = take_word_budget(f, overhead, max_b_char_len, tail.len, whole, whole, whole);
         size_t consumed = min_size(budget / 4 * 3, rest.len);
         while (consumed > 0 && !is_char_boundary(rest, consumed)) {
@@ -816,29 +812,10 @@ void tmail_mw_ids(str name, const str *ids, size_t n, struct buf *out) {
     buf_put(out, STR("\r\n"));
 }
 
-static const char week_days[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-static const char month_names[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-
-static int64_t floor_div(int64_t a, int64_t b) {
-    int64_t q = a / b;
-    return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
-}
-
 void tmail_mw_rfc822_date(int64_t date, struct buf *out) {
-    int64_t days = floor_div(date, 86400);
-    int64_t seconds = date - days * 86400;
-    int64_t z = days + 719468;
-    int64_t era = floor_div(z, 146097);
-    int64_t doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    int64_t day = doy - (153 * mp + 2) / 5 + 1;
-    int64_t month = mp < 10 ? mp + 3 : mp - 9;
-    int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-    int64_t dow = days + 4 - floor_div(days + 4, 7) * 7;
-    buf_format(out, "%s, %d %s ", week_days[dow], (int)day, month_names[month - 1]);
+    struct date_wall w = date_wall_of((struct date_moment){.unix = date});
+    int64_t year = w.year;
+    buf_format(out, "%.3s, %d %.3s ", date_weekday_name(w.weekday).ptr, w.day, date_month_name(w.month).ptr);
     if (year >= 0) {
         buf_format(out, "%04lld", (long long)year);
     } else {
@@ -847,7 +824,7 @@ void tmail_mw_rfc822_date(int64_t date, struct buf *out) {
         buf_put_byte(out, '-');
         buf_format(out, abs < 100 ? "%03llu" : "%llu", abs);
     }
-    buf_format(out, " %02d:%02d:%02d +0000", (int)(seconds / 3600), (int)(seconds / 60 % 60), (int)(seconds % 60));
+    buf_format(out, " %02d:%02d:%02d +0000", w.hour, w.minute, w.second);
 }
 
 void tmail_mw_date(str name, int64_t date, struct buf *out) {
@@ -1072,7 +1049,7 @@ static void qp_attachment(str input, struct buf *out) {
 void tmail_mw_base64_lines(str bytes, struct buf *out) {
     struct buf encoded;
     buf_init(&encoded, alloc_heap());
-    tmail_base64_encode(tmail_base64_standard, bytes, &encoded);
+    base64_encode(&encoded, base64_standard, bytes);
     for (size_t at = 0; at < encoded.len; at += 76) {
         buf_put(out, str_slice(buf_str(&encoded), at, 76));
         buf_put(out, STR("\r\n"));

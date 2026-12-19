@@ -418,7 +418,7 @@ static void list_row(struct tmail_ui *u, const struct tmail_item *item, bool sel
     buf_drop(&date);
     size_t chars = 0;
     for (size_t at = 0; at < date_cut.len;) {
-        (void)tmail_utf8_next(buf_str(&date_cut), &at);
+        (void)utf8_next(buf_str(&date_cut), &at);
         chars++;
     }
     struct buf date_text = pane_buf(u);

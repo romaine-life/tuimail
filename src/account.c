@@ -163,7 +163,7 @@ bool tmail_account_save_sent(const struct tmail_account *account) {
 static bool account_has_control(str s) {
     size_t at = 0;
     while (at < s.len) {
-        if (tmail_is_control(tmail_utf8_next(s, &at))) {
+        if (tmail_is_control(utf8_next(s, &at))) {
             return true;
         }
     }
@@ -305,7 +305,7 @@ bool tmail_valid_address(str addr) {
     }
     size_t i = 0;
     while (i < addr.len) {
-        uint32_t c = tmail_utf8_next(addr, &i);
+        uint32_t c = utf8_next(addr, &i);
         if (tmail_is_whitespace(c) || tmail_is_control(c) || tmail_is_hidden(c) || c == '<' || c == '>' ||
             c == ',' || c == ';' || c == '"' || c == '\\' || c == '(' || c == ')' || c == '[' || c == ']' ||
             c == ':') {

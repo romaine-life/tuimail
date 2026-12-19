@@ -182,7 +182,7 @@ static size_t ht_str_width(str s) {
     size_t w = 0;
     size_t at = 0;
     while (at < s.len) {
-        int cw = ht_cw(tmail_utf8_next(s, &at));
+        int cw = ht_cw(utf8_next(s, &at));
         if (cw > 0) {
             w += (size_t)cw;
         }
@@ -273,7 +273,7 @@ static struct ht_est ht_text_est(str t, bool img) {
     bool seen = false;
     while (at < t.len) {
         size_t here = at;
-        uint32_t c = tmail_utf8_next(t, &at);
+        uint32_t c = utf8_next(t, &at);
         if (ht_takes_space(c)) {
             if (!seen) {
                 from = here;
@@ -288,7 +288,7 @@ static struct ht_est ht_text_est(str t, bool img) {
         bool in_ws = false;
         at = 0;
         while (at < trimmed.len) {
-            uint32_t c = tmail_utf8_next(trimmed, &at);
+            uint32_t c = utf8_next(trimmed, &at);
             bool collapsible = !ht_takes_space(c);
             if (!collapsible) {
                 int cw = ht_cw(c);
@@ -302,7 +302,7 @@ static struct ht_est ht_text_est(str t, bool img) {
     }
     if (t.len > 0) {
         size_t first = 0;
-        if (!ht_takes_space(tmail_utf8_next(t, &first)) && len > 0) {
+        if (!ht_takes_space(utf8_next(t, &first)) && len > 0) {
             len++;
         }
     }
@@ -688,7 +688,7 @@ static void ht_flush_word_hard_wrap(struct ht_wrap *w) {
             size_t at = bpos;
             while (at < s.len) {
                 size_t here = at;
-                int cw = ht_cw(tmail_utf8_next(s, &at));
+                int cw = ht_cw(utf8_next(s, &at));
                 size_t c_w = cw > 0 ? (size_t)cw : 0;
                 if (c_w <= lineleft) {
                     lineleft -= c_w;
@@ -774,7 +774,7 @@ static void ht_wrap_add_text(struct ht_wrap *w, str text, bool pre, size_t main_
     size_t tag = w->pre_wrapped ? wrap_tag : main_tag;
     size_t at = 0;
     while (at < text.len) {
-        uint32_t c = tmail_utf8_next(text, &at);
+        uint32_t c = utf8_next(text, &at);
         bool ws = tmail_is_whitespace(c);
         bool breaks = c == 0x200B || (ws && c != 0xA0);
         if (breaks && w->wordlen > 0 && !pre) {
@@ -907,7 +907,7 @@ static void ht_add_inline_text(struct ht *h, struct ht_sub *s, str text) {
         bool blank = true;
         size_t at = 0;
         while (at < text.len && blank) {
-            blank = tmail_is_whitespace(tmail_utf8_next(text, &at));
+            blank = tmail_is_whitespace(utf8_next(text, &at));
         }
         if (blank) {
             return;
@@ -924,10 +924,10 @@ static void ht_add_inline_text(struct ht *h, struct ht_sub *s, str text) {
         buf_init(into, alloc_heap());
         size_t at = 0;
         while (at < text.len) {
-            uint32_t c = tmail_utf8_next(text, &at);
-            tmail_utf8_put(into, c);
+            uint32_t c = utf8_next(text, &at);
+            utf8_encode(into, c);
             if (ht_cw(c) > 0) {
-                tmail_utf8_put(into, 0x336);
+                utf8_encode(into, 0x336);
             }
         }
         buf_drop(&struck[(k + 1) % 2]);
@@ -1385,7 +1385,7 @@ static void ht_lay_out(str html, size_t width, bool plain, struct ht *h, struct 
             size_t at = 0;
             while (at < all.len) {
                 size_t here = at;
-                int cw = ht_cw(tmail_utf8_next(all, &at));
+                int cw = ht_cw(utf8_next(all, &at));
                 size_t c_w = cw > 0 ? (size_t)cw : 0;
                 if (line.width + c_w > width && line.len > 0) {
                     ht_add_line(&root, line);

@@ -39,7 +39,7 @@ static void split_whitespace(str s, struct tmail_strs *out) {
     bool in_word = false;
     while (at < s.len) {
         size_t before = at;
-        uint32_t c = tmail_utf8_next(s, &at);
+        uint32_t c = utf8_next(s, &at);
         bool space = tmail_is_whitespace(c);
         if (space && in_word) {
             str *piece = DECL_PUSH(*out, alloc_heap());
@@ -61,7 +61,7 @@ static str compose_trim_end(str s) {
     size_t at = 0;
     size_t end = 0;
     while (at < s.len) {
-        uint32_t c = tmail_utf8_next(s, &at);
+        uint32_t c = utf8_next(s, &at);
         if (!tmail_is_whitespace(c)) {
             end = at;
         }
@@ -74,7 +74,7 @@ static str trim_start(str s) {
     size_t at = 0;
     while (at < s.len) {
         size_t before = at;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &at))) {
+        if (!tmail_is_whitespace(utf8_next(s, &at))) {
             return str_slice(s, before, s.len - before);
         }
     }
@@ -136,7 +136,7 @@ void tmail_draft_file_name(const struct tmail_draft_file *f, struct buf *out) {
     if (f->on_disk) {
         struct buf lossy;
         buf_init(&lossy, alloc_heap());
-        tmail_utf8_lossy(path_file_name(buf_str(&f->path)), &lossy);
+        utf8_lossy(&lossy, path_file_name(buf_str(&f->path)), utf8_lossy_rust);
         tmail_safe_file_name(buf_str(&lossy), out);
         buf_drop(&lossy);
     } else {
@@ -338,13 +338,13 @@ static void unquote_name(str name, struct buf *out) {
     buf_init(&unescaped, alloc_heap());
     size_t at = 0;
     while (at < inner.len) {
-        uint32_t c = tmail_utf8_next(inner, &at);
+        uint32_t c = utf8_next(inner, &at);
         if (c == '\\') {
             if (at < inner.len) {
-                tmail_utf8_put(&unescaped, tmail_utf8_next(inner, &at));
+                utf8_encode(&unescaped, utf8_next(inner, &at));
             }
         } else {
-            tmail_utf8_put(&unescaped, c);
+            utf8_encode(&unescaped, c);
         }
     }
     buf_put(out, tmail_trim(buf_str(&unescaped)));
@@ -428,9 +428,7 @@ STATUS enum status tmail_random_hex(struct buf *out, struct error *err) {
         error_set(err, "the system's random numbers failed");
         return status_failed;
     }
-    for (size_t i = 0; i < sizeof bytes; i++) {
-        buf_format(out, "%02x", (unsigned)bytes[i]);
-    }
+    hex_encode(out, (str){(const char *)bytes, sizeof bytes});
     return status_ok;
 }
 

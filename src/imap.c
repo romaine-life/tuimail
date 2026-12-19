@@ -638,7 +638,7 @@ STATUS static enum status imap_xoauth2(struct tmail_imap *im, struct imap_cmd *c
         struct buf challenge;
         buf_init(&challenge, alloc_heap());
         str text = imap_lex_rest(&lx);
-        bool decoded = tmail_base64_decode(tmail_base64_standard, text, &challenge);
+        bool decoded = base64_decode(&challenge, base64_standard, text);
         buf_drop(&challenge);
         if (!decoded) {
             tmail_fail(err, TMAIL_CLASS(protocol), "%s: parse: unable to parse authentication response", cmd->what);
@@ -651,7 +651,7 @@ STATUS static enum status imap_xoauth2(struct tmail_imap *im, struct imap_cmd *c
             buf_init(&plain, alloc_heap());
             buf_format(&plain, "user=%.*s\x01" "auth=Bearer %.*s\x01\x01", (int)user.len, user.ptr, (int)token.len,
                        token.ptr);
-            tmail_base64_encode(tmail_base64_standard, buf_str(&plain), &line);
+            base64_encode(&line, base64_standard, buf_str(&plain));
             buf_drop(&plain);
             sent = true;
         }
@@ -1626,16 +1626,6 @@ static void imap_flags_of(const struct imap_fetch *f, struct tmail_flags *out) {
     tmail_strs_drop(&keywords);
 }
 
-// Days since 1970-01-01 of a date in the proleptic Gregorian calendar.
-static int64_t imap_days(int64_t y, int64_t m, int64_t d) {
-    y -= m <= 2;
-    int64_t era = (y >= 0 ? y : y - 399) / 400;
-    int64_t yoe = y - era * 400;
-    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + doe - 719468;
-}
-
 // Reads digits at *at, at most max of them (and at least one).
 static bool imap_digits(str s, size_t *at, size_t max, int64_t *out) {
     size_t start = *at;
@@ -1694,14 +1684,11 @@ static bool imap_internal_date(str s, int64_t *out) {
     if ((sign != '+' && sign != '-') || !imap_digits(s, &at, 4, &zone) || at - zone_at != 4 || at != s.len) {
         return false;
     }
-    int64_t month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    month_days[1] += leap;
-    if (day < 1 || day > month_days[month - 1] || hour > 23 || minute > 59 || second > 60 || zone % 100 > 59) {
+    if (day < 1 || day > date_month_days(year, (int)month) || hour > 23 || minute > 59 || second > 60 || zone % 100 > 59) {
         return false;
     }
     int64_t offset = ((zone / 100) * 3600) + ((zone % 100) * 60);
-    *out = (imap_days(year, month, day) * 86400) + (hour * 3600) + (minute * 60) + second -
+    *out = (date_days(year, month, day) * 86400) + (hour * 3600) + (minute * 60) + second -
            (sign == '-' ? -offset : offset);
     return true;
 }
@@ -2175,7 +2162,7 @@ static bool imap_next_word(str s, size_t *at, str *word) {
     size_t start = *at;
     while (start < s.len) {
         size_t next = start;
-        if (!tmail_is_whitespace(tmail_utf8_next(s, &next))) {
+        if (!tmail_is_whitespace(utf8_next(s, &next))) {
             break;
         }
         start = next;
@@ -2183,7 +2170,7 @@ static bool imap_next_word(str s, size_t *at, str *word) {
     size_t end = start;
     while (end < s.len) {
         size_t next = end;
-        if (tmail_is_whitespace(tmail_utf8_next(s, &next))) {
+        if (tmail_is_whitespace(utf8_next(s, &next))) {
             break;
         }
         end = next;
@@ -2207,7 +2194,7 @@ bool tmail_imap_search_criteria(str query, struct buf *out) {
         buf_clear(&word);
         for (size_t i = 0; i < piece.len;) {
             size_t from = i;
-            uint32_t c = tmail_utf8_next(piece, &i);
+            uint32_t c = utf8_next(piece, &i);
             if (!tmail_is_control(c)) {
                 buf_put(&word, str_slice(piece, from, i - from));
             }
