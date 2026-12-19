@@ -175,4 +175,7 @@ message Save {
   SaveHandle agents = 12; // the agent listener, `tuimail mcp`'s socket
   SignIn sign_in = 13;
   Settings settings = 14;
+  // Accounts (by id) whose sign-in Windows' Credential Manager kept before ix/secrets was looked for once
+  // and, if there, carried into ix/secrets (secrets.c's tmail_kept_token_carry): never read again.
+  repeated string keychain_carried = 15;
 }

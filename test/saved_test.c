@@ -27,6 +27,7 @@ static void the_kit(void) {
     static struct tmail_saved_place everything = {.all_inboxes = true};
     static struct tmail_saved_row row = {.kind = tmail_saved_row_folder, .account = STR("a1"), .folder = STR("Sent")};
     static str collapsed[] = {STR("a2")};
+    static str carried[] = {STR("a1")};
     static struct tmail_saved_reader reader = {.message = &read, .scroll = 12, .chosen = true, .plain = true};
     static struct tmail_saved_file files[] = {{.on_disk = true,
                                          .path = STR("/home/sam/notes.txt"),
@@ -90,7 +91,8 @@ static void the_kit(void) {
                              .marked = {.items = marked, .len = 1},
                              .reader = &reader,
                              .composer = &composer,
-                             .settings = &settings};
+                             .settings = &settings,
+                             .keychain_carried = {.items = carried, .len = 1}};
     struct tmail_saved_save two = {.place = &everything};
     struct tmail_saved_save none = {0};
     const void *samples[] = {&one, &two, &none};

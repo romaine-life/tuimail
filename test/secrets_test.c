@@ -268,6 +268,51 @@ static void ix_secrets_keeps_a_sign_in_that_worked(void) {
     tmail_secret_drop(&secret);
 }
 
+// A sign-in Credential Manager kept before ix/secrets is carried into ix/secrets once, its entry left
+// as it was; one ix/secrets keeps already is never replaced from it. Made-up values, under a test
+// entry of its own, which a session with no credential store (Windows CI's session 0, Linux) skips.
+static void a_credential_manager_sign_in_is_carried_once(void) {
+    char id[80];
+    uint64_t r = 0;
+    struct error e;
+    CHECK(platform_random(&r, sizeof r, &e) == status_ok);
+    int len = snprintf(id, sizeof id, "t-%llx@example.org", (unsigned long long)r);
+    str me = {id, (size_t)len};
+    struct buf target;
+    buf_init(&target, heap());
+    buf_put(&target, me);
+    buf_put(&target, STR("#refresh-token.tuimail"));
+    struct tmail_err err;
+    bool carried = true;
+    if (!platform_credential_store() ||
+        platform_credential_write(buf_str(&target), me, STR("made-up-refresh-token"), &e) != status_ok) {
+        CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && !carried);
+        (void)printf("a_credential_manager_sign_in_is_carried_once: SKIPPED, no credential store here\n");
+        buf_drop(&target);
+        return;
+    }
+    CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && carried);
+    struct buf secret;
+    buf_init(&secret, heap());
+    bool found = false;
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
+    CHECK(str_eq(buf_str(&secret), STR("made-up-refresh-token")));
+    // Kept in ix/secrets now: the entry isn't read again, and is left as it was.
+    CHECK(tmail_kept_token_set(me, STR("a-newer-made-up-one"), &err) == status_ok);
+    CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && !carried);
+    buf_clear(&secret);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
+    CHECK(str_eq(buf_str(&secret), STR("a-newer-made-up-one")));
+    struct buf left;
+    buf_init(&left, heap());
+    CHECK(platform_credential_read(buf_str(&target), &left, &found, &e) == status_ok && found);
+    tmail_secret_drop(&left);
+    CHECK(platform_credential_delete(buf_str(&target), &e) == status_ok);
+    CHECK(tmail_kept_token_remove(me, &err) == status_ok);
+    tmail_secret_drop(&secret);
+    buf_drop(&target);
+}
+
 int main(void) {
     size_t before = alloc_live();
     signing_in_gives_its_access_token_until_the_server_refuses_it();
@@ -280,6 +325,7 @@ int main(void) {
     the_declaration_holds_to_ix_secrets_list();
     the_accounts_come_from_ix_secrets();
     ix_secrets_keeps_a_sign_in_that_worked();
+    a_credential_manager_sign_in_is_carried_once();
     secrets_for_test();
     return check_end("secrets");
 }

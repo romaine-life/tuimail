@@ -413,6 +413,10 @@ STATUS enum status tmail_kept_token_get(str id, struct buf *secret, bool *found,
 STATUS enum status tmail_kept_token_set(str id, str secret, struct tmail_err *err);
 // Removing what isn't there is no failure.
 STATUS enum status tmail_kept_token_remove(str id, struct tmail_err *err);
+// Once for each account, the first start ix/secrets keeps no sign-in for it: the one Windows' Credential
+// Manager kept before ix/secrets ("<id>#refresh-token.tuimail"), read and kept in ix/secrets (*carried), the
+// entry left as it is. Nothing where there is no credential store or no such entry.
+STATUS enum status tmail_kept_token_carry(str id, bool *carried, struct tmail_err *err);
 // Whether tuimail's declared secrets hold to ix/secrets' list (secrets_check): for its tests.
 STATUS enum status tmail_secrets_check(struct error *err);
 // The accounts' secret's name in ix/secrets ("home/tuimail/accounts").

@@ -778,6 +778,9 @@ struct tmail_app {
     // The settings changed on the settings tab, as the save keeps them (only those changed; nullptr:
     // none): what tmail_saved_fill writes, and what the settings in force are read from at a start.
     struct tmail_saved_settings *settings_kept;
+    // The accounts whose old Credential Manager sign-in was carried into ix/secrets (or looked for and
+    // not there): the save keeps them, so it is done once (saved.c).
+    struct tmail_bufs keychain_carried;
 };
 
 // The app: settings and store are moved in; accounts are copied. With demo, nothing connects. A

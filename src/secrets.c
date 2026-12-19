@@ -108,6 +108,39 @@ enum status tmail_kept_token_remove(str id, struct tmail_err *err) {
     return st;
 }
 
+// --- The one carry-over from Windows' Credential Manager ---------------------------------------------
+//
+// Before ix/secrets, a sign-in's refresh token was in Credential Manager as "<id>#refresh-token.tuimail"
+// (the keyring crate's "<user>.<service>" for the user "<id>#refresh-token"). The first start where
+// ix/secrets has none for an account reads that entry once and keeps it in ix/secrets; the save then
+// lists the account as carried (saved.c), so the entry is never read again. The entry is left where
+// it is. The token is never logged or shown.
+enum status tmail_kept_token_carry(str id, bool *carried, struct tmail_err *err) {
+    *carried = false;
+    struct secrets_version version;
+    if (secrets_has_each(tmail_secret_refresh_token, id, &version) || !platform_credential_store()) {
+        return status_ok;
+    }
+    struct buf target;
+    buf_init(&target, alloc_heap());
+    buf_put(&target, id);
+    buf_put(&target, STR("#refresh-token.tuimail"));
+    struct buf token;
+    buf_init(&token, alloc_heap());
+    bool found = false;
+    struct error e;
+    enum status st = platform_credential_read(buf_str(&target), &token, &found, &e);
+    buf_drop(&target);
+    if (st != status_ok) {
+        secrets_kept_failed(err, "cannot read the sign-in Credential Manager kept", &e);
+    } else if (found && token.len > 0) {
+        st = tmail_kept_token_set(id, buf_str(&token), err);
+        *carried = st == status_ok;
+    }
+    tmail_secret_drop(&token);
+    return st;
+}
+
 // --- Tokens ------------------------------------------------------------------------------------------
 
 void tmail_tokens_init(struct tmail_tokens *t) {

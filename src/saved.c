@@ -378,6 +378,9 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
     if (app->settings_kept != nullptr) {
         out->settings = lang_copy(a, &tmail_saved_settings_desc, app->settings_kept);
     }
+    for (size_t i = 0; i < app->keychain_carried.len; i++) {
+        lang_strs_push(a, &out->keychain_carried, buf_str(&app->keychain_carried.items[i]));
+    }
 }
 
 // --- Restoring it -----------------------------------------------------------------------------------
@@ -710,6 +713,46 @@ void tmail_saved_set_notifications(struct tmail_app *app, enum tmail_notificatio
     tmail_saved_checkpoint(app);
 }
 
+// --- The sign-ins Credential Manager kept, carried once into ix/secrets -------------------------------
+
+static bool saved_carried(const struct tmail_app *app, str id) {
+    for (size_t i = 0; i < app->keychain_carried.len; i++) {
+        if (str_eq(buf_str(&app->keychain_carried.items[i]), id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Each account that signs in here and hasn't been carried yet: its old Credential Manager sign-in
+// looked for once, kept in ix/secrets if there, and the account listed so it's never looked for again.
+// A read that failed is tried again at the next start.
+static void saved_carry_sign_ins(struct tmail_app *app) {
+    if (!app->keychain || app->demo) {
+        return;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        const struct tmail_app_account *acc = &app->accounts.items[i];
+        str id = buf_str(&acc->id);
+        if (!tmail_oauth_built_in(&acc->account) || acc->account.password != tmail_password_keychain ||
+            saved_carried(app, id)) {
+            continue;
+        }
+        bool carried = false;
+        struct tmail_err err;
+        if (tmail_kept_token_carry(id, &carried, &err) != status_ok) {
+            tmail_log_failed(STR("carrying the sign-in to ix's secrets"), i + 1, err.class);
+            continue;
+        }
+        tmail_bufs_push(&app->keychain_carried, id, app->a);
+        changed = true;
+    }
+    if (changed) {
+        tmail_saved_checkpoint(app);
+    }
+}
+
 // --- The file ---------------------------------------------------------------------------------------
 
 enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err) {
@@ -735,7 +778,11 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
     }
     if (got == save_got_none) {
         lang_free(app->a, &tmail_saved_save_desc, saved);
+        saved_carry_sign_ins(app);
         return status_ok;
+    }
+    for (size_t i = 0; i < saved->keychain_carried.len; i++) {
+        tmail_bufs_push(&app->keychain_carried, saved->keychain_carried.items[i], app->a);
     }
     if (saved->settings != nullptr) {
         saved_settings_take(app, saved->settings);
@@ -743,6 +790,7 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
     tmail_saved_restore(app, saved);
     saved_handles_take(app, sv, saved);
     sv->last = saved;
+    saved_carry_sign_ins(app);
     return status_ok;
 }
 
@@ -773,6 +821,7 @@ void tmail_saved_checkpoint(struct tmail_app *app) {
 void tmail_saved_close(struct tmail_app *app) {
     lang_free(app->a, &tmail_saved_settings_desc, app->settings_kept);
     app->settings_kept = nullptr;
+    tmail_bufs_drop(&app->keychain_carried);
     struct tmail_saving *sv = app->saving;
     if (sv == nullptr) return;
     struct error err;
