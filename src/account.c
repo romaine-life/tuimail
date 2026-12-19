@@ -1,4 +1,5 @@
-// account.rs, ported: accounts.toml, what each account says, and what's wrong with one.
+// account.rs, ported: the accounts (an accounts.toml's text, from ix/secrets), what each account
+// says, and what's wrong with one.
 //
 // Not as the Rust (ORD-362, ORD-166): an account whose password comes from password_command
 // (password = "command", or OAuth2 with a password_command) is refused, since no program of the
@@ -315,10 +316,6 @@ bool tmail_valid_address(str addr) {
     return domain.ptr[0] != '.' && domain.ptr[domain.len - 1] != '.';
 }
 
-void tmail_accounts_path(str data_dir, struct buf *out) {
-    platform_path_join(out, data_dir, STR("accounts.toml"));
-}
-
 // Whether key is one of an account's.
 static bool account_known_key(str key) {
     size_t count = 0;
@@ -372,43 +369,39 @@ static void account_unknown_keys(str text, struct tmail_bufs *warnings, struct a
     decl_toml_value_drop(&table);
 }
 
-// The file read, or an empty one when there's none and missing_is_empty. what is the context of a
-// file that doesn't read: "is invalid" or "is invalid, so it wasn't changed".
-STATUS static enum status account_read_file(str path, bool missing_is_empty, const char *what, struct buf *text,
-                                            struct tmail_accounts_file *file, struct allocator *a, struct error *err) {
-    struct buf shown;
-    buf_init(&shown, a);
-    tmail_shown(path, &shown);
+// The accounts as ix/secrets keeps them (tmail_secret_accounts: the accounts file a birth brings
+// from the wad, which install wrote before), read; an empty list when there is none.
+STATUS static enum status account_read_secret(struct buf *text, struct tmail_accounts_file *file,
+                                              struct allocator *a, struct error *err) {
     *file = (struct tmail_accounts_file){0};
-    enum status result = status_ok;
-    bool missing = false;
+    bool found = false;
     struct error cause;
-    if (tmail_read_small(path, text, &missing, &cause) != status_ok) {
-        if (!(missing && missing_is_empty)) {
-            error_set(err, "cannot read %.*s: %s", (int)shown.len, shown.ptr, cause.text);
+    enum status result = tmail_accounts_text(text, &found, &cause);
+    if (result != status_ok) {
+        error_set(err, "cannot read the accounts: %s", cause.text);
+    } else if (found) {
+        str name = tmail_accounts_secret_name();
+        if (decl_toml_read(&tmail_accounts_file_decl, buf_str(text), file, a, &cause) != status_ok) {
+            error_set(err, "the accounts (%.*s) are invalid: %s", (int)name.len, name.ptr, cause.text);
             result = status_failed;
         }
-    } else if (decl_toml_read(&tmail_accounts_file_decl, buf_str(text), file, a, &cause) != status_ok) {
-        error_set(err, "%.*s %s: %s", (int)shown.len, shown.ptr, what, cause.text);
-        result = status_failed;
     }
-    buf_drop(&shown);
     return result;
 }
 
-STATUS enum status tmail_accounts_load(str path, struct tmail_accounts *out, struct tmail_bufs *warnings,
-                                       struct allocator *a, struct error *err) {
+STATUS enum status tmail_accounts_load(struct tmail_accounts *out, struct tmail_bufs *warnings, struct allocator *a,
+                                       struct error *err) {
     *out = (struct tmail_accounts){0};
     *warnings = (struct tmail_bufs){0};
     struct buf text;
     buf_init(&text, a);
     struct tmail_accounts_file file;
-    if (account_read_file(path, true, "is invalid", &text, &file, a, err) != status_ok) {
-        buf_drop(&text);
+    if (account_read_secret(&text, &file, a, err) != status_ok) {
+        tmail_secret_drop(&text);
         return status_failed;
     }
     account_unknown_keys(buf_str(&text), warnings, a);
-    buf_drop(&text);
+    tmail_secret_drop(&text);
     struct buf line;
     buf_init(&line, a);
     struct buf id;
@@ -453,92 +446,6 @@ STATUS enum status tmail_accounts_load(str path, struct tmail_accounts *out, str
     file.accounts.len = 0;
     account_file_drop(&file);
     return status_ok;
-}
-
-static const char account_header[] = "# tuimail's accounts. Passwords aren't kept here: see `password` in\n"
-                                     "# tuimail's README. Edit while tuimail isn't running.\n\n";
-
-STATUS static enum status account_write(str path, const struct tmail_accounts_file *file, struct error *err) {
-    struct buf text;
-    buf_init(&text, alloc_heap());
-    buf_put(&text, STR(account_header));
-    decl_toml_write(&tmail_accounts_file_decl, file, &text);
-    enum status result = status_ok;
-    struct error cause;
-    if (tmail_write_private(path, buf_str(&text), &cause) != status_ok) {
-        struct buf shown;
-        buf_init(&shown, alloc_heap());
-        tmail_shown(path, &shown);
-        error_set(err, "cannot write %.*s: %s", (int)shown.len, shown.ptr, cause.text);
-        buf_drop(&shown);
-        result = status_failed;
-    }
-    buf_drop(&text);
-    return result;
-}
-
-STATUS enum status tmail_account_save(str path, const struct tmail_account *account, struct error *err) {
-    struct allocator *a = alloc_heap();
-    struct buf text;
-    buf_init(&text, a);
-    struct tmail_accounts_file file;
-    enum status result = account_read_file(path, true, "is invalid, so it wasn't changed", &text, &file, a, err);
-    buf_drop(&text);
-    if (result != status_ok) {
-        return result;
-    }
-    struct buf id;
-    struct buf other;
-    buf_init(&id, a);
-    buf_init(&other, a);
-    tmail_account_id(account, &id);
-    struct tmail_account *slot = nullptr;
-    for (size_t i = 0; i < file.accounts.len && slot == nullptr; i++) {
-        buf_clear(&other);
-        tmail_account_id(&file.accounts.items[i], &other);
-        if (str_eq(buf_str(&id), buf_str(&other))) {
-            slot = &file.accounts.items[i];
-            decl_drop(&tmail_account_decl, slot);
-        }
-    }
-    buf_drop(&id);
-    buf_drop(&other);
-    if (slot == nullptr) {
-        slot = DECL_PUSH(file.accounts, a);
-    }
-    tmail_account_copy(slot, account, a);
-    result = account_write(path, &file, err);
-    account_file_drop(&file);
-    return result;
-}
-
-STATUS enum status tmail_account_remove(str path, str id, struct error *err) {
-    struct allocator *a = alloc_heap();
-    struct buf text;
-    buf_init(&text, a);
-    struct tmail_accounts_file file;
-    enum status result = account_read_file(path, false, "is invalid, so it wasn't changed", &text, &file, a, err);
-    buf_drop(&text);
-    if (result != status_ok) {
-        return result;
-    }
-    struct buf other;
-    buf_init(&other, a);
-    size_t kept = 0;
-    for (size_t i = 0; i < file.accounts.len; i++) {
-        buf_clear(&other);
-        tmail_account_id(&file.accounts.items[i], &other);
-        if (str_eq(buf_str(&other), id)) {
-            decl_drop(&tmail_account_decl, &file.accounts.items[i]);
-        } else {
-            file.accounts.items[kept++] = file.accounts.items[i];
-        }
-    }
-    file.accounts.len = kept;
-    buf_drop(&other);
-    result = account_write(path, &file, err);
-    account_file_drop(&file);
-    return result;
 }
 
 // --- Providers ------------------------------------------------------------------------------------

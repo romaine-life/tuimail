@@ -1,16 +1,18 @@
 // secrets.rs, ported for accounts that sign in with Microsoft or Google here (oauth.c): the refresh
-// token in the keychain, and access tokens got with it, in memory.
+// token kept by ix/secrets, and access tokens got with it, in memory.
 //
 // Not as the Rust (ORD-362, ORD-166): passwords are dropped. None is kept in the keychain, asked
 // for or got from password_command; accounts.toml's check refuses such accounts before they get
 // here. A password set in memory (tmail_credentials_set) is for the tests alone, which log in to
 // GreenMail and the stand-in servers with IMAP LOGIN and SMTP AUTH PLAIN.
-// The keychain is Windows' Credential Manager through ix/platform, under the names the keyring
-// crate gave its entries; Linux has none yet, as the Rust without a Secret Service.
+// The refresh tokens are ix/secrets' tuimail/refresh-token/<id> (tmail_secret_refresh_token, tmail.h),
+// where Windows' Credential Manager kept them before; ix/secrets keeps them the same on every PC.
 #include <mbedtls/platform_util.h>
 #include <stdatomic.h>
 
 #include "tmail.h"
+
+#include "secrets/declare.h"
 
 #include <platform/core.h>
 #include <platform/system.h>
@@ -25,62 +27,83 @@ void tmail_secret_drop(struct buf *secret) {
     buf_drop(secret);
 }
 
-// --- The keychain ----------------------------------------------------------------------------------
+// The secrets tuimail uses, from ix/secrets (its list, src/list.c, says where each comes from): the
+// accounts (an accounts.toml's text, which a birth brings from the wad) and each account's sign-in,
+// by the account's id (tmail_account_id), which tuimail keeps.
+#define SECRETS_PREFIX tmail
+#define SECRETS_APP "tuimail"
+#define TMAIL_SECRETS(ONE, EACH)                                                                               \
+    ONE(accounts, "home/tuimail/accounts")                                                                     \
+    EACH(refresh_token, "tuimail/refresh-token/")
+SECRETS_DECLARE(TMAIL_SECRETS);
 
-bool tmail_init_keychain(void) {
-    return platform_credential_store();
+enum status tmail_secrets_check(struct error *err) {
+    return secrets_check(tmail_secrets, err);
 }
 
-void tmail_token_key(str id, struct buf *out) {
-    buf_put(out, id);
-    buf_put(out, STR("#refresh-token"));
+str tmail_accounts_secret_name(void) {
+    return tmail_secret_accounts.name;
 }
 
-// The credential's name for id: the keyring crate's "<user>.<service>".
-static void secrets_target(str id, struct buf *out) {
-    buf_put(out, id);
-    buf_put(out, STR("." TMAIL_KEYCHAIN_SERVICE));
+enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err) {
+    *found = false;
+    struct secrets_version version;
+    if (!secrets_has(tmail_secret_accounts, &version)) {
+        return status_ok;
+    }
+    struct secrets_value value;
+    enum status st = secrets_read(tmail_secret_accounts, &value, err);
+    if (st == status_ok) {
+        buf_put(text, buf_str(&value.text));
+        *found = true;
+    }
+    secrets_value_drop(&value);
+    return st;
 }
 
-static void secrets_keychain_failed(struct tmail_err *err, const char *what, const struct error *e) {
+// --- Sign-ins kept (ix/secrets) -------------------------------------------------------------------
+
+static void secrets_kept_failed(struct tmail_err *err, const char *what, const struct error *e) {
     tmail_fail(err, TMAIL_CLASS(keychain), "%s: %s", what, e->text);
 }
 
-enum status tmail_keychain_get(str id, struct buf *secret, bool *found, struct tmail_err *err) {
-    struct buf target;
-    buf_init(&target, alloc_heap());
-    secrets_target(id, &target);
+enum status tmail_kept_token_get(str id, struct buf *secret, bool *found, struct tmail_err *err) {
+    *found = false;
+    struct secrets_version version;
+    if (!secrets_has_each(tmail_secret_refresh_token, id, &version)) {
+        return status_ok;
+    }
+    struct secrets_value value;
     struct error e;
-    enum status st = platform_credential_read(buf_str(&target), secret, found, &e);
-    buf_drop(&target);
+    enum status st = secrets_read_each(tmail_secret_refresh_token, id, &value, &e);
+    if (st == status_ok) {
+        buf_put(secret, buf_str(&value.text));
+        *found = true;
+    } else {
+        secrets_kept_failed(err, "cannot read the sign-in kept", &e);
+    }
+    secrets_value_drop(&value);
+    return st;
+}
+
+enum status tmail_kept_token_set(str id, str secret, struct tmail_err *err) {
+    struct error e;
+    enum status st = secrets_write_each(tmail_secret_refresh_token, id, secret, 0, &e);
     if (st != status_ok) {
-        secrets_keychain_failed(err, "cannot read the keychain", &e);
+        secrets_kept_failed(err, "cannot keep the sign-in", &e);
     }
     return st;
 }
 
-enum status tmail_keychain_set(str id, str secret, struct tmail_err *err) {
-    struct buf target;
-    buf_init(&target, alloc_heap());
-    secrets_target(id, &target);
-    struct error e;
-    enum status st = platform_credential_write(buf_str(&target), id, secret, &e);
-    buf_drop(&target);
-    if (st != status_ok) {
-        secrets_keychain_failed(err, "cannot save the password in the keychain", &e);
+enum status tmail_kept_token_remove(str id, struct tmail_err *err) {
+    struct secrets_version version;
+    if (!secrets_has_each(tmail_secret_refresh_token, id, &version)) {
+        return status_ok;
     }
-    return st;
-}
-
-enum status tmail_keychain_delete(str id, struct tmail_err *err) {
-    struct buf target;
-    buf_init(&target, alloc_heap());
-    secrets_target(id, &target);
     struct error e;
-    enum status st = platform_credential_delete(buf_str(&target), &e);
-    buf_drop(&target);
+    enum status st = secrets_remove_each(tmail_secret_refresh_token, id, &e);
     if (st != status_ok) {
-        secrets_keychain_failed(err, "cannot remove the password from the keychain", &e);
+        secrets_kept_failed(err, "cannot remove the sign-in kept", &e);
     }
     return st;
 }
@@ -205,10 +228,6 @@ bool tmail_credentials_uses_keychain(const struct tmail_credentials *c) {
     return c->keychain && c->account.password == tmail_password_keychain && tmail_credentials_signs_in(c);
 }
 
-void tmail_credentials_keychain_key(const struct tmail_credentials *c, struct buf *out) {
-    tmail_token_key(buf_str(&c->id), out);
-}
-
 static bool secrets_is_refused(struct tmail_credentials *c) {
     return atomic_load(&c->keychain_refused);
 }
@@ -256,12 +275,8 @@ STATUS static enum status secrets_access_token(struct tmail_credentials *c, stru
 
     enum status st = status_ok;
     if (!has_refresh && tmail_credentials_uses_keychain(c)) {
-        struct buf key;
-        buf_init(&key, alloc_heap());
-        tmail_credentials_keychain_key(c, &key);
         bool found = false;
-        st = tmail_keychain_get(buf_str(&key), &refresh, &found, err);
-        buf_drop(&key);
+        st = tmail_kept_token_get(buf_str(&c->id), &refresh, &found, err);
         if (st == status_ok && !found) {
             st = secrets_need_password(err);
         }
@@ -409,20 +424,16 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
     if (have && c->has_keeper) {
         st = c->keeper.keep(c->keeper.self, buf_str(&kept), err);
     } else if (have) {
-        struct buf key;
-        buf_init(&key, alloc_heap());
-        tmail_credentials_keychain_key(c, &key);
         struct buf there;
         buf_init(&there, alloc_heap());
         bool found = false;
         struct tmail_err ignored;
-        bool same = tmail_keychain_get(buf_str(&key), &there, &found, &ignored) == status_ok && found &&
+        bool same = tmail_kept_token_get(buf_str(&c->id), &there, &found, &ignored) == status_ok && found &&
                     str_eq(buf_str(&there), buf_str(&kept));
         if (!same) {
-            st = tmail_keychain_set(buf_str(&key), buf_str(&kept), err);
+            st = tmail_kept_token_set(buf_str(&c->id), buf_str(&kept), err);
         }
         tmail_secret_drop(&there);
-        buf_drop(&key);
     }
     tmail_secret_drop(&kept);
     return st;

@@ -23,6 +23,9 @@ ix/platform
 ix/retry
 # The sign-in's return from the browser, on the loopback (ORD-557).
 ix/serve
+# The accounts (home/tuimail/accounts) and each account's sign-in (tuimail/refresh-token/<id>), sealed and
+# the same on every PC (src/secrets.c, src/account.c).
+ix/secrets
 # tuimail.db, on the world's SQLite with its memory from ix/base's heap.
 ix/sqlite-world
 # Unicode's letters, digits and lower case, for tags.

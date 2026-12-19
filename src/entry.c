@@ -91,8 +91,9 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "Usage: tuimail [-h | --help] [-V | --version] [--check]\n"
                      "       tuimail release-ready\n"
                      "\n"
-                     "Inside the app, ? lists the keys and q quits. Accounts are kept in\n"
-                     "accounts.toml in the folder below; --check says what tuimail found.\n"
+                     "Inside the app, ? lists the keys and q quits. Accounts are ix's\n"
+                     "secret home/tuimail/accounts (an accounts.toml's text); --check says what\n"
+                     "tuimail found.\n"
                      "\n"
                      "AI agents (Claude Code in ix) read and sort your mail through the\n"
                      "tuimail you have open, once AI agents is on in its settings. Agents can\n"
@@ -108,7 +109,7 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "session, the house's one sign-in to each account, run on a server (the\n"
                      "README's Session).\n"
                      "\n"
-                     "Sign-ins are kept in the system's keychain. Accounts, settings and a\n"
+                     "Sign-ins are kept by ix's secrets, the same on each PC. Settings and a\n"
                      "cache of your mail are kept only on this computer, in:\n"));
     struct buf shown;
     buf_init(&shown, out->a);
@@ -125,7 +126,7 @@ static void check_password(const struct tmail_account *a, struct buf *out) {
     if (p != tmail_provider_none && tmail_oauth_built_in(a)) {
         str name = tmail_provider_name(p);
         if (a->password == tmail_password_keychain) {
-            buf_format(out, "signs in with %.*s (kept in the keychain)", (int)name.len, name.ptr);
+            buf_format(out, "signs in with %.*s (kept in ix's secrets)", (int)name.len, name.ptr);
         } else {
             buf_format(out, "signs in with %.*s (each start)", (int)name.len, name.ptr);
         }
@@ -161,9 +162,9 @@ void tmail_check_text(str data_dir, const struct tmail_settings *settings, const
     struct buf log;
     buf_init(&log, a);
     tmail_shown(buf_str(&log_path), &log);
-    buf_format(out, "tuimail %.*s\ndata folder  %.*s\nlog          %.*s\nkeychain     %s\n", (int)version.len,
+    buf_format(out, "tuimail %.*s\ndata folder  %.*s\nlog          %.*s\nsign-ins     %s\n", (int)version.len,
                version.ptr, (int)dir.len, dir.ptr, (int)log.len, log.ptr,
-               keychain ? "the system's" : "none: accounts sign in again at each start");
+               keychain ? "ix's secrets" : "none: accounts sign in again at each start");
     buf_drop(&log);
     buf_drop(&log_path);
     buf_drop(&dir);
@@ -188,7 +189,7 @@ void tmail_check_text(str data_dir, const struct tmail_settings *settings, const
         buf_drop(&usable);
     }
     if (n == 0) {
-        buf_put(out, STR("accounts     none yet: accounts.toml has none\n"));
+        buf_put(out, STR("accounts     none yet: ix has no home/tuimail/accounts, or it has none\n"));
     }
     for (size_t i = 0; i < n; i++) {
         const struct tmail_account *acc = &accounts[i];
@@ -419,11 +420,9 @@ static int start(bool check) {
         start_release(held, world_held, &lock);
         return 1;
     }
-    buf_clear(&path);
-    tmail_accounts_path(buf_str(&data_dir), &path);
     struct tmail_accounts accounts = {0};
     struct tmail_bufs warnings = {0};
-    if (tmail_accounts_load(buf_str(&path), &accounts, &warnings, a, &err) != status_ok) {
+    if (tmail_accounts_load(&accounts, &warnings, a, &err) != status_ok) {
         print_error(str_from(err.text));
         tmail_bufs_drop(&unknown);
         decl_drop(&tmail_settings_decl, &settings);
@@ -432,7 +431,8 @@ static int start(bool check) {
         start_release(held, world_held, &lock);
         return 1;
     }
-    bool keychain = tmail_init_keychain();
+    // Sign-ins are kept by ix/secrets, which is always there.
+    bool keychain = true;
     int code = 0;
     if (check) {
         struct buf out;

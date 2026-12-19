@@ -222,8 +222,9 @@ void tmail_mark_downloaded(str path);
 
 // --- Accounts (account.c) ----------------------------------------------------------------------------
 //
-// accounts.toml in the data folder: one [[account]] table each, written by the setup screen or by
-// hand. Passwords are never in it: they are in the keychain or asked for at start.
+// An accounts.toml's text, one [[account]] table each, kept by ix/secrets as home/tuimail/accounts (a
+// birth brings it from the wad). Passwords are never in it; a sign-in's refresh token is ix/secrets'
+// tuimail/refresh-token/<id>.
 
 #define TMAIL_PROTOCOL(X) X(tmail_protocol_imap, "imap") X(tmail_protocol_pop3, "pop3")
 DECL_CHOICE(tmail_protocol, TMAIL_PROTOCOL);
@@ -311,16 +312,11 @@ bool tmail_valid_host(str host);
 // An address mail can go to: something@domain, without spaces, controls, hidden characters or the
 // characters protocols and headers read differently (< > , ; " \ ( ) [ ] :).
 bool tmail_valid_address(str addr);
-// accounts.toml in data_dir, appended to out.
-void tmail_accounts_path(str data_dir, struct buf *out);
-// The accounts in the file (none when there's no file), and warnings: keys tuimail doesn't know,
-// accounts it can't use, an address twice. out and warnings must own nothing.
-STATUS enum status tmail_accounts_load(str path, struct tmail_accounts *out, struct tmail_bufs *warnings,
-                                       struct allocator *a, struct error *err);
-// Adds account to the file, or replaces the one with its address.
-STATUS enum status tmail_account_save(str path, const struct tmail_account *account, struct error *err);
-// Takes the account with address id out of the file.
-STATUS enum status tmail_account_remove(str path, str id, struct error *err);
+// The accounts ix/secrets keeps (home/tuimail/accounts, an accounts.toml's text; none when it keeps
+// none), and warnings: keys tuimail doesn't know, accounts it can't use, an address twice. out and
+// warnings must own nothing.
+STATUS enum status tmail_accounts_load(struct tmail_accounts *out, struct tmail_bufs *warnings, struct allocator *a,
+                                       struct error *err);
 
 // The usual servers of a mail provider, and what to know before logging in.
 struct tmail_server {
@@ -413,30 +409,28 @@ STATUS enum status tmail_oauth_refresh(const struct tmail_oauth_client *client, 
 
 // --- Passwords and tokens (secrets.c) ------------------------------------------------------------
 //
-// Kept in the system's keychain or typed in tuimail and kept in memory; for accounts that sign in
-// with Microsoft or Google here, the refresh token instead, in the keychain, and access tokens got
-// with it, in memory. Never written to a file by tuimail, never on a command line, never in a
-// message or log. A password_command is never run (ORD-166): such an account is refused.
+// For accounts that sign in with Microsoft or Google here, the refresh token, kept by ix/secrets
+// (tuimail/refresh-token/<the account's id>: the same on every PC, sealed by the PC's chip), and
+// access tokens got with it, in memory. The tests' passwords are in memory. Never written to a file
+// by tuimail, never on a command line, never in a message or log. A password_command is never run
+// (ORD-166): such an account is refused.
 
-// The keychain's name for tuimail's entries: an account's is "<id>.tuimail", as the keyring
-// crate's Windows store named it (its user, a dot, its service), so the C reads what the Rust kept.
-#define TMAIL_KEYCHAIN_SERVICE "tuimail"
-
-// Whether there is a keychain (Windows' Credential Manager). Without one (Linux, as the Rust
-// without a Secret Service; macOS for now), passwords are asked for.
-bool tmail_init_keychain(void);
-// The keychain entry of an account's refresh token, apart from its password's so one is never sent
-// as the other: id + "#refresh-token", appended.
-void tmail_token_key(str id, struct buf *out);
-// What the keychain keeps for id, appended to secret; *found false when it keeps none.
-STATUS enum status tmail_keychain_get(str id, struct buf *secret, bool *found, struct tmail_err *err);
-STATUS enum status tmail_keychain_set(str id, str secret, struct tmail_err *err);
+// The sign-in kept for the account id (its refresh token), appended to secret; *found false when
+// none is kept.
+STATUS enum status tmail_kept_token_get(str id, struct buf *secret, bool *found, struct tmail_err *err);
+STATUS enum status tmail_kept_token_set(str id, str secret, struct tmail_err *err);
 // Removing what isn't there is no failure.
-STATUS enum status tmail_keychain_delete(str id, struct tmail_err *err);
+STATUS enum status tmail_kept_token_remove(str id, struct tmail_err *err);
+// Whether tuimail's declared secrets hold to ix/secrets' list (secrets_check): for its tests.
+STATUS enum status tmail_secrets_check(struct error *err);
+// The accounts' secret's name in ix/secrets ("home/tuimail/accounts").
+str tmail_accounts_secret_name(void);
+// The accounts' text, appended; *found false when ix/secrets keeps none.
+STATUS enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err);
 // Wipes a buffer that held a secret, then frees it.
 void tmail_secret_drop(struct buf *secret);
 
-// Keeps the password or refresh token a login worked with, instead of the keychain: the session's
+// Keeps the password or refresh token a login worked with, instead of ix/secrets: the session's
 // encrypted store (romaine-life/tuimail-session's vault).
 struct tmail_keeper {
     STATUS enum status (*keep)(void *self, str secret, struct tmail_err *err);
@@ -446,7 +440,8 @@ struct tmail_keeper {
 // An account's password, shared by its connections (the Rust's Credentials, an Arc): found once,
 // asked for again when the server refuses it. Counted: each holder takes a reference.
 struct tmail_credentials;
-// For a copy of account, with the keychain when keychain says there is one.
+// For a copy of account; keychain: its sign-in is kept (ix/secrets' tmail_kept_token_*), as the app's
+// are and the tests' not.
 struct tmail_credentials *tmail_credentials_new(const struct tmail_account *account, bool keychain);
 struct tmail_credentials *tmail_credentials_ref(struct tmail_credentials *c);
 void tmail_credentials_unref(struct tmail_credentials *c);
@@ -456,8 +451,6 @@ void tmail_credentials_keeping(struct tmail_credentials *c, struct tmail_keeper 
 void tmail_credentials_numbered(struct tmail_credentials *c, size_t number);
 size_t tmail_credentials_number(const struct tmail_credentials *c);
 const struct tmail_account *tmail_credentials_account(const struct tmail_credentials *c);
-// The keychain entry for its refresh token (tmail_token_key). Appended.
-void tmail_credentials_keychain_key(const struct tmail_credentials *c, struct buf *out);
 // Whether its password would come from a command (password = "command", or OAuth2 that doesn't
 // sign in here): never run in this tuimail (ORD-166).
 bool tmail_credentials_uses_command(const struct tmail_credentials *c);

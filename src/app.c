@@ -1310,12 +1310,9 @@ static void kept_job_free(struct kept_job *j) {
 
 static void kept_run(void *arg) {
     struct kept_job *j = arg;
-    struct buf key;
-    buf_init(&key, alloc_heap());
-    tmail_token_key(buf_str(&j->account), &key);
     struct tmail_err err;
     if (j->forget) {
-        if (tmail_keychain_delete(buf_str(&key), &err) != status_ok) {
+        if (tmail_kept_token_remove(buf_str(&j->account), &err) != status_ok) {
             tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
         }
         tmail_app_job_done_post(j->q, j->job);
@@ -1324,7 +1321,7 @@ static void kept_run(void *arg) {
         e->job = j->job;
         buf_put(&e->account, buf_str(&j->account));
         bool found = false;
-        if (tmail_keychain_get(buf_str(&key), &e->raw, &found, &err) != status_ok) {
+        if (tmail_kept_token_get(buf_str(&j->account), &e->raw, &found, &err) != status_ok) {
             tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
             found = false;
         }
@@ -1334,7 +1331,6 @@ static void kept_run(void *arg) {
         }
         tmail_app_post(j->q, e);
     }
-    buf_drop(&key);
     kept_job_free(j);
 }
 

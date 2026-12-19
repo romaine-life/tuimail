@@ -1,13 +1,23 @@
 // secrets.rs's tests carried over. Where the Rust ran a password_command (its first line, once and
 // kept, or for each OAuth2 login), the C refuses it (ORD-166) and the tests say so; a secret's
-// Debug, which hid it, has no C counterpart. New: the keychain's own round trip and remembering
-// into it, under a test's own entry, which a session with no credential store (Windows CI's session
-// 0, Linux) skips.
+// Debug, which hid it, has no C counterpart. New: ix/secrets' round trip and remembering
+// into it, and the accounts read from it, on a saves folder of the test's own.
 #include "../src/tmail.h"
 
 #include <stdio.h>
 
 #include "platform.h"
+#include "platform/system.h"
+
+#include <string.h>
+
+#include "secrets/declare.h"
+
+// The accounts' secret, as tuimail declares it (src/secrets.c), to put made-up accounts there.
+#define SECRETS_PREFIX test
+#define SECRETS_APP "tuimail"
+#define TEST_SECRETS(ONE, EACH) ONE(accounts, "home/tuimail/accounts")
+SECRETS_DECLARE(TEST_SECRETS);
 
 #include "check.h"
 
@@ -82,12 +92,6 @@ static void signing_in_gives_its_access_token_until_the_server_refuses_it(void) 
     CHECK(need_password(creds));
     tmail_credentials_retry(creds);
     CHECK(need_password(creds)); // nothing to refresh with
-    // Its refresh token has its own keychain entry, not the password's.
-    struct buf key;
-    buf_init(&key, heap());
-    tmail_credentials_keychain_key(creds, &key);
-    CHECK(str_eq(buf_str(&key), STR("me@outlook.com#refresh-token")));
-    buf_drop(&key);
     tmail_credentials_unref(creds);
 }
 
@@ -135,14 +139,6 @@ static void commands_are_refused_and_tests_passwords_kept(void) {
     tmail_credentials_unref(creds);
     decl_drop(&tmail_account_decl, &account);
     buf_drop(&secret);
-}
-
-static void the_refresh_tokens_entry_is_apart_from_the_passwords(void) {
-    struct buf key;
-    buf_init(&key, heap());
-    tmail_token_key(STR("me@example.org"), &key);
-    CHECK(str_eq(buf_str(&key), STR("me@example.org#refresh-token")));
-    buf_drop(&key);
 }
 
 struct kept {
@@ -194,34 +190,53 @@ static void a_keeper_keeps_what_a_login_worked_with(void) {
     buf_drop(&k.secret);
 }
 
-// The keychain keeps a secret under an entry, gives it back, and forgets it; a sign-in's refresh
-// token goes there only once a login with its access token worked, and a password never (ORD-362).
-static void the_keychain_keeps_a_sign_in_that_worked(void) {
-    CHECK(tmail_init_keychain() == platform_credential_store());
-    char id[80];
-    uint64_t r = 0;
+// tuimail's secrets are on ix/secrets' list, each readable by tuimail.
+static void the_declaration_holds_to_ix_secrets_list(void) {
     struct error e;
-    CHECK(platform_random(&r, sizeof r, &e) == status_ok);
-    int len = snprintf(id, sizeof id, "tuimail-c-test-%llx@example.org", (unsigned long long)r);
-    str me = {id, (size_t)len};
+    CHECK(tmail_secrets_check(&e) == status_ok);
+}
+
+// The accounts come from ix/secrets: none when it keeps none, else an accounts.toml's text read.
+static void the_accounts_come_from_ix_secrets(void) {
+    struct tmail_accounts accounts;
+    struct tmail_bufs warnings;
+    struct error e;
+    CHECK(tmail_accounts_load(&accounts, &warnings, heap(), &e) == status_ok && accounts.len == 0);
+    tmail_accounts_drop(&accounts);
+    tmail_bufs_drop(&warnings);
+    CHECK(secrets_write(test_secret_accounts,
+                        STR("[[account]]\nemail = \"Me@Outlook.com\"\nhost = \"outlook.office365.com\"\n"
+                            "auth = \"oauth2\"\noauth_client_id = \"my-app\"\nsmtp_host = \"smtp.office365.com\"\n"
+                            "smtp_security = \"starttls\"\nwhat = 1\n"),
+                        0, &e) == status_ok);
+    CHECK(tmail_accounts_load(&accounts, &warnings, heap(), &e) == status_ok && accounts.len == 1);
+    CHECK(accounts.len == 1 && str_eq(buf_str(&accounts.items[0].email), STR("Me@Outlook.com")));
+    CHECK(warnings.len == 1 && str_find(buf_str(&warnings.items[0]), STR("what")) < warnings.items[0].len);
+    tmail_accounts_drop(&accounts);
+    tmail_bufs_drop(&warnings);
+    CHECK(secrets_write(test_secret_accounts, STR("[[account]\n"), 0, &e) == status_ok);
+    CHECK(tmail_accounts_load(&accounts, &warnings, heap(), &e) == status_failed);
+    CHECK(str_find(str_from(e.text), STR("home/tuimail/accounts")) < strlen(e.text));
+    CHECK(secrets_remove(test_secret_accounts, &e) == status_ok);
+}
+
+// ix/secrets keeps a sign-in under the account's id, gives it back, and forgets it; a sign-in's
+// refresh token goes there only once a login with its access token worked, and a password never
+// (ORD-362).
+static void ix_secrets_keeps_a_sign_in_that_worked(void) {
+    str me = STR("tuimail-c-test@example.org");
     struct tmail_err err;
     struct buf secret;
     buf_init(&secret, heap());
     bool found = true;
-    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && !found);
-    CHECK(tmail_keychain_delete(me, &err) == status_ok);
-    if (tmail_keychain_set(me, STR("hunter2"), &err) != status_ok) {
-        CHECK(err.class.kind == tmail_class_keychain);
-        (void)printf("the_keychain_keeps_a_sign_in_that_worked: SKIPPED, no keychain in this session: %s\n",
-                     err.e.text);
-        buf_drop(&secret);
-        return;
-    }
-    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && found);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && !found);
+    CHECK(tmail_kept_token_remove(me, &err) == status_ok);
+    CHECK(tmail_kept_token_set(me, STR("hunter2"), &err) == status_ok);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
     CHECK(str_eq(buf_str(&secret), STR("hunter2")));
-    CHECK(tmail_keychain_delete(me, &err) == status_ok);
+    CHECK(tmail_kept_token_remove(me, &err) == status_ok);
     buf_clear(&secret);
-    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && !found);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && !found);
 
     struct tmail_account account;
     tmail_account_init(&account, heap());
@@ -232,7 +247,7 @@ static void the_keychain_keeps_a_sign_in_that_worked(void) {
     CHECK(!tmail_credentials_uses_keychain(creds)); // a password account
     tmail_credentials_set(creds, STR("typed"));
     CHECK(tmail_credentials_remember(creds, STR("typed"), &err) == status_ok);
-    CHECK(tmail_keychain_get(me, &secret, &found, &err) == status_ok && !found);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && !found);
     tmail_credentials_unref(creds);
 
     set(&account.host, "outlook.office365.com");
@@ -240,20 +255,16 @@ static void the_keychain_keeps_a_sign_in_that_worked(void) {
     set(&account.oauth_client_id, "my-app");
     creds = tmail_credentials_new(&account, true);
     CHECK(tmail_credentials_uses_keychain(creds));
-    struct buf key;
-    buf_init(&key, heap());
-    tmail_credentials_keychain_key(creds, &key);
     struct tmail_tokens t;
     tokens(&t, "at");
     tmail_credentials_set_tokens(creds, &t);
-    CHECK(tmail_keychain_get(buf_str(&key), &secret, &found, &err) == status_ok && !found); // not before a login
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && !found); // not before a login
     CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok);
-    CHECK(tmail_keychain_get(buf_str(&key), &secret, &found, &err) == status_ok && found);
+    CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
     CHECK(str_eq(buf_str(&secret), STR("rt")));
     tmail_credentials_unref(creds);
     decl_drop(&tmail_account_decl, &account);
-    CHECK(tmail_keychain_delete(buf_str(&key), &err) == status_ok);
-    buf_drop(&key);
+    CHECK(tmail_kept_token_remove(me, &err) == status_ok);
     tmail_secret_drop(&secret);
 }
 
@@ -261,9 +272,14 @@ int main(void) {
     size_t before = alloc_live();
     signing_in_gives_its_access_token_until_the_server_refuses_it();
     commands_are_refused_and_tests_passwords_kept();
-    the_refresh_tokens_entry_is_apart_from_the_passwords();
     a_keeper_keeps_what_a_login_worked_with();
-    the_keychain_keeps_a_sign_in_that_worked();
     CHECK(alloc_live() == before);
+    // ix/secrets on a saves folder of the test's own, the PC's chip left alone.
+    platform_saves_dir_for_test();
+    secrets_for_test();
+    the_declaration_holds_to_ix_secrets_list();
+    the_accounts_come_from_ix_secrets();
+    ix_secrets_keeps_a_sign_in_that_worked();
+    secrets_for_test();
     return check_end("secrets");
 }
