@@ -60,6 +60,23 @@ static void the_kit(void) {
                                                  .port = 4242,
                                                  .until_ms = 1'700'000'000'000,
                                                  .listeners = {.items = listeners, .len = 2}};
+    static struct tmail_saved_settings settings = {.theme = STR("dracula"), .has_theme = true,
+                                                   .icons = tmail_saved_icons_nerd, .has_icons = true,
+                                                   .notifications = tmail_saved_notifications_off, .has_notifications = true,
+                                                   .preview = false, .has_preview = true,
+                                                   .prefer_plain = true, .has_prefer_plain = true,
+                                                   .mark_read = false, .has_mark_read = true,
+                                                   .threads = false, .has_threads = true,
+                                                   .confirm_delete = true, .has_confirm_delete = true,
+                                                   .confirm_send = false, .has_confirm_send = true,
+                                                   .check_minutes = 15, .has_check_minutes = true,
+                                                   .fetch_count = 100, .has_fetch_count = true,
+                                                   .sidebar_width = 30, .has_sidebar_width = true,
+                                                   .downloads = STR("/home/sam/mail"), .has_downloads = true,
+                                                   .agents = false, .has_agents = true,
+                                                   .confirm_agents = false, .has_confirm_agents = true,
+                                                   .agent_changes_per_hour = 50, .has_agent_changes_per_hour = true,
+                                                   .session = STR(""), .has_session = true};
     struct tmail_saved_save one = {.place = &folder,
                              .agents = &agents,
                              .sign_in = &sign_in,
@@ -72,7 +89,8 @@ static void the_kit(void) {
                              .search = STR("from:ann"),
                              .marked = {.items = marked, .len = 1},
                              .reader = &reader,
-                             .composer = &composer};
+                             .composer = &composer,
+                             .settings = &settings};
     struct tmail_saved_save two = {.place = &everything};
     struct tmail_saved_save none = {0};
     const void *samples[] = {&one, &two, &none};
@@ -426,6 +444,43 @@ static void the_agent_listener_goes_across_a_release(void) {
     buf_drop(&path);
 }
 
+// The settings: the declared defaults until one is changed on the settings tab, which the save keeps
+// (only that one) and the next start reads back.
+static void a_setting_changed_is_kept(void) {
+    struct tmail_settings defaults;
+    tmail_settings_init(&defaults, alloc_heap());
+    CHECK(defaults.agents && defaults.threads && defaults.confirm_send && !defaults.confirm_delete);
+    CHECK(defaults.check_minutes == 5 && defaults.fetch_count == 300 && defaults.sidebar_width == 28);
+    CHECK(str_eq(buf_str(&defaults.theme), STR(TMAIL_THEME_DEFAULT)));
+    CHECK(str_eq(buf_str(&defaults.session), STR("https://tuimail.home.romaine.life")));
+    CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_auto);
+    decl_drop(&tmail_settings_decl, &defaults);
+
+    struct buf path;
+    save_path(&path);
+    struct error err;
+    struct tmail_app app;
+    app_new(&app);
+    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
+    app.settings.threads = false;
+    tmail_saved_set_bool(&app, STR("threads"), false);
+    tmail_saved_set_text(&app, STR("theme"), STR("dracula"));
+    tmail_saved_set_notifications(&app, tmail_notifications_off);
+    tmail_app_drop(&app);
+
+    app_new(&app);
+    CHECK(app.settings.threads && app.settings.notifications == tmail_notifications_auto);
+    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
+    CHECK(!app.settings.threads && app.settings.notifications == tmail_notifications_off);
+    CHECK(str_eq(buf_str(&app.settings.theme), STR("dracula")) && str_eq(buf_str(&app.colors.name), STR("Dracula")));
+    CHECK(app.settings.agents && app.settings.confirm_send); // the rest as declared
+    CHECK(app.settings_kept != nullptr && app.settings_kept->has_threads && !app.settings_kept->has_agents);
+    tmail_app_drop(&app);
+
+    (void)platform_file_remove(buf_str(&path), &err);
+    buf_drop(&path);
+}
+
 int main(void) {
     size_t before = alloc_live();
     the_kit();
@@ -433,6 +488,7 @@ int main(void) {
     a_search_and_a_collapsed_account_come_back();
     what_is_gone_falls_back();
     the_checkpoint();
+    a_setting_changed_is_kept();
     the_agent_listener_goes_across_a_release();
     CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);

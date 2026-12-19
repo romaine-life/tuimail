@@ -775,6 +775,9 @@ struct tmail_app {
     bool quit;
     bool demo;
     struct tmail_saving *saving; // the save (saved.c); nullptr: none (the demo, the tests)
+    // The settings changed on the settings tab, as the save keeps them (only those changed; nullptr:
+    // none): what tmail_saved_fill writes, and what the settings in force are read from at a start.
+    struct tmail_saved_settings *settings_kept;
 };
 
 // The app: settings and store are moved in; accounts are copied. With demo, nothing connects. A
@@ -1103,9 +1106,7 @@ void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);
 
 // Listens for agents while the agents setting is on and there's a data folder, else stops.
 void tmail_app_listen_for_agents(struct tmail_app *app);
-// Whether agents are let in now: listening, and the setting still on in settings.toml (another
-// tuimail, or a hand edit, may have turned it off since). Off there is off here too, and
-// listening stops at the next tick.
+// Whether agents are let in now: listening, and the setting on.
 bool tmail_app_agents_allowed(struct tmail_app *app);
 // Answers an agent's request, taking it and the reply reference: a change asked about is kept
 // until the user answers.
@@ -1219,6 +1220,7 @@ bool tmail_app_fetch_older_for_agent(struct tmail_app *app, const struct tmail_k
 
 struct tmail_saving;
 struct tmail_saved_save;
+struct tmail_saved_settings;
 
 // out from the app, all its own (strings, lists and submessages from a: lang_clear frees them).
 void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_saved_save *out);
@@ -1237,6 +1239,12 @@ void tmail_saved_close(struct tmail_app *app);
 // The agent listener a release handed across (ORD-728), now this process's and the caller's to
 // listen on (tmail_agent_adopt) or close; -1 for none. Given once.
 intptr_t tmail_saved_agents_taken(struct tmail_app *app);
+// A setting changed on the settings tab (the app's field already set), kept in the save from the
+// next checkpoint, which this is. key is its name in Settings: preview, prefer_plain, mark_read,
+// threads, confirm_delete, confirm_send, agents, confirm_agents; theme for the text.
+void tmail_saved_set_bool(struct tmail_app *app, str key, bool value);
+void tmail_saved_set_text(struct tmail_app *app, str key, str value);
+void tmail_saved_set_notifications(struct tmail_app *app, enum tmail_notifications value);
 
 #endif
 

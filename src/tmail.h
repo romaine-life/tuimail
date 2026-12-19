@@ -1075,7 +1075,8 @@ str tmail_theme_name(size_t i);
 
 // --- Settings (settings.c) ----------------------------------------------------------------------
 //
-// settings.toml in the data folder. Every setting may be missing, and takes its default.
+// The settings in force: tuimail's save's Settings (gen/save/save.proto), each the one changed on the
+// settings tab and kept in the save, else its default as declared there.
 
 // How new mail is announced (notify.rs's Notifications): auto, off, the bell, or a terminal's
 // notification code. Inside the world it goes as Notify (ORD-362).
@@ -1091,7 +1092,6 @@ DECL_CHOICE(tmail_notifications, TMAIL_NOTIFICATIONS);
 // The most messages agents change in an hour by default (agent.rs's CHANGES_PER_HOUR).
 #define TMAIL_CHANGES_PER_HOUR 300
 
-// editor is read and kept, never used: Ctrl-e's outside editor is gone (ORD-362, ORD-166).
 #define TMAIL_SETTINGS(X)                                                                                          \
     X(string, theme, "theme")                                                                                      \
     X(choice(tmail_icon_mode), icons, "icons")                                                                     \
@@ -1109,17 +1109,12 @@ DECL_CHOICE(tmail_notifications, TMAIL_NOTIFICATIONS);
     X(bool, agents, "agents")                                                                                      \
     X(bool, confirm_agents, "confirm_agents")                                                                      \
     X(usize, agent_changes_per_hour, "agent_changes_per_hour")                                                     \
-    X(list(string), editor, "editor")                                                                              \
     X(string, session, "session")
 DECL_RECORD(tmail_settings, TMAIL_SETTINGS);
 
-// The defaults. out must own nothing.
+// The defaults, as the save declares them (src/saved.c). out must own nothing.
 void tmail_settings_init(struct tmail_settings *out, struct allocator *a);
 bool tmail_settings_eq(const struct tmail_settings *x, const struct tmail_settings *y);
-// The settings (defaults when there's no file), and the names in the file tuimail doesn't know,
-// in the file's sorted order. out and unknown must own nothing.
-STATUS enum status tmail_settings_load_checked(str path, struct tmail_settings *out, struct tmail_bufs *unknown,
-                                               struct allocator *a, struct error *err);
 // How often to look for new mail, in seconds: check_minutes from 1 to a day.
 uint64_t tmail_settings_check_every(const struct tmail_settings *s);
 // How many messages a folder starts with: 20 to 5000.
@@ -1131,13 +1126,6 @@ uint16_t tmail_settings_sidebar_width(const struct tmail_settings *s);
 // Where attachments go: the setting when it's a full path, else the Downloads folder in the home
 // folder when there is one, else home. Appended; false when there's no home either.
 bool tmail_settings_downloads(const struct tmail_settings *s, struct buf *out);
-// Sets one setting in settings.toml as the file is now, keeping what else it holds, and reads the
-// settings it then holds into out (which must own nothing). A file that doesn't read is left
-// alone. value is taken (left empty).
-STATUS enum status tmail_settings_save_one(str path, str key, struct decl_toml_value *value,
-                                           struct tmail_settings *out, struct allocator *a, struct error *err);
-// settings.toml in data_dir, appended to out.
-void tmail_settings_path(str data_dir, struct buf *out);
 
 // --- SMTP (smtp.c) ---------------------------------------------------------------------------------
 //

@@ -178,13 +178,10 @@ str tmail_version(void);
 
 // --- The data folder and its files (config.c) --------------------------------------------------------
 //
-// accounts.toml, settings.toml, the cache and the log live in one folder: platform's local app
+// The cache, the log and the agents' socket live in one folder: platform's local app
 // data folder for tuimail (%LOCALAPPDATA%\tuimail on Windows, $XDG_DATA_HOME/tuimail or
 // ~/.local/share/tuimail on Linux, ~/Library/Application Support/tuimail on macOS). The Rust's
 // TM_DATA_DIR and its .env in debug builds are gone: the world has no override variables (ORD-166).
-
-// The most a file tuimail keeps is read to: 1 MiB.
-#define TMAIL_SMALL_FILE (1u << 20)
 
 // The data folder's path, appended to out; an error when there's no home folder to put it in.
 STATUS enum status tmail_data_dir(struct buf *out, struct error *err);
@@ -196,11 +193,6 @@ STATUS enum status tmail_config_load(struct buf *data_dir, struct error *err);
 // The bytes of path if it is a plain file of at most cap bytes, appended to out; never more than
 // cap read. *missing says the file isn't there (err is then set too).
 STATUS enum status tmail_read_capped(str path, uint64_t cap, struct buf *out, bool *missing, struct error *err);
-// tmail_read_capped at TMAIL_SMALL_FILE, and the bytes must be UTF-8.
-STATUS enum status tmail_read_small(str path, struct buf *out, bool *missing, struct error *err);
-// Writes text to path readable only by its user, all at once: a new file of this process's own
-// (path's name with ".<pid>.new" after its extension) renamed over the old one.
-STATUS enum status tmail_write_private(str path, str text, struct error *err);
 // Whether path names a file on another machine: \\server\share\... or //server/share/...
 bool tmail_on_another_machine(str path);
 // Whether path may not be on this computer's own drives: on Windows any path that starts with a

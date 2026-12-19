@@ -1,6 +1,7 @@
 // tuimail's save (ORD-707, kb c-world-app-save-in-the-language): where the person was and what
-// they were writing, which nothing else keeps. The mail, the folders, the accounts and the
-// settings are in tuimail.db, accounts.toml and settings.toml, and a start reads them again.
+// they were writing, which nothing else keeps, and the settings changed while it ran (Settings,
+// their defaults beside them: kb config-is-ix-source-not-config-repos). The mail and the folders are
+// in tuimail.db, the accounts in ix/secrets, and a start reads them again.
 // Written at a stopping spot after each change (src/saved.c), never on a timer.
 //
 // Nothing in it names this PC: an account is its id in accounts.toml, never its place in the
@@ -120,6 +121,45 @@ message SignIn {
   repeated SaveHandle listeners = 7; // 127.0.0.1's, then [::1]'s
 }
 
+// How icons are drawn, and how new mail is announced: tmail_icon_mode's and tmail_notifications'
+// choices, in their order.
+enum Icons {
+  ICONS_AUTO = 0;
+  ICONS_NERD = 1;
+  ICONS_PLAIN = 2;
+}
+enum Notifications {
+  NOTIFICATIONS_AUTO = 0;
+  NOTIFICATIONS_OFF = 1;
+  NOTIFICATIONS_BELL = 2;
+  NOTIFICATIONS_OSC9 = 3;
+  NOTIFICATIONS_OSC777 = 4;
+  NOTIFICATIONS_OSC99 = 5;
+}
+
+// The settings, each with its default: what settings.toml held, and what install.json wrote into it
+// (session and agents). The save keeps only those changed on the settings tab (?).
+message Settings {
+  string theme = 1 [(default) = "terminal"];
+  Icons icons = 2 [(default) = ICONS_AUTO];
+  Notifications notifications = 3 [(default) = NOTIFICATIONS_AUTO];
+  bool preview = 4 [(default) = true];
+  bool prefer_plain = 5 [(default) = false];
+  bool mark_read = 6 [(default) = true];
+  bool threads = 7 [(default) = true];
+  bool confirm_delete = 8 [(default) = false];
+  bool confirm_send = 9 [(default) = true];
+  uint32 check_minutes = 10 [(default) = 5];   // 1 to a day
+  uint32 fetch_count = 11 [(default) = 300];   // 20 to 5000
+  uint32 sidebar_width = 12 [(default) = 28];  // 16 to 50
+  string downloads = 13 [(default) = ""];      // a full path; else the Downloads folder
+  bool agents = 14 [(default) = true];
+  bool confirm_agents = 15 [(default) = true];
+  uint64 agent_changes_per_hour = 16 [(default) = 300]; // 1 to 100,000
+  // tuimail's session, which every account goes through: an outside address, kept as it was.
+  string session = 17 [(default) = "https://tuimail.home.romaine.life"];
+}
+
 message Save {
   Place place = 1;
   Focus focus = 2;
@@ -134,4 +174,5 @@ message Save {
   Composer composer = 11;
   SaveHandle agents = 12; // the agent listener, `tuimail mcp`'s socket
   SignIn sign_in = 13;
+  Settings settings = 14;
 }

@@ -70,59 +70,18 @@ void tmail_app_on_help_key(struct tmail_app *app, struct tui_key_event key) {
     }
 }
 
-// Saves key as value (taken) in settings.toml, and the settings read back are the app's. The demo
-// (no data folder) changes them for this run only, through set.
-static void save_setting(struct tmail_app *app, str key, struct decl_toml_value *value) {
-    if (!app->has_data_dir) {
-        decl_toml_value_drop(value);
-        return;
-    }
-    struct buf path;
-    buf_init(&path, app->a);
-    tmail_settings_path(buf_str(&app->data_dir), &path);
-    struct tmail_settings settings;
-    struct error err;
-    if (tmail_settings_save_one(buf_str(&path), key, value, &settings, app->a, &err) == status_ok) {
-        decl_drop(&tmail_settings_decl, &app->settings);
-        app->settings = settings;
-        // The file may say agents are off now (another tuimail turned them off): then they're off
-        // here too, not only on the settings tab.
-        if (!app->settings.agents) {
-            tmail_app_listen_for_agents(app);
-        }
-    } else {
-        tmail_app_errorf(app, "%s", err.text);
-    }
-    buf_drop(&path);
-}
-
-// Turns the bool setting at field (the app's) over and saves it.
+// Turns the bool setting at field (the app's) over, and keeps it in the save (tmail_saved_set_bool).
 static void flip(struct tmail_app *app, str key, bool *field) {
-    bool now = !*field;
-    if (!app->has_data_dir) {
-        *field = now;
-        return;
-    }
-    struct decl_toml_value value = {0};
-    decl_toml_from(&decl_bool, &now, &value, app->a);
-    save_setting(app, key, &value);
+    *field = !*field;
+    tmail_saved_set_bool(app, key, *field);
 }
 
-// Saves the text setting at field (the app's) as text.
+// Sets the text setting at field (the app's) to text, and keeps it in the save.
 static void set_text(struct tmail_app *app, str key, struct buf *field, str text) {
-    if (!app->has_data_dir) {
-        buf_drop(field);
-        buf_init(field, app->a);
-        buf_put(field, text);
-        return;
-    }
-    struct buf v;
-    buf_init(&v, app->a);
-    buf_put(&v, text);
-    struct decl_toml_value value = {0};
-    decl_toml_from(&decl_string, &v, &value, app->a);
-    buf_drop(&v);
-    save_setting(app, key, &value);
+    buf_drop(field);
+    buf_init(field, app->a);
+    buf_put(field, text);
+    tmail_saved_set_text(app, key, text);
 }
 
 void tmail_app_change_setting(struct tmail_app *app, size_t row) {
@@ -160,17 +119,8 @@ void tmail_app_change_setting(struct tmail_app *app, size_t row) {
         break;
     case TMAIL_HELP_NOTIFICATIONS: {
         bool on = s->notifications != tmail_notifications_off;
-        if (!app->has_data_dir) {
-            s->notifications = on ? tmail_notifications_off : tmail_notifications_auto;
-        } else {
-            struct buf v;
-            buf_init(&v, app->a);
-            buf_put(&v, on ? STR("off") : STR("auto"));
-            struct decl_toml_value value = {0};
-            decl_toml_from(&decl_string, &v, &value, app->a);
-            buf_drop(&v);
-            save_setting(app, STR("notifications"), &value);
-        }
+        s->notifications = on ? tmail_notifications_off : tmail_notifications_auto;
+        tmail_saved_set_notifications(app, s->notifications);
         // The terminal's code, found again as at the start.
         if (app->notify_code != nullptr) {
             struct buf term;

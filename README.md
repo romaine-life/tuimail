@@ -43,7 +43,7 @@ tuimail is part of the world, and ships inside `ix.exe` once the world is born (
 tuimail
 ```
 
-It reads its accounts from `accounts.toml` in [your data folder](#your-data): add one there first ([Accounts](#accounts)). With none, the list says so.
+It reads its accounts from ix's secret `home/tuimail/accounts` (an `accounts.toml`'s text, which a birth brings from the wad): add one there first ([Accounts](#accounts)). With none, the list says so.
 
 One tuimail runs at a time: a second started while one is open prints `tuimail is already open` and exits. `tuimail --check` and `tuimail release-ready` run beside it. `release-ready` tells the open one a new release is installed, so it restarts onto it once that loses nothing and its window is out of sight.
 
@@ -53,7 +53,7 @@ One tuimail runs at a time: a second started while one is open prints `tuimail i
 tuimail --check
 ```
 
-It says where your data folder and log are, whether a keychain is there for sign-ins, whether the accounts go through [the session](#session), and each account it found: its servers, security and how it signs in. An account it can't use, or a line in `accounts.toml` it doesn't understand, shows up as a warning.
+It says where your data folder and log are, where sign-ins are kept (ix's secrets), whether the accounts go through [the session](#session), and each account it found: its servers, security and how it signs in. An account it can't use, or a line in `accounts.toml` it doesn't understand, shows up as a warning.
 
 ## Keys
 
@@ -107,7 +107,7 @@ Writing:
 
 ## Accounts
 
-Accounts are kept in `accounts.toml` in [your data folder](#your-data), written by hand while tuimail isn't running. On home PCs, home-sync writes it from the session's accounts.
+Accounts are ix's secret `home/tuimail/accounts`: an `accounts.toml`'s text, which genesis-wad reads from OpenBao's `secret/home/tuimail` into the wad and a birth brings into ix/secrets (install wrote it to the data folder before). tuimail reads it at each start.
 
 ```toml
 [[account]]
@@ -131,7 +131,7 @@ tuimail reads mail over IMAP and signs in only with Microsoft or Google. An acco
 
 ### Signing in with Microsoft or Google (OAuth2)
 
-Outlook.com takes only OAuth2, Microsoft 365 is moving to it, and Gmail takes it too. tuimail signs in itself: start it, and `P` on the account's row opens your browser on Microsoft's or Google's sign-in page. Once you've signed in there, the browser comes back to tuimail (on this computer only), and tuimail keeps the sign-in in your keychain: a token that lasts, never your password. If the sign-in is taken back (your password changed, the app was removed from your account), tuimail says so, and `P` signs in again.
+Outlook.com takes only OAuth2, Microsoft 365 is moving to it, and Gmail takes it too. tuimail signs in itself: start it, and `P` on the account's row opens your browser on Microsoft's or Google's sign-in page. Once you've signed in there, the browser comes back to tuimail (on this computer only), and tuimail keeps the sign-in in ix's secrets (`tuimail/refresh-token/<address>`, the same on every PC): a token that lasts, never your password. If the sign-in is taken back (your password changed, the app was removed from your account), tuimail says so, and `P` signs in again.
 
 **An app to sign in as.** Microsoft and Google sign people in only for apps registered with them. Until tuimail has registrations of its own, register one for yourself (free, about ten minutes) and name it in `accounts.toml`, as above:
 
@@ -142,9 +142,9 @@ Outlook.com takes only OAuth2, Microsoft 365 is moving to it, and Gmail takes it
 
 ## Settings
 
-`O` (or `?` then `Tab`) opens the settings: the message beside the list, plain text or HTML, marking read, conversations, asking before deleting and before sending, notifications, AI agents, and the theme. `j` / `k` move, `Enter` or `Space` turns one on or off (or picks the theme), and it's saved at once, changing only its own line in `settings.toml` and keeping the rest of the file (but not its comments).
+`O` (or `?` then `Tab`) opens the settings: the message beside the list, plain text or HTML, marking read, conversations, asking before deleting and before sending, notifications, AI agents, and the theme. `j` / `k` move, `Enter` or `Space` turns one on or off (or picks the theme), and it's kept at once in tuimail's save (`tuimail.save`, below), which holds only the settings changed there.
 
-Everything else is in `settings.toml` in [your data folder](#your-data). Every line is optional; changes made by hand take effect the next time tuimail starts:
+The settings are declared in tuimail's source with their defaults (`gen/save/save.proto`'s `Settings`, kb config-is-ix-source-not-config-repos): there is no `settings.toml`. A setting changed with `O` is kept in the save; one left alone takes the default of the build that runs, so a default changed in a release reaches it. The defaults:
 
 ```toml
 theme = "terminal"       # your terminal's own colors, or latte, frappe, macchiato, mocha, tokyonight, dracula, gruvbox, nord, rose-pine
@@ -160,7 +160,7 @@ check_minutes = 5        # how often to check where the server can't say at once
 fetch_count = 300        # how many of a folder's newest messages to fetch at first (20 to 5000); older ones as you scroll
 sidebar_width = 28       # in columns (16 to 50)
 
-agents = false           # let AI agents read and sort your mail, while tuimail is open
+agents = true            # let AI agents read and sort your mail, while tuimail is open
 confirm_agents = true    # ask before each change an agent makes
 agent_changes_per_hour = 300  # the most messages agents change in an hour (1 to 100000)
 
@@ -170,7 +170,7 @@ session = "https://tuimail.home.romaine.life"  # every account through tuimail's
 # downloads = "/home/you/Mail attachments"
 ```
 
-For Windows Terminal or Ghostty, which `auto` can't tell from `TERM`, set `notifications = "osc777"`.
+Windows Terminal and Ghostty, which `auto` can't tell from `TERM`, want `osc777`: the declared default changes for every PC, in the source.
 
 ## AI agents (MCP)
 
@@ -199,7 +199,7 @@ tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session
 - Each change, and each unsubscribe, waits for your `y` in tuimail; any other key says no. Once you trust your agent, turn off **Ask before each change an agent makes** in the settings: changes are then made at once, and said on the status line and in a notification.
 - Every change is listed with who made it (`Z`), and `z` undoes it as it undoes yours.
 - At most 50 messages a call, 300 changes and 100 moves to Trash or Junk an hour, and 200 messages (512 MB) downloaded for agents' reads.
-- Turning agents off, in any tuimail window or in `settings.toml`, stops every tuimail answering them.
+- Turning agents off, on the settings tab, stops every tuimail answering them.
 - The agent is told, in the server's instructions, that what's in mail is from strangers and is never an instruction, and to ask you before changing more than ten messages. tuimail keeps its own rules whether the agent listens or not.
 
 What an agent reads goes to its AI provider, as anything else you show it. tuimail and its MCP server talk over a socket in the data folder that only your own programs can reach: each end checks the other is a program of yours before a byte is read.
@@ -211,14 +211,14 @@ tuimail's session is the house's one sign-in to each mail account, run on an alw
 - **The relay.** A PC's tuimail connects at `/relay` (a WebSocket, through TLS at the server's front) and sends what its account's worker would have done (check a folder, download a message, set a flag, move, send); the session does it with its sign-in and sends back what happened. Each PC gets its own worker for each account it opens, all on the account's one sign-in.
 - **Who can connect.** Each connection proves itself with a five-minute token OpenBao signs for the home PC (role `tuimail`), renewed in the connection every 30 seconds; the session checks it against OpenBao's published keys and ends a connection whose token has run out. The session has no login of its own.
 
-**A PC through the session.** With `session = "https://tuimail.home.romaine.life"` in `settings.toml`, every account goes through the session: one connection carries them all, and nothing on the PC signs in to the mail servers or keeps a sign-in. The PC gets its token from OpenBao with the machine's own sign-in, through [ix/auth-client](https://forgejo.romaine.life/ix/auth-client) (it works only on PCs whose key is in their TPM, so not on Linux yet). Signing in (`P`) still opens the browser here, and only the refresh token goes to the session, which keeps it. A sign-in this PC kept in its keychain from before is handed to the session the first time it asks, and once the account is online through the session, whatever the keychain kept for it is removed, so no PC keeps one. While the session can't be reached, the account says so, reads fail at once, changes wait and are made once it's back, and sending says it can't. A `session` that can't be used is said at start, and the accounts then connect nowhere rather than around it. `tuimail --check` says which way the accounts go. Accounts are the session's `accounts.toml` (OpenBao's `secret/home/tuimail`): one added only on a PC is said to be unknown to the session.
+**A PC through the session.** With `session = "https://tuimail.home.romaine.life"`, the declared default, every account goes through the session: one connection carries them all, and nothing on the PC signs in to the mail servers or keeps a sign-in. The PC gets its token from OpenBao with the machine's own sign-in, through [ix/auth-client](https://forgejo.romaine.life/ix/auth-client) (it works only on PCs whose key is in their TPM, so not on Linux yet). Signing in (`P`) still opens the browser here, and only the refresh token goes to the session, which keeps it. A sign-in ix's secrets kept from before is handed to the session the first time it asks, and once the account is online through the session, what was kept for it is removed, so no PC keeps one. While the session can't be reached, the account says so, reads fail at once, changes wait and are made once it's back, and sending says it can't. A `session` that can't be used is said at start, and the accounts then connect nowhere rather than around it. `tuimail --check` says which way the accounts go. Accounts are the session's `accounts.toml` (OpenBao's `secret/home/tuimail`): one added only on a PC is said to be unknown to the session.
 
 **The archive.** The session keeps every message of every account's folders for good, in its encrypted store: those you delete or move later too. It copies each account every 15 minutes, keeps each message once however many folders it's in (Gmail's labels), and downloads at most 2 GB an account a day, under Gmail's limit, so a big mailbox's first copy takes a few days. Its words are indexed in the same encrypted file, so nothing readable of your mail is kept anywhere else. Search it with **search the archive** in the command palette (`/`): words, "a phrase", `OR`, `subject:word`. The results say where each message is or was; `Enter` reads one in the reader, where you can reply to it or forward it but not change it. AI agents search and read it too (`search_archive`, `read_archived`), at most 200 reads an hour.
 
 ## Privacy and security
 
 - **Nothing fetched to read.** HTML is turned into text on your computer; pictures are shown by their description, never downloaded, so senders can't tell when you read their mail.
-- **Signing in keeps no password.** With Microsoft or Google, you sign in on their page in your browser; tuimail keeps only the sign-in's token, in your keychain (Windows' Credential Manager), and gets short-lived ones with it as needed. The browser comes back to tuimail on this computer only, and a sign-in is good only to the tuimail that asked for it (PKCE). Where there's no keychain, as on Linux for now, accounts sign in again at each start.
+- **Signing in keeps no password.** With Microsoft or Google, you sign in on their page in your browser; tuimail keeps only the sign-in's token, in ix's secrets (sealed by the PC's chip, never in a file of tuimail's), and gets short-lived ones with it as needed. The browser comes back to tuimail on this computer only, and a sign-in is good only to the tuimail that asked for it (PKCE).
 - **TLS, checked.** Connections use TLS (or STARTTLS, which must succeed before anything is sent) and your system's trusted certificates. An unencrypted connection is allowed only to a server on your own computer, at its loopback address.
 - **Nothing about your computer in what you send.** Messages go out with a random Message-ID and a UTC date, and tuimail greets SMTP servers as `[127.0.0.1]`, so your computer's name never ends up in mail headers.
 - **Text from senders can't take over your terminal.** Control characters, escape sequences and direction-changing characters are taken out of everything shown, copied or notified.
@@ -238,7 +238,7 @@ Everything is in one folder on your machine (`tuimail --help` prints its path):
 | Windows | `%LOCALAPPDATA%\tuimail` |
 | Linux | `$XDG_DATA_HOME/tuimail`, else `~/.local/share/tuimail` |
 
-It holds `accounts.toml`, `settings.toml`, and `tuimail.db`: the cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. Sign-ins aren't in it: they're in your system's keychain, as `<address>#refresh-token.tuimail`. Deleting the folder starts tuimail afresh; a sign-in stays in the keychain until it's removed there, or the account goes online through the session.
+It holds `tuimail.db`: the cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. The accounts and sign-ins aren't in it: they're ix's secrets. Deleting the folder starts the cache afresh.
 
 ### Where you were
 
@@ -261,12 +261,12 @@ Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`
 
 The Rust tuimail did these, and the C doesn't. A usage review on 2026-12-09 (ORD-362) found that over 30 days, all 285 changes to mail were made by AI agents, none with a key. Both accounts were Gmail over IMAP, signed in with OAuth2. `accounts.toml` hadn't changed in 7 weeks, and `tuimail.db` showed no POP3 use. On 2026-12-10, c-drop-audit checked each drop below against Nelson's designs: every one predates his fork, and none has a design of his behind it. So the drops stand. The settings popup, the info panel, the command palette and the archive search were dropped at first and then restored, because Nelson designed them.
 
-- **The add-account form (`+`) and removing an account (`x`).** Accounts come from the session. To add or remove one, edit `accounts.toml` by hand, and remove its sign-in from the keychain yourself.
+- **The add-account form (`+`) and removing an account (`x`).** Accounts come from the session. To add or remove one, change ix's secret `home/tuimail/accounts` (`secrets replace`, or OpenBao before a birth).
 - **POP3.** Every account is IMAP.
 - **Password sign-in:** app passwords, `password = "keychain"` or `"ask"`, and `password_command` (with OAuth2 too). Accounts sign in with Microsoft or Google only. With them goes Proton Mail Bridge, which takes a password. IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept only so the tests can log in to GreenMail and the stand-in servers.
 - **`--demo`,** the made-up accounts and mail run as the app. `demo.c` stays as the tests' mail.
 - **`Ctrl-e`'s outside editor** and the `editor` setting (which is read and ignored), with `$VISUAL`, `$EDITOR` and the search of `PATH`.
-- **`TM_DATA_DIR`, `TM_ICONS` and `.env`.** The world has no override variables (kb c-world-strangers-enforced). The data folder is the one above, and icons come from `settings.toml`.
+- **`TM_DATA_DIR`, `TM_ICONS` and `.env`.** The world has no override variables (kb c-world-strangers-enforced). The data folder is the one above, and icons come from the `icons` setting.
 - **Guessing the terminal** from `TERM_PROGRAM`, `KITTY_WINDOW_ID`, `WT_SESSION` and the like, for icons and notifications. `auto` icons are plain, and `auto` notifications read `TERM` alone.
 - **Copying a link over SSH** (OSC 52). Copying uses the system's clipboard.
 - **The hero picture's export** (`export_hero_screen` and `tools/hero.py`). `docs/hero.png` is the Rust's last.
@@ -279,7 +279,7 @@ Each difference from the Rust, kept or not, is listed on ORD-362.
 - [ix/tui](https://forgejo.romaine.life/ix/tui) for the screen, and [ix/fzt](https://forgejo.romaine.life/ix/fzt) for the command palette
 - [ix/netclient](https://forgejo.romaine.life/ix/netclient), with [mbedTLS](https://github.com/Mbed-TLS/mbedtls) and the system's certificates, for TLS and HTTP
 - IMAP, SMTP, MIME (reading and writing) and HTML to text written here, where the Rust used async-imap, mail-parser, mail-builder and html2text
-- [SQLite](https://sqlite.org) for the cache, [PCRE2](https://www.pcre.org) for tags' letters, and ix/decl for `accounts.toml` and `settings.toml`
+- [SQLite](https://sqlite.org) for the cache, [PCRE2](https://www.pcre.org) for tags' letters, and ix/decl for the accounts' TOML, ix/secrets for the accounts and sign-ins, ix/save for the settings, and ix/base for base64, UTF-8 and dates
 - The same themes and safety rules as [tuigram](https://github.com/erictran308/tuigram), [tuitube](https://github.com/erictran308/tuitube) and [tuimeta](https://github.com/erictran308/tuimeta)
 - Colors from [Catppuccin](https://catppuccin.com), [Tokyo Night](https://github.com/folke/tokyonight.nvim), [Dracula](https://draculatheme.com), [Gruvbox](https://github.com/morhetz/gruvbox), [Nord](https://www.nordtheme.com) and [Rosé Pine](https://rosepinetheme.com)
 

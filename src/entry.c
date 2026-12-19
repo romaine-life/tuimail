@@ -105,12 +105,13 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "is installed: it restarts onto it once nothing is being written or on\n"
                      "its way and its window isn't the one in front. The installer runs it.\n"
                      "\n"
-                     "With a session line in settings.toml, accounts go through tuimail's\n"
-                     "session, the house's one sign-in to each account, run on a server (the\n"
-                     "README's Session).\n"
+                     "Accounts go through tuimail's session (tuimail.home.romaine.life),\n"
+                     "the house's one sign-in to each account, run on a server (the README's\n"
+                     "Session).\n"
                      "\n"
-                     "Sign-ins are kept by ix's secrets, the same on each PC. Settings and a\n"
-                     "cache of your mail are kept only on this computer, in:\n"));
+                     "Sign-ins are kept by ix's secrets, the same on each PC, and the\n"
+                     "settings changed with ? in tuimail's save. A cache of your mail is\n"
+                     "kept only on this computer, in:\n"));
     struct buf shown;
     buf_init(&shown, out->a);
     tmail_shown(data_dir, &shown);
@@ -266,7 +267,7 @@ static int run_command(enum tmail_entry entry) {
 
 // tuimail itself, on the terminal: settings are moved in.
 static int start_app(const struct buf *data_dir, struct tmail_settings *settings, const struct tmail_accounts *accounts,
-                     const struct tmail_bufs *warnings, const struct tmail_bufs *unknown, bool keychain) {
+                     const struct tmail_bufs *warnings, bool keychain) {
     struct allocator *a = alloc_heap();
     str dir = buf_str(data_dir);
     struct error err;
@@ -313,15 +314,6 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
         buf_put(&note, buf_str(&warnings->items[0]));
     } else if (unlogged.len > 0) {
         buf_put(&note, buf_str(&unlogged));
-    } else if (unknown->len > 0) {
-        buf_put(&note, STR("settings.toml: tuimail doesn't know "));
-        for (size_t i = 0; i < unknown->len; i++) {
-            if (i > 0) {
-                buf_put(&note, STR(", "));
-            }
-            buf_put(&note, buf_str(&unknown->items[i]));
-        }
-        buf_put(&note, STR(", so it's ignored"));
     }
     if (note.len > 0) {
         tmail_app_error(&app, buf_str(&note));
@@ -408,25 +400,14 @@ static int start(bool check) {
         }
         held = true;
     }
-    struct buf path;
-    buf_init(&path, a);
-    tmail_settings_path(buf_str(&data_dir), &path);
+    // The settings' defaults; those changed on the settings tab come with the save (saved.c).
     struct tmail_settings settings;
-    struct tmail_bufs unknown = {0};
-    if (tmail_settings_load_checked(buf_str(&path), &settings, &unknown, a, &err) != status_ok) {
-        print_error(str_from(err.text));
-        buf_drop(&path);
-        buf_drop(&data_dir);
-        start_release(held, world_held, &lock);
-        return 1;
-    }
+    tmail_settings_init(&settings, a);
     struct tmail_accounts accounts = {0};
     struct tmail_bufs warnings = {0};
     if (tmail_accounts_load(&accounts, &warnings, a, &err) != status_ok) {
         print_error(str_from(err.text));
-        tmail_bufs_drop(&unknown);
         decl_drop(&tmail_settings_decl, &settings);
-        buf_drop(&path);
         buf_drop(&data_dir);
         start_release(held, world_held, &lock);
         return 1;
@@ -442,12 +423,10 @@ static int start(bool check) {
         buf_drop(&out);
         decl_drop(&tmail_settings_decl, &settings);
     } else {
-        code = start_app(&data_dir, &settings, &accounts, &warnings, &unknown, keychain);
+        code = start_app(&data_dir, &settings, &accounts, &warnings, keychain);
     }
     tmail_bufs_drop(&warnings);
     tmail_accounts_drop(&accounts);
-    tmail_bufs_drop(&unknown);
-    buf_drop(&path);
     buf_drop(&data_dir);
     start_release(held, world_held, &lock);
     return code;

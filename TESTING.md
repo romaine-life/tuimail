@@ -26,14 +26,14 @@ its alice and bob accounts set by pipeline-templates' `services.mjs`. nelsonpc h
 that's where it runs; elsewhere, without `GREENMAIL_CERT`, it says so and passes. Its header has
 the local commands.
 
-The keychain tests (`secrets_test.c`, and `relay_link_test.c`'s kept sign-in) use Windows'
-Credential Manager under a random test account, removed after. Where there's no keychain (Linux,
-Windows' session 0 in CI) they say SKIPPED.
+The sign-in and accounts tests (`secrets_test.c`) use ix/secrets on a saves folder of the test's
+own (`platform_saves_dir_for_test`, `secrets_for_test`), with the PC's chip left alone, so they run
+everywhere.
 
 ## Isolated check
 
 Never run a test build against the real data folder: it holds Nelson's accounts, his mail cache
-and the changes `Z` lists, and his sign-ins are in the keychain. The data folder is under
+and the changes `Z` lists; his accounts and sign-ins are ix's secrets. The data folder is under
 `LOCALAPPDATA`, so a test build with `LOCALAPPDATA` pointed at a new temporary folder has a data
 folder, log and one-copy lock of its own, and no accounts. Run it on a throwaway server, never on
 `at`:
@@ -55,8 +55,8 @@ typing. Allow a moment for the first frame. Check what the change touches, and a
 - `/` opens the palette. Typing searches it, Escape closes it, and a command runs as its key
   would. A key read together with others while it's open is typing.
 - `/` then `info` shows Repo, Link, Version, Built, Installed and Checkout, and any key closes it.
-- `O` opens the settings. A change there is written to the temporary folder's `settings.toml`
-  alone.
+- `O` opens the settings. A change there is kept in the save (`tuimail.save` in the world's
+  saves folder), and comes back at the next start.
 - Resize to a narrow window (60 x 15) and a wide one: the panes move without losing the selection.
 - `q` quits, and the pane's process is gone.
 

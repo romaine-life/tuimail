@@ -190,22 +190,6 @@ void tmail_app_listen_for_agents(struct tmail_app *app) {
 }
 
 bool tmail_app_agents_allowed(struct tmail_app *app) {
-    if (app->has_data_dir) {
-        struct buf path;
-        buf_init(&path, app->a);
-        tmail_settings_path(buf_str(&app->data_dir), &path);
-        struct tmail_settings on_disk;
-        struct tmail_bufs unknown = {0};
-        struct error e;
-        if (tmail_settings_load_checked(buf_str(&path), &on_disk, &unknown, app->a, &e) == status_ok) {
-            if (!on_disk.agents) {
-                app->settings.agents = false;
-            }
-            decl_drop(&tmail_settings_decl, &on_disk);
-            tmail_bufs_drop(&unknown);
-        }
-        buf_drop(&path);
-    }
     return app->settings.agents && app->agents != nullptr;
 }
 
@@ -2842,8 +2826,7 @@ void tmail_app_on_agent_event(struct tmail_app *app, struct tmail_app_event *e) 
         tmail_agent_answer_ok(e->reply, STR("{\"release\":\"ready\"}"));
         return;
     }
-    // Answered only while agents are let in: turned off in another tuimail, or in settings.toml,
-    // counts too.
+    // Answered only while agents are let in.
     if (tmail_app_agents_allowed(app)) {
         // Taken from the event: a change asked about keeps them until the user answers.
         struct tmail_agent_request request = e->request;

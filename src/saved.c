@@ -1,8 +1,9 @@
 // tuimail's save (ORD-707, ORD-692; kb c-world-app-save-in-the-language), declared in gen/save/:
-// where the person was and what they were writing, which nothing else keeps. The mail, the
-// folders, the accounts and the settings are in tuimail.db, accounts.toml and settings.toml, and a
-// start reads them again; what's here is the place, the focus, the list's cursor and marks, the
-// search, the sidebar, the message open in the reader and the message being written.
+// where the person was and what they were writing, which nothing else keeps, and the settings
+// changed on the settings tab (Settings, whose defaults are declared there). The mail and the
+// folders are in tuimail.db and the accounts in ix/secrets, and a start reads them again; what's
+// here is the place, the focus, the list's cursor and marks, the search, the sidebar, the message
+// open in the reader and the message being written.
 //
 // ix/save keeps it in tuimail.save, a mapped file in the world's saves folder. The run's loop
 // checkpoints it after each turn (run.c), writing only when it changed, never on a timer; the
@@ -374,6 +375,9 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
     }
     out->composer = saved_composer_new(app, a);
     saved_handles_fill(app, a, out);
+    if (app->settings_kept != nullptr) {
+        out->settings = lang_copy(a, &tmail_saved_settings_desc, app->settings_kept);
+    }
 }
 
 // --- Restoring it -----------------------------------------------------------------------------------
@@ -587,6 +591,125 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
     saved_composer_restore(app, s->composer);
 }
 
+// --- The settings (Settings in the save) ------------------------------------------------------------
+
+// The settings in force s says, as the app reads them. out must own nothing.
+static void saved_settings_into(const struct tmail_saved_settings *s, struct tmail_settings *out, struct allocator *a) {
+    *out = (struct tmail_settings){0};
+    buf_init(&out->theme, a);
+    buf_put(&out->theme, s->theme);
+    out->icons = s->icons == tmail_saved_icons_nerd    ? tmail_icon_mode_nerd
+                 : s->icons == tmail_saved_icons_plain ? tmail_icon_mode_plain
+                                                       : tmail_icon_mode_auto;
+    out->notifications = tmail_notifications_auto;
+    switch (s->notifications) {
+    case tmail_saved_notifications_off:
+        out->notifications = tmail_notifications_off;
+        break;
+    case tmail_saved_notifications_bell:
+        out->notifications = tmail_notifications_bell;
+        break;
+    case tmail_saved_notifications_osc9:
+        out->notifications = tmail_notifications_osc9;
+        break;
+    case tmail_saved_notifications_osc777:
+        out->notifications = tmail_notifications_osc777;
+        break;
+    case tmail_saved_notifications_osc99:
+        out->notifications = tmail_notifications_osc99;
+        break;
+    case tmail_saved_notifications_auto:
+        break;
+    }
+    out->preview = s->preview;
+    out->prefer_plain = s->prefer_plain;
+    out->mark_read = s->mark_read;
+    out->threads = s->threads;
+    out->confirm_delete = s->confirm_delete;
+    out->confirm_send = s->confirm_send;
+    out->check_minutes = s->check_minutes;
+    out->fetch_count = s->fetch_count;
+    out->sidebar_width = (uint16_t)(s->sidebar_width > UINT16_MAX ? UINT16_MAX : s->sidebar_width);
+    if (s->downloads.len > 0) {
+        out->downloads.some = true;
+        buf_init(&out->downloads.value, a);
+        buf_put(&out->downloads.value, s->downloads);
+    }
+    out->agents = s->agents;
+    out->confirm_agents = s->confirm_agents;
+    out->agent_changes_per_hour = s->agent_changes_per_hour > SIZE_MAX ? SIZE_MAX : (size_t)s->agent_changes_per_hour;
+    buf_init(&out->session, a);
+    buf_put(&out->session, s->session);
+}
+
+void tmail_settings_init(struct tmail_settings *out, struct allocator *a) {
+    saved_settings_into(&tmail_saved_settings_defaults, out, a);
+}
+
+// The settings kept in the save s are the app's: each changed one, else its default.
+static void saved_settings_take(struct tmail_app *app, const struct tmail_saved_settings *kept) {
+    lang_free(app->a, &tmail_saved_settings_desc, app->settings_kept);
+    app->settings_kept = kept != nullptr ? lang_copy(app->a, &tmail_saved_settings_desc, kept) : nullptr;
+    struct tmail_saved_settings now = tmail_saved_settings_of(app->settings_kept);
+    struct tmail_settings settings;
+    saved_settings_into(&now, &settings, app->a);
+    decl_drop(&tmail_settings_decl, &app->settings);
+    app->settings = settings;
+    tmail_colors_drop(&app->colors);
+    tmail_colors_named(buf_str(&app->settings.theme), &app->colors);
+    app->icons = tmail_icons_pick(app->settings.icons);
+}
+
+// The kept settings as a save holds them, for a generated setter, and back.
+static struct tmail_saved_save saved_settings_lend(struct tmail_app *app) {
+    return (struct tmail_saved_save){.settings = app->settings_kept};
+}
+
+void tmail_saved_set_bool(struct tmail_app *app, str key, bool value) {
+    struct tmail_saved_save save = saved_settings_lend(app);
+    if (str_eq(key, STR("preview"))) {
+        tmail_saved_settings_set_preview(app->a, &save, value);
+    } else if (str_eq(key, STR("prefer_plain"))) {
+        tmail_saved_settings_set_prefer_plain(app->a, &save, value);
+    } else if (str_eq(key, STR("mark_read"))) {
+        tmail_saved_settings_set_mark_read(app->a, &save, value);
+    } else if (str_eq(key, STR("threads"))) {
+        tmail_saved_settings_set_threads(app->a, &save, value);
+    } else if (str_eq(key, STR("confirm_delete"))) {
+        tmail_saved_settings_set_confirm_delete(app->a, &save, value);
+    } else if (str_eq(key, STR("confirm_send"))) {
+        tmail_saved_settings_set_confirm_send(app->a, &save, value);
+    } else if (str_eq(key, STR("agents"))) {
+        tmail_saved_settings_set_agents(app->a, &save, value);
+    } else if (str_eq(key, STR("confirm_agents"))) {
+        tmail_saved_settings_set_confirm_agents(app->a, &save, value);
+    } else {
+        fault("tuimail has no setting %.*s", (int)key.len, key.ptr);
+    }
+    app->settings_kept = save.settings;
+    tmail_saved_checkpoint(app);
+}
+
+void tmail_saved_set_text(struct tmail_app *app, str key, str value) {
+    struct tmail_saved_save save = saved_settings_lend(app);
+    if (str_eq(key, STR("theme"))) {
+        tmail_saved_settings_set_theme(app->a, &save, value);
+    } else {
+        fault("tuimail has no text setting %.*s", (int)key.len, key.ptr);
+    }
+    app->settings_kept = save.settings;
+    tmail_saved_checkpoint(app);
+}
+
+void tmail_saved_set_notifications(struct tmail_app *app, enum tmail_notifications value) {
+    struct tmail_saved_save save = saved_settings_lend(app);
+    tmail_saved_settings_set_notifications(app->a, &save, value == tmail_notifications_off
+                                                              ? tmail_saved_notifications_off
+                                                              : tmail_saved_notifications_auto);
+    app->settings_kept = save.settings;
+    tmail_saved_checkpoint(app);
+}
+
 // --- The file ---------------------------------------------------------------------------------------
 
 enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err) {
@@ -613,6 +736,9 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
     if (got == save_got_none) {
         lang_free(app->a, &tmail_saved_save_desc, saved);
         return status_ok;
+    }
+    if (saved->settings != nullptr) {
+        saved_settings_take(app, saved->settings);
     }
     tmail_saved_restore(app, saved);
     saved_handles_take(app, sv, saved);
@@ -645,6 +771,8 @@ void tmail_saved_checkpoint(struct tmail_app *app) {
 }
 
 void tmail_saved_close(struct tmail_app *app) {
+    lang_free(app->a, &tmail_saved_settings_desc, app->settings_kept);
+    app->settings_kept = nullptr;
     struct tmail_saving *sv = app->saving;
     if (sv == nullptr) return;
     struct error err;
