@@ -115,10 +115,10 @@ enum status tmail_kept_token_remove(str id, struct tmail_err *err) {
 // ix/secrets has none for an account reads that entry once and keeps it in ix/secrets; the save then
 // lists the account as carried (saved.c), so the entry is never read again. The entry is left where
 // it is. The token is never logged or shown.
-enum status tmail_kept_token_carry(str id, bool *carried, struct tmail_err *err) {
+enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool *carried, struct tmail_err *err) {
     *carried = false;
     struct secrets_version version;
-    if (secrets_has_each(tmail_secret_refresh_token, id, &version) || !platform_credential_store()) {
+    if (secrets_has_each(tmail_secret_refresh_token, id, &version)) {
         return status_ok;
     }
     struct buf target;
@@ -129,7 +129,7 @@ enum status tmail_kept_token_carry(str id, bool *carried, struct tmail_err *err)
     buf_init(&token, alloc_heap());
     bool found = false;
     struct error e;
-    enum status st = platform_credential_read(buf_str(&target), &token, &found, &e);
+    enum status st = read(buf_str(&target), &token, &found, &e);
     buf_drop(&target);
     if (st != status_ok) {
         secrets_kept_failed(err, "cannot read the sign-in Credential Manager kept", &e);

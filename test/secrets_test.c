@@ -268,49 +268,49 @@ static void ix_secrets_keeps_a_sign_in_that_worked(void) {
     tmail_secret_drop(&secret);
 }
 
-// A sign-in Credential Manager kept before ix/secrets is carried into ix/secrets once, its entry left
-// as it was; one ix/secrets keeps already is never replaced from it. Made-up values, under a test
-// entry of its own, which a session with no credential store (Windows CI's session 0, Linux) skips.
-static void a_credential_manager_sign_in_is_carried_once(void) {
-    char id[80];
-    uint64_t r = 0;
-    struct error e;
-    CHECK(platform_random(&r, sizeof r, &e) == status_ok);
-    int len = snprintf(id, sizeof id, "t-%llx@example.org", (unsigned long long)r);
-    str me = {id, (size_t)len};
-    struct buf target;
-    buf_init(&target, heap());
-    buf_put(&target, me);
-    buf_put(&target, STR("#refresh-token.tuimail"));
-    struct tmail_err err;
-    bool carried = true;
-    if (!platform_credential_store() ||
-        platform_credential_write(buf_str(&target), me, STR("made-up-refresh-token"), &e) != status_ok) {
-        CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && !carried);
-        (void)printf("a_credential_manager_sign_in_is_carried_once: SKIPPED, no credential store here\n");
-        buf_drop(&target);
-        return;
+// A stand-in for Credential Manager, in memory: one made-up entry, and how often it was read. The
+// PC's own credential store is never touched.
+static struct {
+    const char *target;
+    const char *token;
+    int reads;
+} stand_in;
+
+STATUS static enum status stand_in_read(str target, struct buf *secret, bool *found, struct error *err) {
+    (void)err;
+    stand_in.reads++;
+    *found = stand_in.target != nullptr && str_eq(target, str_from(stand_in.target));
+    if (*found) {
+        buf_put(secret, str_from(stand_in.token));
     }
-    CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && carried);
+    return status_ok;
+}
+
+// A sign-in Credential Manager kept before ix/secrets is carried into ix/secrets, read under its old
+// name; one ix/secrets keeps already is never replaced from it, and the entry isn't read then.
+static void a_credential_manager_sign_in_is_carried_once(void) {
+    str me = STR("carry@example.org");
+    stand_in.target = "carry@example.org#refresh-token.tuimail";
+    stand_in.token = "made-up-refresh-token";
+    stand_in.reads = 0;
+    struct tmail_err err;
+    bool carried = false;
+    CHECK(tmail_kept_token_carry(STR("other@example.org"), stand_in_read, &carried, &err) == status_ok && !carried);
+    CHECK(tmail_kept_token_carry(me, stand_in_read, &carried, &err) == status_ok && carried);
+    CHECK(stand_in.reads == 2);
     struct buf secret;
     buf_init(&secret, heap());
     bool found = false;
     CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
     CHECK(str_eq(buf_str(&secret), STR("made-up-refresh-token")));
-    // Kept in ix/secrets now: the entry isn't read again, and is left as it was.
     CHECK(tmail_kept_token_set(me, STR("a-newer-made-up-one"), &err) == status_ok);
-    CHECK(tmail_kept_token_carry(me, &carried, &err) == status_ok && !carried);
+    CHECK(tmail_kept_token_carry(me, stand_in_read, &carried, &err) == status_ok && !carried);
+    CHECK(stand_in.reads == 2);
     buf_clear(&secret);
     CHECK(tmail_kept_token_get(me, &secret, &found, &err) == status_ok && found);
     CHECK(str_eq(buf_str(&secret), STR("a-newer-made-up-one")));
-    struct buf left;
-    buf_init(&left, heap());
-    CHECK(platform_credential_read(buf_str(&target), &left, &found, &e) == status_ok && found);
-    tmail_secret_drop(&left);
-    CHECK(platform_credential_delete(buf_str(&target), &e) == status_ok);
     CHECK(tmail_kept_token_remove(me, &err) == status_ok);
     tmail_secret_drop(&secret);
-    buf_drop(&target);
 }
 
 int main(void) {

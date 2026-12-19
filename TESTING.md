@@ -28,8 +28,8 @@ the local commands.
 
 The sign-in and accounts tests (`secrets_test.c`) use ix/secrets on a saves folder of the test's
 own (`platform_saves_dir_for_test`, `secrets_for_test`), with the PC's chip left alone, so they run
-everywhere. The one carry-over from Credential Manager is tested under a made-up entry of its own,
-removed after; where there's no credential store (Linux, session 0 in CI) that test says SKIPPED.
+everywhere. The one carry-over from Credential Manager is tested through its reader seam with a stand-in that
+holds a made-up entry in memory: no test touches the PC's credential store.
 
 ## Isolated check
 

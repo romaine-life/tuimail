@@ -26,6 +26,7 @@
 #include "save.h"
 
 #include "platform/hand.h"
+#include "platform/system.h"
 #include "save/save.h"
 #include "save/save.inc"
 
@@ -728,7 +729,7 @@ static bool saved_carried(const struct tmail_app *app, str id) {
 // looked for once, kept in ix/secrets if there, and the account listed so it's never looked for again.
 // A read that failed is tried again at the next start.
 static void saved_carry_sign_ins(struct tmail_app *app) {
-    if (!app->keychain || app->demo) {
+    if (!app->keychain || app->demo || !platform_credential_store()) {
         return;
     }
     bool changed = false;
@@ -741,7 +742,7 @@ static void saved_carry_sign_ins(struct tmail_app *app) {
         }
         bool carried = false;
         struct tmail_err err;
-        if (tmail_kept_token_carry(id, &carried, &err) != status_ok) {
+        if (tmail_kept_token_carry(id, platform_credential_read, &carried, &err) != status_ok) {
             tmail_log_failed(STR("carrying the sign-in to ix's secrets"), i + 1, err.class);
             continue;
         }
