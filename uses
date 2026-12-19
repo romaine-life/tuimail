@@ -4,11 +4,11 @@ ix/base
 ix/auth-client
 # The release tag, for the log's start line and --version.
 ix/buildinfo
-# accounts.toml, settings.toml and the themes, read and written with ix/decl.
+# The accounts' TOML (from ix/secrets) and the themes, read with ix/decl.
 ix/decl
 # The command palette: fzt's search over the commands, through its host session.
 ix/fzt
-# The save, checkpointed for a release or a crash (src/saved.c, ORD-707).
+# The save, checkpointed for a release or a crash, and the settings changed (src/saved.c, ORD-707).
 ix/save
 # The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55).
 ix/language
