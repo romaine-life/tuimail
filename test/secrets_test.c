@@ -14,10 +14,8 @@
 #include "secrets/declare.h"
 
 // The accounts' secret, as tuimail declares it (src/secrets.c), to put made-up accounts there.
-#define SECRETS_PREFIX test
-#define SECRETS_APP "tuimail"
 #define TEST_SECRETS(ONE, EACH) ONE(accounts, "home/tuimail/accounts")
-SECRETS_DECLARE(TEST_SECRETS);
+SECRETS_DECLARE(test, "tuimail", TEST_SECRETS);
 
 #include "check.h"
 

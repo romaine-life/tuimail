@@ -30,12 +30,10 @@ void tmail_secret_drop(struct buf *secret) {
 // The secrets tuimail uses, from ix/secrets (its list, src/list.c, says where each comes from): the
 // accounts (an accounts.toml's text, which a birth brings from the wad) and each account's sign-in,
 // by the account's id (tmail_account_id), which tuimail keeps.
-#define SECRETS_PREFIX tmail
-#define SECRETS_APP "tuimail"
 #define TMAIL_SECRETS(ONE, EACH)                                                                               \
     ONE(accounts, "home/tuimail/accounts")                                                                     \
     EACH(refresh_token, "tuimail/refresh-token/")
-SECRETS_DECLARE(TMAIL_SECRETS);
+SECRETS_DECLARE(tmail, "tuimail", TMAIL_SECRETS);
 
 enum status tmail_secrets_check(struct error *err) {
     return secrets_check(tmail_secrets, err);
