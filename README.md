@@ -174,7 +174,7 @@ For Windows Terminal or Ghostty, which `auto` can't tell from `TERM`, set `notif
 
 ## AI agents (MCP)
 
-tuimail's [MCP](https://modelcontextprotocol.io) server answers on ix's own port, `http://127.0.0.1:9422/claude/mcp/tuimail`, and reaches your mail through the tuimail you have open. Nothing is started for an agent, nothing is kept in the server and nothing goes around tuimail: every request is checked, and every change is made by tuimail as your keys would make it.
+tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session ix runs at `/claude/mcp/tuimail`, over the session's own stream from the Claude service (ix has no port of its own), and reaches your mail through the tuimail you have open. Nothing is started for an agent, nothing is kept in the server and nothing goes around tuimail: every request is checked, and every change is made by tuimail as your keys would make it.
 
 **1. Turn it on.** In tuimail, `O`, then **Let AI agents read and sort your mail**. tuimail must be open for agents to reach your mail.
 
