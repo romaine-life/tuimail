@@ -357,8 +357,8 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
         return 1;
     }
     if (restart && moving.len > 0) {
-        // The world's move: this pane starts again on the new build.
-        enum status r = tmail_respawn_onto(buf_str(&moving), &err);
+        // The world's move: this pane starts tuimail again (the move brings the new build's).
+        enum status r = tmail_respawn_onto(&err);
         buf_drop(&moving);
         if (r != status_ok) {
             print_error(str_from(err.text));

@@ -149,15 +149,10 @@ void tmail_world_stop(struct tmail_world_moves *m) {
     ALLOC_DROP(alloc_heap(), m, 1);
 }
 
-// The new build's tuimail, as this one started: with no arguments.
-static void respawn_argv(str exe, struct lang_strs *argv) {
-    lang_strs_push(alloc_heap(), argv, exe);
-    lang_strs_push(alloc_heap(), argv, STR("tuimail"));
-}
-
-enum status tmail_respawn_onto(str exe, struct error *err) {
-    // Its pane's program ended and started again on the new build's words, by a call on the core (pane respawn -k's
-    // work) through the run's line.
+enum status tmail_respawn_onto(struct error *err) {
+    // Its pane's program ended and started again as tuimail itself, typed, as this one started (with no arguments),
+    // by a call on the core (pane respawn -k's work) through the run's line: [tuimail], never ix.exe's path (kb
+    // ix-names-concepts-not-words).
     const struct lang_world *app = lang_world_current();
     const struct lang_app_caller *caller = app != nullptr ? lang_world_app_caller(app) : nullptr;
     if (caller == nullptr || !caller->has_pane) {
@@ -165,7 +160,7 @@ enum status tmail_respawn_onto(str exe, struct error *err) {
         return status_failed;
     }
     struct lang_program program = {0};
-    respawn_argv(exe, &program.argv);
+    lang_strs_push(alloc_heap(), &program.argv, STR("tuimail"));
     struct sessions_call_error werr;
     enum status s = sessions_call_pane_respawn(sessions_core_line_current(), caller->pane, &program, false, &werr);
     lang_strs_drop(alloc_heap(), &program.argv);

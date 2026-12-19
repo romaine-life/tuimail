@@ -896,9 +896,10 @@ struct tmail_world_moves *tmail_world_follow(struct platform_queue *q);
 void tmail_world_stop(struct tmail_world_moves *m);
 // Whether a record's session_attached says a client is attached (absent: one is).
 bool tmail_world_attached_in(const struct lang_record *record);
-// Starts this pane again on the build whose ix.exe is exe: a typed PaneRespawn of the caller's
-// pane, which ends this process, so it returns only when the world refused.
-STATUS enum status tmail_respawn_onto(str exe, struct error *err);
+// Starts this pane again as the app, typed ([tuimail]): a typed PaneRespawn of the caller's pane,
+// which ends this process, so it returns only when the world refused. A pane runs the world's
+// build's app, so the new build's tuimail is the move's to start.
+STATUS enum status tmail_respawn_onto(struct error *err);
 
 // The entry (entry.c, lib.rs's run): tuimail with its arguments; what it prints, and its exit code
 // (0, 1 for an error said on stderr, TMAIL_RESTART_EXIT_CODE to restart onto a new release).
