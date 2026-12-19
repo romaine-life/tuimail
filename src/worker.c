@@ -322,8 +322,7 @@ void tmail_batch(struct tmail_request *first, struct platform_queue *queue, stru
 struct tmail_worker {
     _Atomic size_t refs;
     struct platform_mutex lock;
-    struct platform_cond cond;     // stopping wakes the watcher's pause after a change
-    struct retry_stop *stop;       // stopping ends the watcher's tries (wk_watch_plan)
+    struct retry_stop *stop;       // stopping ends the watcher's tries (wk_watch_plan) and its pause after a change
     bool stopped;
     bool watching;
     // The connections in use, the main one's and the watcher's: stopping shuts them down.
@@ -372,7 +371,6 @@ static void worker_unref(struct tmail_worker *w) {
     tmail_gate_unref(w->gate);
     tmail_credentials_unref(w->creds);
     netclient_tls_trust_free(w->trust);
-    platform_cond_finish(&w->cond);
     retry_stop_free(w->stop);
     platform_mutex_finish(&w->lock);
     ALLOC_DROP(alloc_heap(), w, 1);
@@ -380,8 +378,8 @@ static void worker_unref(struct tmail_worker *w) {
 
 // Every worker thread, counted, so the app (and a test) can wait for them to end.
 static struct platform_mutex wk_threads_lock = PLATFORM_MUTEX_INIT;
-static struct platform_cond wk_threads_cond;
-static bool wk_threads_cond_made;
+// Told as each ends; made with the first, and kept for the process's life (the count is a static's).
+static struct retry_ready *wk_threads_told;
 static size_t wk_threads;
 
 // A worker thread's last step: its reference let go, and it's counted out.
@@ -389,31 +387,36 @@ static void wk_thread_end(struct tmail_worker *w) {
     worker_unref(w);
     platform_mutex_lock(&wk_threads_lock);
     wk_threads--;
-    platform_cond_broadcast(&wk_threads_cond);
+    retry_ready_tell(wk_threads_told);
     platform_mutex_unlock(&wk_threads_lock);
 }
 
-bool tmail_workers_wait(uint64_t ms) {
-    uint64_t until = tmail_size_add(platform_timer_ms(), ms);
+// retry_ready_wait's check: every worker thread has ended.
+static bool wk_threads_ended(void *context) {
+    (void)context;
     platform_mutex_lock(&wk_threads_lock);
-    while (wk_threads > 0) {
-        uint64_t now = platform_timer_ms();
-        if (now >= until) {
-            break;
-        }
-        (void)platform_cond_wait_ms(&wk_threads_cond, &wk_threads_lock, until - now);
-    }
     bool ended = wk_threads == 0;
     platform_mutex_unlock(&wk_threads_lock);
     return ended;
 }
 
+bool tmail_workers_wait(uint64_t ms) {
+    platform_mutex_lock(&wk_threads_lock);
+    struct retry_ready *told = wk_threads_told;
+    platform_mutex_unlock(&wk_threads_lock);
+    if (told == nullptr) {
+        return true; // none ever started
+    }
+    struct error err;
+    return retry_ready_wait(told, STR("tuimail's workers' end"), ms, nullptr, wk_threads_ended, nullptr, &err) ==
+           status_ok;
+}
+
 // Starts run(w) on a thread of its own, let go; w is the thread's reference, let go if it can't start.
 static bool wk_thread_start(void (*run)(void *arg), struct tmail_worker *w, const char *name, struct error *e) {
     platform_mutex_lock(&wk_threads_lock);
-    if (!wk_threads_cond_made) {
-        platform_cond_init(&wk_threads_cond);
-        wk_threads_cond_made = true;
+    if (wk_threads_told == nullptr) {
+        wk_threads_told = retry_ready_new_on(alloc_process());
     }
     wk_threads++;
     platform_mutex_unlock(&wk_threads_lock);
@@ -435,18 +438,7 @@ static bool wk_stopped(struct tmail_worker *w) {
 
 // Waits ms, or less once the worker stops: false when it has.
 static bool wk_pause_ms(struct tmail_worker *w, uint64_t ms) {
-    uint64_t until = tmail_size_add(platform_timer_ms(), ms);
-    platform_mutex_lock(&w->lock);
-    while (!w->stopped) {
-        uint64_t now = platform_timer_ms();
-        if (now >= until) {
-            break;
-        }
-        (void)platform_cond_wait_ms(&w->cond, &w->lock, until - now);
-    }
-    bool going = !w->stopped;
-    platform_mutex_unlock(&w->lock);
-    return going;
+    return !wk_stopped(w) && retry_pause(w->stop, ms);
 }
 
 // The connection a thread is on (slot 0 the main one, 1 the watcher's), shut down at once when the
@@ -529,7 +521,6 @@ static struct tmail_worker *wk_worker_new(struct tmail_credentials *creds, struc
     struct tmail_worker *w = ALLOC_ZEROED(alloc_heap(), struct tmail_worker, 1);
     atomic_init(&w->refs, 1);
     platform_mutex_init(&w->lock);
-    platform_cond_init(&w->cond);
     w->stop = retry_stop_new();
     w->gate = gate;
     w->creds = tmail_credentials_ref(creds);
@@ -1339,7 +1330,6 @@ void tmail_worker_stop(struct tmail_worker *w) {
             tmail_conn_shutdown(w->conns[i]);
         }
     }
-    platform_cond_broadcast(&w->cond);
     platform_mutex_unlock(&w->lock);
     retry_stop_now(w->stop);
     if (w->requests != nullptr) {

@@ -22,6 +22,7 @@
 #include "platform/file.h"
 #include "platform/ipc.h"
 #include "platform/thread.h"
+#include "retry.h"
 
 #include <yyjson.h>
 
@@ -530,7 +531,7 @@ void tmail_agent_socket(str data_dir, bool demo, struct buf *out) {
 
 struct tmail_agent_reply {
     struct platform_mutex lock;
-    struct platform_cond changed;
+    struct retry_ready *changed; // told once it is answered or its asker gone
     atomic_size_t refs;
     bool answered;
     bool ok;
@@ -541,7 +542,7 @@ struct tmail_agent_reply {
 static struct tmail_agent_reply *reply_new(void) {
     struct tmail_agent_reply *r = ALLOC_ZEROED(alloc_heap(), struct tmail_agent_reply, 1);
     platform_mutex_init(&r->lock);
-    platform_cond_init(&r->changed);
+    r->changed = retry_ready_new();
     atomic_init(&r->refs, 2);
     buf_init(&r->text, alloc_heap());
     return r;
@@ -553,7 +554,7 @@ static void reply_answer(struct tmail_agent_reply *r, bool ok, str text) {
         r->answered = true;
         r->ok = ok;
         buf_put(&r->text, text);
-        platform_cond_broadcast(&r->changed);
+        retry_ready_tell(r->changed);
     }
     platform_mutex_unlock(&r->lock);
 }
@@ -593,7 +594,7 @@ static void reply_leave(struct tmail_agent_reply *r) {
     if (!r->answered) {
         r->gone = true;
     }
-    platform_cond_broadcast(&r->changed);
+    retry_ready_tell(r->changed);
     platform_mutex_unlock(&r->lock);
 }
 
@@ -602,9 +603,18 @@ void tmail_agent_reply_unref(struct tmail_agent_reply *r) {
         return;
     }
     buf_drop(&r->text);
-    platform_cond_finish(&r->changed);
+    retry_ready_free(r->changed);
     platform_mutex_finish(&r->lock);
     ALLOC_DROP(alloc_heap(), r, 1);
+}
+
+// retry_ready_wait's check: answered, or its asker gone.
+static bool reply_settled(void *context) {
+    struct tmail_agent_reply *r = context;
+    platform_mutex_lock(&r->lock);
+    bool settled = r->answered || r->gone;
+    platform_mutex_unlock(&r->lock);
+    return settled;
 }
 
 // --- Listening --------------------------------------------------------------------------------------------
@@ -716,15 +726,10 @@ static void serve(struct connection *c) {
         }
         struct tmail_agent_listener *l = c->l;
         l->sink.ask(l->sink.self, &request, reply);
-        uint64_t until = platform_timer_ms() + WAIT_ANSWER_MS;
+        struct error waited; // its end is no failure: what holds then is answered
+        (void)retry_ready_wait(reply->changed, STR("tuimail's answer"), WAIT_ANSWER_MS, nullptr, reply_settled, reply,
+                               &waited);
         platform_mutex_lock(&reply->lock);
-        while (!reply->answered && !reply->gone) {
-            uint64_t now = platform_timer_ms();
-            if (now >= until) {
-                break;
-            }
-            (void)platform_cond_wait_ms(&reply->changed, &reply->lock, until - now);
-        }
         if (reply->answered) {
             ok = reply->ok;
             buf_put(&text, buf_str(&reply->text));

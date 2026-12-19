@@ -18,8 +18,9 @@
 #include <string.h>
 
 #include "platform/core.h"
+#include "retry.h"
 
-// The first wait before connecting again, doubled each failure up to RETRY_MOST_MS.
+// The first wait before connecting again, doubled each failure up to RETRY_MOST_MS (ix/retry's pace).
 #define RETRY_FIRST_MS 1'000u
 #define RETRY_MOST_MS 60'000u
 
@@ -601,12 +602,12 @@ static void link_end_conn(struct tmail_session_link *l, struct link_hearing **he
 static void link_run(void *arg) {
     struct tmail_session_link *l = arg;
     struct link_hearing *hearing = nullptr;
-    uint64_t wait = RETRY_FIRST_MS;
-    uint64_t retry_at = platform_timer_ms();
+    // When it may connect again, asked each turn while the loop waits on its items: due at once.
+    struct retry_pace pace = {.first_ms = RETRY_FIRST_MS, .max_ms = RETRY_MOST_MS};
     struct tmail_link log = tmail_link_new(TMAIL_NO_ACCOUNT);
     struct link_item item;
     while (!atomic_load(&l->stopped)) {
-        if (l->conn == nullptr && platform_timer_ms() >= retry_at) {
+        if (l->conn == nullptr && retry_pace_due(&pace)) {
             // What was asked meanwhile is handled first, so registrations made at start are opened
             // by link_up.
             while (platform_queue_try_recv(l->items, &item)) {
@@ -619,7 +620,7 @@ static void link_run(void *arg) {
             struct tmail_err err;
             if (tmail_relay_connect(&l->address, l->tokens, l->cancel, sink, &l->conn, &err) == status_ok) {
                 tmail_link_back(&log);
-                wait = RETRY_FIRST_MS;
+                retry_pace_worked(&pace);
                 link_up(l);
             } else {
                 l->conn = nullptr;
@@ -632,8 +633,7 @@ static void link_run(void *arg) {
                            tmail_err_text(&err).ptr);
                 link_down(l, buf_str(&why));
                 buf_drop(&why);
-                retry_at = tmail_size_add(platform_timer_ms(), wait);
-                wait = wait * 2 < RETRY_MOST_MS ? wait * 2 : RETRY_MOST_MS;
+                retry_pace_failed(&pace);
             }
             continue;
         }
@@ -642,12 +642,11 @@ static void link_run(void *arg) {
                 break;
             }
         } else {
-            uint64_t now = platform_timer_ms();
-            enum platform_recv got = platform_queue_recv_ms(l->items, &item, retry_at > now ? retry_at - now : 0);
-            if (got == platform_recv_closed) {
+            enum retry_recv got = retry_queue_recv_until(l->items, &item, pace.at_ms, nullptr);
+            if (got == retry_recv_closed) {
                 break;
             }
-            if (got == platform_recv_timeout) {
+            if (got == retry_recv_time_up) {
                 continue;
             }
         }
@@ -667,7 +666,8 @@ static void link_run(void *arg) {
                 link_end_conn(l, &hearing);
                 tmail_link_failed(&log, STR("reaching the session"), TMAIL_CLASS(connection_lost));
                 link_down(l, STR("lost tuimail's session: connecting again"));
-                retry_at = tmail_size_add(platform_timer_ms(), RETRY_FIRST_MS);
+                // the first pause again, which a failure then grows from
+                retry_pace_after(&pace, RETRY_FIRST_MS);
             }
         } else {
             link_handle(l, &item);

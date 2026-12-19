@@ -10,6 +10,7 @@
 
 #include "decl.h"
 #include "platform.h"
+#include "retry.h"
 
 #include "records/records.h"
 #include "records/records.inc"
@@ -584,12 +585,32 @@ STATUS enum status tmail_store_open(struct house_host *host, struct tmail_store 
 }
 
 struct store_leads {
+    struct house_host *host;
     bool leads;
 };
 
 static void store_leads_on(void *ctx, struct house_node *node) {
     ((struct store_leads *)ctx)->leads = house_raft_role(house_node_raft(node)) == HOUSE_RAFT_LEADER;
 }
+
+// house tells no one when its election is over, so its own house is asked at a steady pace: one try.
+static enum retry_try store_leads_try(void *ctx, uint32_t attempt, struct error *err) {
+    (void)attempt;
+    struct store_leads *leads = ctx;
+    struct error e;
+    if (house_host_call(leads->host, store_leads_on, leads, &e) != status_ok) {
+        fault("tuimail's own house answers: %s", error_text(&e).ptr);
+    }
+    if (leads->leads) {
+        return retry_done;
+    }
+    error_set(err, "it doesn't lead yet");
+    return retry_again;
+}
+
+// Its first election: asked each millisecond for ten seconds at most, and the house used as it is after.
+static const struct retry_plan store_first_election = {
+    .what = STR("tuimail's own house's first election"), .limit_ms = 10000, .first_pause_ms = 1, .steady = true};
 
 void tmail_store_alone(struct tmail_store *out) {
     static uint32_t made;
@@ -616,16 +637,9 @@ void tmail_store_alone(struct tmail_store *out) {
         fault("tuimail's own house starts: %s", error_text(&e).ptr);
     }
     // It leads alone, once its first election is over.
-    uint64_t until = platform_timer_ms() + 10000;
-    struct store_leads leads = {0};
-    while (!leads.leads && platform_timer_ms() < until) {
-        if (house_host_call(out->host, store_leads_on, &leads, &e) != status_ok) {
-            fault("tuimail's own house answers: %s", error_text(&e).ptr);
-        }
-        if (!leads.leads) {
-            platform_retry_pause_ms(1);
-        }
-    }
+    struct store_leads leads = {.host = out->host};
+    struct error unled; // past its time it goes on as before: the records' declaration says what fails
+    (void)retry_run(&store_first_election, nullptr, store_leads_try, &leads, &unled);
     if (tmail_rec_records_declare(out->host, &e) != status_ok) {
         fault("tuimail's records are declared: %s", error_text(&e).ptr);
     }
