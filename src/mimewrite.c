@@ -296,12 +296,9 @@ static bool q_literal(bool phrase, uint8_t c) {
     return q_byte_len(phrase, c) == 1 && c != ' ';
 }
 
-static const char hex_upper[] = "0123456789ABCDEF";
-
 static void put_escaped(struct buf *out, uint8_t c) {
     buf_put_byte(out, '=');
-    buf_put_byte(out, hex_upper[(unsigned)c >> 4U]);
-    buf_put_byte(out, hex_upper[(unsigned)c & 15U]);
+    hex_encode_upper(out, (str){(const char *)&c, 1});
 }
 
 static void q_encode_byte(bool phrase, uint8_t c, struct buf *out) {
@@ -646,8 +643,7 @@ static void put_percent(struct buf *out, uint8_t c) {
         buf_put_byte(out, (char)c);
     } else {
         buf_put_byte(out, '%');
-        buf_put_byte(out, hex_upper[(unsigned)c >> 4U]);
-        buf_put_byte(out, hex_upper[(unsigned)c & 15U]);
+        hex_encode_upper(out, (str){(const char *)&c, 1});
     }
 }
 
