@@ -266,6 +266,62 @@ static void ix_secrets_keeps_a_sign_in_that_worked(void) {
     tmail_secret_drop(&secret);
 }
 
+// An account whose address is 80 bytes, far over the 42 a 64-byte secret's name left after
+// tuimail/refresh-token/: its sign-in is kept once a login with it worked, read back by its id (the
+// address in lower case), and forgotten. The address and token are made up.
+static void a_long_address_keeps_its_sign_in(void) {
+    struct buf address, id;
+    buf_init(&address, heap());
+    buf_init(&id, heap());
+    buf_put(&address, STR("Long.Made-Up.Account."));
+    while (address.len < 80 - 12) {
+        buf_put_byte(&address, 'x');
+    }
+    buf_put(&address, STR("@example.org"));
+    CHECK(address.len == 80);
+    struct tmail_account account;
+    tmail_account_init(&account, heap());
+    buf_drop(&account.email);
+    buf_init(&account.email, heap());
+    buf_put(&account.email, buf_str(&address));
+    set(&account.host, "outlook.office365.com");
+    account.auth = tmail_auth_oauth2;
+    set(&account.oauth_client_id, "my-app");
+    tmail_account_id(&account, &id);
+    CHECK(id.len == 80 && str_starts_with(buf_str(&id), STR("long.made-up.account.")));
+
+    struct tmail_err err;
+    struct buf secret;
+    buf_init(&secret, heap());
+    bool found = true;
+    CHECK(tmail_kept_token_get(buf_str(&id), &secret, &found, &err) == status_ok && !found);
+    struct tmail_credentials *creds = tmail_credentials_new(&account, true);
+    CHECK(tmail_credentials_uses_keychain(creds));
+    struct tmail_tokens t;
+    tokens(&t, "at");
+    tmail_credentials_set_tokens(creds, &t);
+    CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok);
+    tmail_credentials_unref(creds);
+    CHECK(tmail_kept_token_get(buf_str(&id), &secret, &found, &err) == status_ok && found);
+    CHECK(str_eq(buf_str(&secret), STR("rt")));
+    // Kept under its whole name, as any other account's.
+    struct buf name;
+    buf_init(&name, heap());
+    buf_put(&name, STR("tuimail/refresh-token/"));
+    buf_put(&name, buf_str(&id));
+    struct secrets_version version;
+    CHECK(secrets_look(buf_str(&name), &version) && version.number == 1);
+    CHECK(tmail_kept_token_remove(buf_str(&id), &err) == status_ok);
+    found = true;
+    CHECK(tmail_kept_token_get(buf_str(&id), &secret, &found, &err) == status_ok && !found);
+    CHECK(!secrets_look(buf_str(&name), &version));
+    decl_drop(&tmail_account_decl, &account);
+    tmail_secret_drop(&secret);
+    buf_drop(&name);
+    buf_drop(&id);
+    buf_drop(&address);
+}
+
 // A stand-in for Credential Manager, in memory: one made-up entry, and how often it was read. The
 // PC's own credential store is never touched.
 static struct {
@@ -323,6 +379,7 @@ int main(void) {
     the_declaration_holds_to_ix_secrets_list();
     the_accounts_come_from_ix_secrets();
     ix_secrets_keeps_a_sign_in_that_worked();
+    a_long_address_keeps_its_sign_in();
     a_credential_manager_sign_in_is_carried_once();
     secrets_for_test();
     return check_end("secrets");
