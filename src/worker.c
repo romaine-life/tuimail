@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "platform/core.h"
+#include "retry.h"
 
 // After a failed connection, requests fail at once for this long instead of each waiting to time out.
 #define OFFLINE_FOR_MS 20'000u
@@ -321,7 +322,8 @@ void tmail_batch(struct tmail_request *first, struct platform_queue *queue, stru
 struct tmail_worker {
     _Atomic size_t refs;
     struct platform_mutex lock;
-    struct platform_cond cond; // stopping wakes the watcher's pauses
+    struct platform_cond cond;     // stopping wakes the watcher's pause after a change
+    struct retry_stop *stop;       // stopping ends the watcher's tries (wk_watch_plan)
     bool stopped;
     bool watching;
     // The connections in use, the main one's and the watcher's: stopping shuts them down.
@@ -371,6 +373,7 @@ static void worker_unref(struct tmail_worker *w) {
     tmail_credentials_unref(w->creds);
     netclient_tls_trust_free(w->trust);
     platform_cond_finish(&w->cond);
+    retry_stop_free(w->stop);
     platform_mutex_finish(&w->lock);
     ALLOC_DROP(alloc_heap(), w, 1);
 }
@@ -527,6 +530,7 @@ static struct tmail_worker *wk_worker_new(struct tmail_credentials *creds, struc
     atomic_init(&w->refs, 1);
     platform_mutex_init(&w->lock);
     platform_cond_init(&w->cond);
+    w->stop = retry_stop_new();
     w->gate = gate;
     w->creds = tmail_credentials_ref(creds);
     w->trust = trust;
@@ -977,53 +981,76 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
     return status_ok;
 }
 
-// Waits on the inbox with IDLE on a connection of its own, reporting each change; connects again
-// after a failure, waiting longer each time.
-static void wk_watch_inbox(void *arg) {
-    struct tmail_worker *w = arg;
-    uint64_t wait = 15'000;
-    struct tmail_link link = tmail_link_new(tmail_credentials_number(w->creds));
-    while (!wk_stopped(w)) {
-        struct tmail_imap im;
-        struct tmail_err err;
-        enum status s = tmail_imap_login_with(w->creds, &w->incoming, &im, &err);
+// Waiting on the inbox, tried again through ix/retry: after a failure the next try waits longer
+// each time, from 15 seconds to 10 minutes. A watch that worked for longer than the first pause
+// begins a run of its own, so a connection lost after hours is made again at once.
+static const struct retry_plan wk_watch_plan = {
+    .what = STR("watching the inbox"),
+    .limit_ms = (uint64_t)60 * 60 * 1000, // then a new run
+    .first_pause_ms = 15'000,
+    .max_pause_ms = 600'000,
+};
+
+struct wk_watch {
+    struct tmail_worker *w;
+    struct tmail_link link;
+};
+
+// One watch: logs in, waits on the inbox with IDLE, reporting each change, until the connection
+// fails or the worker stops.
+static enum retry_try wk_watch_once(void *ctx, uint32_t attempt, struct error *err) {
+    (void)attempt;
+    struct wk_watch *watch = ctx;
+    struct tmail_worker *w = watch->w;
+    struct tmail_imap im;
+    struct tmail_err terr;
+    uint64_t up_since = 0;
+    enum status s = tmail_imap_login_with(w->creds, &w->incoming, &im, &terr);
+    if (s == status_ok) {
+        wk_using_conn(w, 1, im.conn);
+        struct tmail_imap_selected selected;
+        s = tmail_imap_examine(&im, STR("INBOX"), &selected, &terr);
         if (s == status_ok) {
-            wk_using_conn(w, 1, im.conn);
-            struct tmail_imap_selected selected;
-            s = tmail_imap_examine(&im, STR("INBOX"), &selected, &err);
-            if (s == status_ok) {
-                tmail_imap_selected_drop(&selected);
-                wait = 15'000;
-                tmail_link_back(&link);
-            }
-            while (s == status_ok) {
-                bool changed = false;
-                s = tmail_imap_idle(&im, IDLE_FOR_MS, &changed, &err);
-                if (s == status_ok && changed) {
-                    wk_emit_folder(w, tmail_event_changed, STR("INBOX"));
-                    // Changes come in bursts (a message, then its flags).
-                    if (!wk_pause_ms(w, 1000)) {
-                        break;
-                    }
+            tmail_imap_selected_drop(&selected);
+            up_since = platform_timer_ms();
+            tmail_link_back(&watch->link);
+        }
+        while (s == status_ok) {
+            bool changed = false;
+            s = tmail_imap_idle(&im, IDLE_FOR_MS, &changed, &terr);
+            if (s == status_ok && changed) {
+                wk_emit_folder(w, tmail_event_changed, STR("INBOX"));
+                // Changes come in bursts (a message, then its flags).
+                if (!wk_pause_ms(w, 1000)) {
+                    break;
                 }
             }
-            wk_using_conn(w, 1, nullptr);
-            tmail_imap_drop(&im);
         }
-        if (wk_stopped(w)) {
-            break;
-        }
-        if (s != status_ok) {
-            tmail_link_failed(&link, STR("watching the inbox"), err.class);
-            if (tmail_needs_password(&err)) {
-                // The worker asks for the password; this waits for it.
-                wait = 60'000;
-            }
-        }
-        if (!wk_pause_ms(w, wait)) {
-            break;
-        }
-        wait = wait * 2 < 600'000 ? wait * 2 : 600'000;
+        wk_using_conn(w, 1, nullptr);
+        tmail_imap_drop(&im);
+    }
+    if (wk_stopped(w)) {
+        error_set(err, "the account was closed");
+        return retry_refused;
+    }
+    if (s != status_ok) {
+        tmail_link_failed(&watch->link, STR("watching the inbox"), terr.class);
+    }
+    *err = terr.e;
+    if (up_since != 0 && platform_timer_ms() - up_since >= wk_watch_plan.first_pause_ms) {
+        return retry_done;
+    }
+    return retry_again;
+}
+
+// Waits on the inbox with IDLE on a connection of its own, reporting each change; connects again
+// after a failure (wk_watch_plan).
+static void wk_watch_inbox(void *arg) {
+    struct tmail_worker *w = arg;
+    struct wk_watch watch = {.w = w, .link = tmail_link_new(tmail_credentials_number(w->creds))};
+    while (!wk_stopped(w)) {
+        struct error err;
+        (void)retry_run(&wk_watch_plan, w->stop, wk_watch_once, &watch, &err);
     }
     wk_thread_end(w);
 }
@@ -1314,6 +1341,7 @@ void tmail_worker_stop(struct tmail_worker *w) {
     }
     platform_cond_broadcast(&w->cond);
     platform_mutex_unlock(&w->lock);
+    retry_stop_now(w->stop);
     if (w->requests != nullptr) {
         platform_queue_close(w->requests);
     }
