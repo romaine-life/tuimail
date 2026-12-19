@@ -6,8 +6,8 @@ Everything here goes through tuimail's agent tools (`search_messages`, `read_mes
 `mark_read`, `move_messages`, `mark_spam`, `unsubscribe`), so every change shows in the
 open tuimail and undoes with `z`.
 
-Ranking and counting across thousands of messages can read the cache (`tuimail.db` in the data
-folder) directly, opened read-only (`file:...?mode=ro`); every change still goes through the tools.
+Ranking and counting across thousands of messages goes through `search_messages` too: the cache is
+tuimail's records on ix's house now, not a file to open; every change goes through the tools.
 
 ## Catching up
 

@@ -10,8 +10,11 @@ ix/decl
 ix/fzt
 # The save, checkpointed for a release or a crash, and the settings changed (src/saved.c, ORD-707).
 ix/save
-# The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55).
+# The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55);
+# and the records it keeps (gen/records.c: the language's records generator, src/store.c).
 ix/language
+# The house its records are on: this PC's member (house_pc_host), and a house of its own in the tests.
+ix/house
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
 ix/logline
 # TLS to mail servers and HTTP's token requests (netclient_tls: mbedTLS, the system's certificates).
@@ -26,8 +29,6 @@ ix/serve
 # The accounts (home/tuimail/accounts) and each account's sign-in (tuimail/refresh-token/<id>), sealed and
 # the same on every PC (src/secrets.c, src/account.c).
 ix/secrets
-# tuimail.db, on the world's SQLite with its memory from ix/base's heap.
-ix/sqlite-world
 # Unicode's letters, digits and lower case, for tags.
 ix/pcre2-world
 # Colours, widths and the drawing.
@@ -37,8 +38,6 @@ ix/uniseg
 pcre2
 # fzt reads the palette's menu as YAML.
 libyaml
-# tuimail.db's SQLite.
-sqlite
 # PKCE's SHA-256 (netclient_crypto_start sets it up), and wiping secrets.
 mbedtls
 tomlc17

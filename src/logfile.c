@@ -240,7 +240,6 @@ static void log_class(struct log_fields *f, struct tmail_class c) {
         break;
     case tmail_class_store:
         name = STR("store");
-        key = STR("sqlite");
         break;
     case tmail_class_other:
         name = STR("other");

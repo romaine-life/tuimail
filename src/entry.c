@@ -5,6 +5,7 @@
 #include <one_copy.h>
 #include <stdatomic.h>
 
+#include "house_pc.h"
 #include "language.h"
 #include "platform.h"
 
@@ -276,19 +277,32 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     if (tmail_log_open(dir, accounts->len, &err) != status_ok) {
         buf_format(&unlogged, "%s: %s", TMAIL_LOG_FILE, err.text);
     }
-    struct buf db;
-    buf_init(&db, a);
-    platform_path_join(&db, dir, STR("tuimail.db"));
+    // The cache is tuimail's records on this PC's member of the house, waited for while ix starts.
     struct tmail_store store;
     struct tmail_err terr;
-    enum status opened = tmail_store_open(buf_str(&db), &store, &terr);
-    buf_drop(&db);
+    struct house_host *house = house_pc_host(30000, &err);
+    enum status opened = status_failed;
+    if (house == nullptr) {
+        tmail_fail_from(&terr, TMAIL_CLASS(store), &err);
+    } else {
+        opened = tmail_store_open(house, &store, &terr);
+    }
     if (opened != status_ok) {
         tmail_log_failed(STR("opening the cache"), TMAIL_NO_ACCOUNT, terr.class);
         print_error(tmail_err_text(&terr));
         decl_drop(&tmail_settings_decl, settings);
         buf_drop(&unlogged);
         return 1;
+    }
+    // The cache kept before the records, read in once; one that can't be is tried again next start.
+    struct buf old;
+    buf_init(&old, a);
+    platform_path_join(&old, dir, STR("tuimail.db"));
+    struct tmail_err imported;
+    bool import_failed = tmail_store_import_old(&store, buf_str(&old), &imported) != status_ok;
+    buf_drop(&old);
+    if (import_failed) {
+        tmail_log_failed(STR("importing the old cache"), TMAIL_NO_ACCOUNT, imported.class);
     }
     // Piped, or from a script: there'd be nothing to draw on. In the world's process it draws in its
     // pane, which has no terminal (tui_init_native says where).
@@ -314,6 +328,10 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
         buf_put(&note, buf_str(&warnings->items[0]));
     } else if (unlogged.len > 0) {
         buf_put(&note, buf_str(&unlogged));
+    }
+    if (note.len == 0 && import_failed) {
+        buf_format(&note, "%.*s: it's tried again at the next start", (int)tmail_err_text(&imported).len,
+                   tmail_err_text(&imported).ptr);
     }
     if (note.len > 0) {
         tmail_app_error(&app, buf_str(&note));

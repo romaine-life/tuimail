@@ -99,7 +99,7 @@ enum tmail_class_kind : uint8_t {
     tmail_class_agent,           // word: not-listening, not-yours or too-long
     tmail_class_keychain,
     tmail_class_palette,         // word: refused
-    tmail_class_store,           // number: SQLite's extended result code, if any
+    tmail_class_store,           // tuimail's records
     tmail_class_other,
 };
 

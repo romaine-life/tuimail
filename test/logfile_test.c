@@ -104,9 +104,9 @@ static void nothing_private_passes_in_any_error_a_server_can_word(void) {
     tmail_log_failure_line(STR("x"), TMAIL_NO_ACCOUNT, tmail_class_word(tmail_class_tls, STR("certificate")), &line);
     CHECK(str_eq(buf_str(&line), STR("error failed op=x class=tls kind=certificate")));
     buf_clear(&line);
-    // A SQLite failure is only its code.
-    tmail_log_failure_line(STR("x"), TMAIL_NO_ACCOUNT, tmail_class_number(tmail_class_store, 1), &line);
-    CHECK(str_eq(buf_str(&line), STR("error failed op=x class=store sqlite=1")));
+    // The store's failure is only its class.
+    tmail_log_failure_line(STR("x"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(store), &line);
+    CHECK(str_eq(buf_str(&line), STR("error failed op=x class=store")));
     buf_clear(&line);
     tmail_log_failure_line(STR("x"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(need_password), &line);
     CHECK(str_eq(buf_str(&line), STR("error failed op=x class=need-password")));

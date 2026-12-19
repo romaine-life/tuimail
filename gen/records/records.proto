@@ -1,0 +1,144 @@
+// What tuimail keeps between runs (src/store.c), as records on the house's log (ix/house, kb
+// c-world-house-records): each account's folders, the headers of their messages, the messages opened
+// (so they read offline), the deletes for good still to make, the addresses written to, and the
+// changes made, to undo. Every type is keyed by the key store.c gives it: an account and a folder
+// are each written as their length, a colon and their bytes, so any name keys exactly, and a UID as
+// ten digits, so a folder's messages list in UID order.
+syntax = "proto3";
+
+package tuimail;
+
+// tuimail.folder: an account's folder, keyed by the account and the folder's name.
+message Folder {
+  option (record) = true;
+  option (given_key) = true;
+  string account = 1;
+  string name = 2;      // the name on the server (modified UTF-7 for IMAP), used in commands
+  string shown = 3;
+  string delimiter = 4; // when has_delimiter
+  bool has_delimiter = 5;
+  string role = 6;      // "inbox", "drafts" ...; empty for none
+  bool selectable = 7;
+  // What's kept of its state on the server: every message with a UID from low to high is kept.
+  uint32 uidvalidity = 8;
+  uint32 low = 9;
+  uint32 high = 10;
+  uint32 unread = 11;
+  uint32 total = 12;
+}
+
+// tuimail.message: a message's headers and flags, keyed by its account, folder and UID.
+message Message {
+  option (record) = true;
+  option (given_key) = true;
+  // A folder's messages newest first: place is the folder's hash, then the date and the UID, each
+  // as fixed-width hex that sorts as the number does.
+  option (index) = "by-place field place";
+  // An account's messages newest first: the account's hash, then the date and the UID.
+  option (index) = "by-account field account_order";
+  // A moved message found again.
+  option (index) = "by-message-id field message_id";
+  string account = 1;
+  string folder = 2;
+  uint32 uid = 3;
+  string message_id = 4;
+  string in_reply_to = 5;
+  string refs = 6;
+  int64 date = 7;
+  string from_name = 8;
+  string from_addr = 9;
+  string to_list = 10;
+  string cc_list = 11;
+  string subject = 12;
+  bool attachments = 13;
+  bool seen = 14;
+  bool flagged = 15;
+  bool answered = 16;
+  bool draft = 17;
+  uint32 size = 18;
+  string preview = 19; // the start of its text, once it's been downloaded
+  string tags = 20;    // separated by spaces
+  string place = 21;
+  string account_order = 22;
+}
+
+// tuimail.body: a whole message kept, keyed as its headers are. One that fits is held here (parts
+// 0); a bigger one is in `parts` records of tuimail.body-part, written first, and is read only when
+// their bytes come to size and hash: what a crash left half-written is never shown.
+message Body {
+  option (record) = true;
+  option (given_key) = true;
+  bytes raw = 1;
+  uint32 parts = 2;
+  uint64 size = 3;
+  uint64 hash = 4; // FNV-1a over the whole message
+}
+
+// tuimail.body-part: a piece of a big message, keyed by its body's key and its number (five digits).
+message BodyPart {
+  option (record) = true;
+  option (given_key) = true;
+  bytes raw = 1;
+}
+
+// tuimail.pending-delete: a delete for good asked for and not yet confirmed by the server, keyed as
+// the message is: made again at the next start, so quitting (or a lost connection) never leaves a
+// message the user deleted on the server, or hidden there but kept.
+message PendingDelete {
+  option (record) = true;
+  option (given_key) = true;
+  string account = 1;
+  string folder = 2;
+  uint32 uidvalidity = 3;
+  uint32 uid = 4;
+}
+
+// tuimail.counter: a number never given twice: "change" for the changes' ids, and "local:" with an
+// account and a folder for the last UID a folder kept here has given, so a UID held (a change, an
+// agent's id, a question) can't come to mean another message.
+message Counter {
+  option (record) = true;
+  option (given_key) = true;
+  uint64 last = 1;
+}
+
+// tuimail.address: an address seen or written to, for completing To, Cc and Bcc, keyed by the
+// address in lower case.
+message Address {
+  option (record) = true;
+  option (given_key) = true;
+  string addr = 1;
+  string name = 2;
+  int64 used = 3; // how often written to
+  int64 last = 4; // Unix seconds
+}
+
+// A message a change changed.
+message Changed {
+  string account = 1;
+  string folder = 2;
+  uint32 uidvalidity = 3;
+  uint32 uid = 4;
+  string message_id = 5;
+  bool had = 6;
+  string moved_to = 7;
+  uint32 new_uid = 8;
+  uint32 moved_uidvalidity = 9;
+  uint32 moved_floor = 10;
+  uint32 size = 11;
+}
+
+// tuimail.change: a change made to mail, so it can be listed and undone, keyed by its id (twenty
+// digits). Nothing a message says is kept here: it's looked up in the cache to show.
+message Change {
+  option (record) = true;
+  option (given_key) = true;
+  int64 id = 1;
+  int64 at = 2;
+  string who = 3;
+  string kind = 4; // seen, flagged, tag or move
+  string tag = 5;
+  bool turned_on = 6;
+  bool undone = 7;
+  repeated Changed messages = 8;
+}

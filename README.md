@@ -224,7 +224,7 @@ tuimail's session is the house's one sign-in to each mail account, run on an alw
 - **Text from senders can't take over your terminal.** Control characters, escape sequences and direction-changing characters are taken out of everything shown, copied or notified.
 - **Attachments are handled with care.** File names are cleaned (no folders, no hidden extensions), files never overwrite one another, they're marked as downloaded from the internet, and only pictures, sound, video, PDF and plain text open without asking (Office files, archives, CSV and the rest ask first). Web links open only through your browser, and only `http` and `https`; the link list shows where each one really goes, with look-alike letters spelled out (`xn--`). `mailto` links and `U`'s addresses open here, as a message to write; `U`'s web page is shown before it opens.
 - **Pastes stay text.** A paste that arrives as keystrokes (as it always does on Windows) is never taken for commands, and a question that waits for `y` ignores one typed too soon.
-- **Local data is yours alone.** tuimail uses its data folder only if no one else can reach it; the cache (`tuimail.db`) overwrites what's deleted.
+- **Local data is yours alone.** tuimail uses its data folder only if no one else can reach it; the cache is records on ix's house, which every PC that shares it holds.
 - **The log holds no mail.** `tuimail.log` says what failed and when, in fixed words and numbers: never an address, subject, folder name, a server's wording, a token or a password.
 
 To report a problem, see [SECURITY.md](SECURITY.md).
@@ -238,7 +238,7 @@ Everything is in one folder on your machine (`tuimail --help` prints its path):
 | Windows | `%LOCALAPPDATA%\tuimail` |
 | Linux | `$XDG_DATA_HOME/tuimail`, else `~/.local/share/tuimail` |
 
-It holds `tuimail.db`: the cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. The accounts and sign-ins aren't in it: they're ix's secrets. Deleting the folder starts the cache afresh.
+The cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists are records on ix's house. A `tuimail.db` from before is read in at the next start and kept as `tuimail.db.imported`. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. The accounts and sign-ins aren't in it: they're ix's secrets.
 
 ### Where you were
 
@@ -279,7 +279,7 @@ Each difference from the Rust, kept or not, is listed on ORD-362.
 - [ix/tui](https://forgejo.romaine.life/ix/tui) for the screen, and [ix/fzt](https://forgejo.romaine.life/ix/fzt) for the command palette
 - [ix/netclient](https://forgejo.romaine.life/ix/netclient), with [mbedTLS](https://github.com/Mbed-TLS/mbedtls) and the system's certificates, for TLS and HTTP
 - IMAP, SMTP, MIME (reading and writing) and HTML to text written here, where the Rust used async-imap, mail-parser, mail-builder and html2text
-- [SQLite](https://sqlite.org) for the cache, [PCRE2](https://www.pcre.org) for tags' letters, and ix/decl for the accounts' TOML, ix/secrets for the accounts and sign-ins, ix/save for the settings, and ix/base for base64, UTF-8 and dates
+- ix/language's records on ix/house for the cache, [PCRE2](https://www.pcre.org) for tags' letters, and ix/decl for the accounts' TOML, ix/secrets for the accounts and sign-ins, ix/save for the settings, and ix/base for base64, UTF-8 and dates
 - The same themes and safety rules as [tuigram](https://github.com/erictran308/tuigram), [tuitube](https://github.com/erictran308/tuitube) and [tuimeta](https://github.com/erictran308/tuimeta)
 - Colors from [Catppuccin](https://catppuccin.com), [Tokyo Night](https://github.com/folke/tokyonight.nvim), [Dracula](https://draculatheme.com), [Gruvbox](https://github.com/morhetz/gruvbox), [Nord](https://www.nordtheme.com) and [Rosé Pine](https://rosepinetheme.com)
 

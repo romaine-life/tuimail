@@ -10,8 +10,8 @@
 #include "base/dates.h"
 #include "base/utf8.h"
 #include "decl.h"
+#include "house.h"
 #include "serve.h"
-#include "sqlite_world.h"
 #include "tui.h"
 
 // --- Sizes (size.c) -----------------------------------------------------------------------------
@@ -611,14 +611,14 @@ void tmail_forward(const struct tmail_parsed *parsed, str raw, const struct tmai
 // A draft saved earlier, to write on: its fields, text and attachments.
 void tmail_from_saved(const struct tmail_parsed *parsed, str raw, struct tmail_draft *out, struct allocator *a);
 
-// --- The cache (store.c): tuimail.db -------------------------------------------------------------
+// --- The cache (store.c): tuimail's records ------------------------------------------------------
 //
-// What tuimail keeps between runs, in tuimail.db (SQLite) in the data folder: each account's
-// folders, the headers of their messages, the messages opened (so they read offline), for POP3
-// accounts the mail itself, the addresses written to, and the changes made, to undo. It never leaves
-// this computer. Its tables and columns are the Rust's, so either opens the other's cache. Every
-// failure is classed as the store's, with SQLite's extended result code when it has one. Lists
-// given to fill are emptied first, and take a when they have no allocator yet.
+// What tuimail keeps between runs, as records on the house's log (gen/records/records.proto, ix/house):
+// each account's folders, the headers of their messages, the messages opened (so they read offline),
+// the deletes for good still to make, the addresses written to, and the changes made, to undo. Every
+// PC that shares the house holds them. Every failure is classed as the store's. Lists given to fill
+// are emptied first, and take a when they have no allocator yet. A write reads what it changes
+// first and is made again when another change got there in between.
 
 // Messages bigger than this aren't kept: they're fetched again to read.
 #define TMAIL_MAX_KEPT_BODY ((size_t)25 << 20U)
@@ -819,18 +819,48 @@ struct tmail_narrow {
 };
 
 struct tmail_store {
-    sqlite3 *db;
+    struct house_host *host;
+    struct buf own; // the folder of a house of its own (tmail_store_alone), removed at close; else empty
 };
 
-// The cache at path, made if missing (readable by its owner alone), not through a link, its
-// tables made or brought up to date, and changes past TMAIL_KEEP_CHANGES_FOR dropped.
-STATUS enum status tmail_store_open(str path, struct tmail_store *out, struct tmail_err *err);
-// A cache that lives only in memory: the demo's, and tests'.
-void tmail_store_in_memory(struct tmail_store *out);
+// The store on this PC's member of the house (house_pc_host): its types declared, and changes past
+// TMAIL_KEEP_CHANGES_FOR dropped.
+STATUS enum status tmail_store_open(struct house_host *host, struct tmail_store *out, struct tmail_err *err);
+// A store on a house of its own, one member in a new temporary folder: the tests'.
+void tmail_store_alone(struct tmail_store *out);
 void tmail_store_close(struct tmail_store *s);
-// The tables, as SQL; and what a cache made by an older tuimail lacks, added (for tests).
-extern const char tmail_store_schema[];
-STATUS enum status tmail_store_migrate(struct tmail_store *s, struct tmail_err *err);
+// The cache tuimail kept before the records (tuimail.db, SQLite's file), at path: while it's there it
+// is imported (tmail_store_import), then renamed tuimail.db.imported, with its log beside it. Nothing
+// when it isn't there. On failure it's left as it is, for the next start to import again.
+STATUS enum status tmail_store_import_old(struct tmail_store *s, str path, struct tmail_err *err);
+// Reads the old cache at path once, in order, and puts each folder, message, message kept, delete
+// still to make, address, folder kept here's last UID and change younger than TMAIL_KEEP_CHANGES_FOR
+// as records, many to a change; one already there stays as it is, so an import cut short is made
+// again whole.
+STATUS enum status tmail_store_import(struct tmail_store *s, str path, struct tmail_err *err);
+
+// The old cache read without SQLite (old_db.c): its file and its write-ahead log, read only.
+struct tmail_old_db;
+enum tmail_old_kind : uint8_t {
+    tmail_old_null,
+    tmail_old_int,
+    tmail_old_real,
+    tmail_old_text,
+    tmail_old_blob,
+};
+struct tmail_old_value {
+    enum tmail_old_kind kind;
+    int64_t i;
+    double r;
+    str s; // text or blob, good during the row's call
+};
+STATUS enum status tmail_old_db_open(str path, struct tmail_old_db **out, struct tmail_err *err);
+void tmail_old_db_close(struct tmail_old_db *db);
+// Each row of table in rowid order, with its rowid and its columns (those a row made before a column
+// was added lack it), until row returns false; *found false when there's no such table.
+typedef bool tmail_old_row_fn(void *ctx, int64_t rowid, const struct tmail_old_value *cols, size_t n);
+STATUS enum status tmail_old_db_rows(struct tmail_old_db *db, str table, tmail_old_row_fn *row, void *ctx, bool *found,
+                                     struct tmail_err *err);
 
 // Folders.
 STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struct tmail_folders *out,

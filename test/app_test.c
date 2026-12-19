@@ -7,7 +7,6 @@
 
 #include "check.h"
 #include "platform.h"
-#include "sqlite_world.h"
 
 // What the app last sent a worker (the Rust's test_sent's last).
 struct sent {
@@ -61,7 +60,7 @@ static void app_new(struct tmail_app *app) {
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
     struct tmail_store store;
-    tmail_store_in_memory(&store);
+    tmail_store_alone(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     tmail_app_init(app, a, &store, &settings, accounts.items, 1, false, nullptr, true);
@@ -618,7 +617,7 @@ static void marked_messages_are_tagged_together(void) {
     buf_clear(&accounts.items[1].email);
     buf_put(&accounts.items[1].email, STR("sam@home.example"));
     struct tmail_store store;
-    tmail_store_in_memory(&store);
+    tmail_store_alone(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     struct tmail_app app;
@@ -822,7 +821,7 @@ static void a_session_setting_that_cant_be_used_connects_nowhere(void) {
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
     struct tmail_store store;
-    tmail_store_in_memory(&store);
+    tmail_store_alone(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     if (settings.session.a == nullptr) {
@@ -1130,10 +1129,6 @@ int main(void) {
     struct error crypto;
     CHECK(netclient_crypto_start(&crypto) == status_ok);
     size_t before = alloc_live();
-    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
-    // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
-    // sqlite3_shutdown below.
-    sqlite_world_memory();
     the_inbox_opens_first_with_its_mail();
     reading_marks_read_and_keys_change_flags();
     delete_moves_to_trash_and_from_trash_asks_first();
@@ -1167,7 +1162,6 @@ int main(void) {
     keys_reach_fzt_as_it_names_them();
     without_the_session_there_is_no_archive_to_search();
     what_the_archive_has_comes_as_a_picker();
-    CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("app_test");
 }

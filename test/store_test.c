@@ -1,4 +1,5 @@
-// store.rs's tests carried over: tuimail.db in memory.
+// store.rs's tests carried over, on a house of the test's own; and the old cache (tuimail.db, made by the
+// SQLite store before the records) imported once.
 #include "../src/tmail.h"
 
 #include <stdio.h>
@@ -6,7 +7,7 @@
 
 #include "check.h"
 #include "platform.h"
-#include "sqlite_world.h"
+#include "records/records.h"
 
 static int64_t now_seconds(void) {
     return platform_unix_ms() / 1000;
@@ -95,7 +96,7 @@ static bool found_is(struct tmail_store *s, const char *query, const char *want)
 
 static void tags_are_kept_with_the_flags_and_found_by_tag_words(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     struct tmail_header h[3];
     static const char *const march[] = {"receipts", "work"};
@@ -130,49 +131,24 @@ static void tags_are_kept_with_the_flags_and_found_by_tag_words(void) {
     CHECK(ok(tmail_store_all_tags(&s, &account, 1, &all, alloc_heap(), &err), &err));
     CHECK(all.len == 0); // another account's are its own
     tmail_bufs_drop(&all);
-    // Read back checked: a cache changed by hand shows no bad tag. The escape is made at run time.
+    // Read back checked: a record changed by another shows no bad tag. The escape is made at run time.
     struct buf bad;
     buf_init(&bad, alloc_heap());
     buf_put(&bad, STR("ok Bad "));
     buf_put_byte(&bad, 0x1B);
     buf_put_byte(&bad, 'x');
-    sqlite3_stmt *st = nullptr;
-    CHECK(sqlite3_prepare_v2(s.db, "UPDATE messages SET tags = ?1 WHERE uid = 3", -1, &st, nullptr) == SQLITE_OK);
-    CHECK(sqlite3_bind_text(st, 1, bad.ptr, (int)bad.len, SQLITE_STATIC) == SQLITE_OK);
-    CHECK(sqlite3_step(st) == SQLITE_DONE);
-    sqlite3_finalize(st);
+    str key = STR("1:a5:INBOX0000000003");
+    struct tmail_rec_message r;
+    uint64_t version = 0;
+    struct error e;
+    CHECK(tmail_rec_message_get(s.host, alloc_heap(), key, &r, &version, &e) == status_ok && version != 0);
+    str kept = r.tags;
+    r.tags = buf_str(&bad);
+    CHECK(tmail_rec_message_put(s.host, key, &r, &version, nullptr, &e) == status_ok);
+    r.tags = kept;
+    tmail_rec_message_clear(alloc_heap(), &r);
     buf_drop(&bad);
     CHECK(tags_are(&s, 3, "ok"));
-    tmail_store_close(&s);
-}
-
-static void a_cache_made_before_tags_gets_them(void) {
-    struct tmail_store s = {0};
-    CHECK(sqlite3_open_v2(":memory:", &s.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK);
-    // The schema without the tags column.
-    str schema = str_from(tmail_store_schema);
-    str column = STR("    tags TEXT NOT NULL DEFAULT '',\n");
-    size_t at = 0;
-    while (at + column.len <= schema.len && !str_eq(str_slice(schema, at, column.len), column)) {
-        at++;
-    }
-    CHECK(at + column.len <= schema.len);
-    struct buf old;
-    buf_init(&old, alloc_heap());
-    buf_put(&old, str_slice(schema, 0, at));
-    buf_put(&old, str_slice(schema, at + column.len, schema.len - at - column.len));
-    buf_put_byte(&old, 0);
-    CHECK(sqlite3_exec(s.db, old.ptr, nullptr, nullptr, nullptr) == SQLITE_OK);
-    buf_drop(&old);
-    struct tmail_err err;
-    CHECK(ok(tmail_store_migrate(&s, &err), &err));
-    CHECK(ok(tmail_store_migrate(&s, &err), &err));
-    struct tmail_header h;
-    static const char *const work[] = {"work"};
-    tagged(&h, 1, "Hi", work, 1);
-    CHECK(ok(tmail_store_add_headers(&s, STR("a"), STR("INBOX"), &h, 1, &err), &err));
-    tmail_header_drop(&h);
-    CHECK(tags_are(&s, 1, "work"));
     tmail_store_close(&s);
 }
 
@@ -209,7 +185,7 @@ static size_t changes_kept(struct tmail_store *s, size_t limit) {
 
 static void changes_are_kept_newest_first_for_a_while(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     int64_t day = (int64_t)24 * 3600;
     int64_t now = now_seconds();
@@ -287,7 +263,7 @@ static uint32_t add_local(struct tmail_store *s, const char *account, const char
 
 static void a_folder_kept_here_never_gives_a_uid_twice(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     str raw = STR("From: a@b.c\r\nMessage-ID: <x@y>\r\n\r\nhi\r\n");
     uint32_t one = add_local(&s, "a", "Trash", raw);
@@ -309,7 +285,7 @@ static void a_folder_kept_here_never_gives_a_uid_twice(void) {
 
 static void folders_are_kept_in_the_sidebars_order_and_gone_ones_removed(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     struct tmail_folder f[4];
     folder(&f[0], "Work", tmail_folder_none);
@@ -344,7 +320,7 @@ static void folders_are_kept_in_the_sidebars_order_and_gone_ones_removed(void) {
 
 static void messages_come_newest_first_and_flags_update_in_place(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     struct tmail_header h[2];
     header(&h[0], 1, "old", 100);
@@ -393,7 +369,7 @@ static size_t searched(struct tmail_store *s, const char *folder_name, const cha
 
 static void bodies_give_a_preview_and_search_finds_words_anywhere(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     struct tmail_header h;
     header(&h, 5, "Quarterly report", 1);
@@ -430,7 +406,7 @@ static void bodies_give_a_preview_and_search_finds_words_anywhere(void) {
 // store.rs's local_folders_number_their_mail_and_remember_pop_ids, without POP3's ids (ORD-362).
 static void local_folders_number_their_mail(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     str raw = STR("From: bob@example.org\r\nSubject: hi\r\n\r\nyo\r\n");
     uint32_t one = add_local(&s, "p", "INBOX", raw);
@@ -486,7 +462,7 @@ static size_t completions(struct tmail_store *s, const char *prefix) {
 
 static void addresses_complete_by_address_or_name(void) {
     struct tmail_store s;
-    tmail_store_in_memory(&s);
+    tmail_store_alone(&s);
     struct tmail_err err;
     struct tmail_addr both[2];
     addr(&both[0], "Alice Rivera", "Alice@Example.com");
@@ -509,16 +485,306 @@ static void addresses_complete_by_address_or_name(void) {
     tmail_store_close(&s);
 }
 
+// A message past the house's entry is kept in parts, read back whole; one kept smaller after it
+// leaves no part behind.
+static void a_big_message_is_kept_in_parts_and_read_whole(void) {
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    struct buf big;
+    buf_init(&big, alloc_heap());
+    buf_put(&big, STR("Subject: big\r\n\r\n"));
+    for (uint32_t i = 0; big.len < ((size_t)3 << 20U); i++) {
+        buf_format(&big, "%08u some words to fill the message out past the house's limit\r\n", i);
+    }
+    CHECK(ok(tmail_store_save_body(&s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
+    struct buf got;
+    buf_init(&got, alloc_heap());
+    bool found = false;
+    CHECK(ok(tmail_store_body(&s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&got), buf_str(&big)));
+    // A part another changed: the body isn't read, rather than read wrong.
+    struct tmail_rec_body_part part;
+    uint64_t version = 0;
+    struct error e;
+    str part_key = STR("1:a5:INBOX000000000900001");
+    CHECK(tmail_rec_body_part_get(s.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version != 0);
+    tmail_rec_body_part_clear(alloc_heap(), &part);
+    struct tmail_rec_body_part changed = {.raw = STR("not the same")};
+    CHECK(tmail_rec_body_part_put(s.host, part_key, &changed, &version, nullptr, &e) == status_ok);
+    buf_clear(&got);
+    CHECK(ok(tmail_store_body(&s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
+    CHECK(!found && got.len == 0);
+    // Kept small again: its parts go.
+    CHECK(ok(tmail_store_save_body(&s, STR("a"), STR("INBOX"), 9, STR("small"), &err), &err));
+    CHECK(ok(tmail_store_body(&s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&got), STR("small")));
+    CHECK(tmail_rec_body_part_get(s.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
+    tmail_rec_body_part_clear(alloc_heap(), &part);
+    // Removed with its message, parts and all.
+    CHECK(ok(tmail_store_save_body(&s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
+    uint32_t nine = 9;
+    CHECK(ok(tmail_store_remove(&s, STR("a"), STR("INBOX"), &nine, 1, &err), &err));
+    buf_clear(&got);
+    CHECK(ok(tmail_store_body(&s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
+    CHECK(!found);
+    CHECK(tmail_rec_body_part_get(s.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
+    tmail_rec_body_part_clear(alloc_heap(), &part);
+    buf_drop(&got);
+    buf_drop(&big);
+    tmail_store_close(&s);
+}
+
+// ---- the old cache: made by the SQLite store (tuimail before the records) with made-up mail ------
+//
+// old_store/tuimail.db was closed, so it's whole; old_store/wal.db was copied while open, the changes
+// and addresses still in its log (wal.db-wal) alone. Both hold the same: accounts nelson@example.org
+// (INBOX with 300 messages, Sent Items, Archive/2024, a folder kept here) and work@example.com.
+
+static const unsigned char old_db[] = {
+#embed "old_store/tuimail.db"
+};
+static const unsigned char wal_db[] = {
+#embed "old_store/wal.db"
+};
+static const unsigned char wal_log[] = {
+#embed "old_store/wal.db-wal"
+};
+
+#define OLD_A "nelson@example.org"
+#define OLD_B "work@example.com"
+
+// A new folder for an old cache, its path into db.
+static void old_place(struct buf *dir, struct buf *db, const char *name) {
+    struct buf temp;
+    buf_init(&temp, alloc_heap());
+    platform_temp_dir(&temp);
+    struct buf leaf;
+    buf_init(&leaf, alloc_heap());
+    buf_format(&leaf, "tuimail-old-%s-%u", name, (unsigned)platform_process_id());
+    buf_init(dir, alloc_heap());
+    platform_path_join(dir, buf_str(&temp), buf_str(&leaf));
+    struct error e;
+    (void)platform_dir_remove_all(buf_str(dir), &e);
+    CHECK(platform_dir_create_all(buf_str(dir), &e) == status_ok);
+    buf_init(db, alloc_heap());
+    platform_path_join(db, buf_str(dir), STR("tuimail.db"));
+    buf_drop(&leaf);
+    buf_drop(&temp);
+}
+
+static void old_write(str path, const char *suffix, const unsigned char *bytes, size_t n) {
+    struct buf p;
+    buf_init(&p, alloc_heap());
+    buf_put(&p, path);
+    buf_put(&p, str_from(suffix));
+    struct error e;
+    CHECK(platform_file_write(buf_str(&p), (str){(const char *)bytes, n}, &e) == status_ok);
+    buf_drop(&p);
+}
+
+static bool old_there(str path, const char *suffix) {
+    struct buf p;
+    buf_init(&p, alloc_heap());
+    buf_put(&p, path);
+    buf_put(&p, str_from(suffix));
+    bool there = platform_is_file(buf_str(&p));
+    buf_drop(&p);
+    return there;
+}
+
+// What the made-up cache holds, read back from the records.
+static void old_cache_is_there(struct tmail_store *s) {
+    struct tmail_err err;
+    struct tmail_folders folders = {0};
+    CHECK(ok(tmail_store_folders(s, STR(OLD_A), &folders, alloc_heap(), &err), &err));
+    CHECK(folders.len == 3);
+    if (folders.len == 3) {
+        CHECK(str_eq(buf_str(&folders.items[0].name), STR("INBOX")) && folders.items[0].role == tmail_folder_inbox &&
+              folders.items[0].has_delimiter && str_eq(buf_str(&folders.items[0].delimiter), STR("/")) &&
+              folders.items[0].unread == 5 && folders.items[0].total == 300);
+        CHECK(str_eq(buf_str(&folders.items[1].name), STR("Sent Items")) &&
+              folders.items[1].role == tmail_folder_sent && !folders.items[1].has_delimiter);
+        CHECK(str_eq(buf_str(&folders.items[2].name), STR("Archive/2024")) && !folders.items[2].selectable);
+    }
+    tmail_folders_drop(&folders);
+    struct tmail_known known;
+    CHECK(ok(tmail_store_known(s, STR(OLD_A), STR("INBOX"), &known, &err), &err));
+    CHECK(known.uidvalidity == 7 && known.low == 1 && known.high == 300);
+    // Every message, newest first, as the SQLite store kept them.
+    struct tmail_messages list = {0};
+    CHECK(ok(tmail_store_messages(s, STR(OLD_A), STR("INBOX"), 1000, &list, alloc_heap(), &err), &err));
+    CHECK(list.len == 300);
+    if (list.len == 300) {
+        CHECK(list.items[0].uid == 300 && str_eq(buf_str(&list.items[0].summary.subject), STR("Message 300")));
+        CHECK(list.items[299].uid == 1 && str_eq(buf_str(&list.items[299].preview), STR("Preview of 1")));
+        const struct tmail_message *m = &list.items[300 - 50];
+        CHECK(m->uid == 50 && m->flags.flagged && m->flags.tags.len == 2 && m->size == 1050 &&
+              str_eq(buf_str(&m->summary.from.addr), STR("s50@example.net")) &&
+              str_eq(buf_str(&m->summary.in_reply_to), STR("m49@example.net")) &&
+              m->summary.date == 1700000000 + 50 * 60);
+        CHECK(!list.items[300 - 3].flags.seen && list.items[300 - 7].summary.attachments);
+    }
+    tmail_messages_drop(&list);
+    uint32_t unread = 0;
+    uint32_t total = 0;
+    CHECK(ok(tmail_store_count(s, STR(OLD_A), STR("INBOX"), &unread, &total, &err), &err));
+    CHECK(unread == 100 && total == 300);
+    CHECK(ok(tmail_store_messages(s, STR(OLD_A), STR("Sent Items"), 10, &list, alloc_heap(), &err), &err));
+    CHECK(list.len == 2);
+    CHECK(ok(tmail_store_messages(s, STR(OLD_B), STR("INBOX"), 10, &list, alloc_heap(), &err), &err));
+    CHECK(list.len == 1 && str_eq(buf_str(&list.items[0].summary.subject), STR("Work one")));
+    tmail_messages_drop(&list);
+    // The messages kept: one on its page, one over many overflow pages, the other account's.
+    struct buf body;
+    buf_init(&body, alloc_heap());
+    bool found = false;
+    CHECK(ok(tmail_store_body(s, STR(OLD_A), STR("INBOX"), 1, &body, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&body), STR("Subject: Message 1\r\n\r\nhello\r\n")));
+    struct buf want;
+    buf_init(&want, alloc_heap());
+    buf_put(&want, STR("Subject: Message 2\r\n\r\n"));
+    for (uint32_t i = 0; i < 1500; i++) {
+        buf_format(&want, "line %05u of the long message, with some words in it\r\n", i);
+    }
+    buf_clear(&body);
+    CHECK(ok(tmail_store_body(s, STR(OLD_A), STR("INBOX"), 2, &body, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&body), buf_str(&want)));
+    buf_clear(&body);
+    CHECK(ok(tmail_store_body(s, STR(OLD_B), STR("INBOX"), 1, &body, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&body), STR("Subject: Work one\r\n\r\nwork\r\n")));
+    buf_drop(&want);
+    buf_drop(&body);
+    // The deletes for good still to make.
+    struct tmail_pending_deletes deletes = {0};
+    CHECK(ok(tmail_store_pending_deletes(s, STR(OLD_A), &deletes, alloc_heap(), &err), &err));
+    CHECK(deletes.len == 1 && deletes.items[0].uidvalidity == 7 && deletes.items[0].uids.len == 2 &&
+          deletes.items[0].uids.items[0] == 299 && deletes.items[0].uids.items[1] == 300);
+    tmail_pending_deletes_drop(&deletes);
+    // The addresses, as written to and seen.
+    CHECK(first_is(s, "riv", false, "Alice Rivera"));
+    CHECK(first_is(s, "riv", true, "alice@example.com"));
+    CHECK(first_is(s, "bo", false, "Bob"));
+    // The changes still young: the oldest went; the move undone, by its agent.
+    struct tmail_changes changes = {0};
+    CHECK(ok(tmail_store_changes(s, 10, &changes, alloc_heap(), &err), &err));
+    CHECK(changes.len == 3);
+    if (changes.len == 3) {
+        CHECK(changes.items[0].id == 4 && changes.items[0].what == tmail_what_seen &&
+              str_eq(buf_str(&changes.items[0].messages.items[0].account), STR(OLD_B)));
+        const struct tmail_change *move = &changes.items[1];
+        CHECK(move->id == 3 && move->what == tmail_what_move && move->undone &&
+              str_eq(buf_str(&move->who), STR("agent-x")) && move->messages.len == 1);
+        if (move->messages.len == 1) {
+            const struct tmail_changed *m = &move->messages.items[0];
+            CHECK(m->uid == 5 && m->uidvalidity == 7 && str_eq(buf_str(&m->moved_to), STR("Archive/2024")) &&
+                  m->moved_uidvalidity == 11 && m->moved_floor == 40 && m->size == 1005 &&
+                  str_eq(buf_str(&m->message_id), STR("m5@example.net")));
+        }
+        CHECK(changes.items[2].id == 2 && changes.items[2].what == tmail_what_tag && changes.items[2].on &&
+              str_eq(buf_str(&changes.items[2].tag), STR("work")));
+    }
+    tmail_changes_drop(&changes);
+}
+
+// What comes after it, as the old cache would have given it: the next id past the old cache's, and
+// the folder kept here's next UID past the one it gave and took away.
+static void old_cache_goes_on(struct tmail_store *s) {
+    struct tmail_err err;
+    struct tmail_change c;
+    a_change(&c, now_seconds(), OLD_A);
+    int64_t id = 0;
+    CHECK(ok(tmail_store_add_change(s, &c, now_seconds(), &id, &err), &err));
+    CHECK(id == 5);
+    tmail_change_drop(&c);
+    CHECK(add_local(s, OLD_A, "Local", STR("Subject: Local 4\r\n\r\nx\r\n")) == 4);
+}
+
+static void the_old_cache_is_imported_once_whole(void) {
+    struct buf dir;
+    struct buf db;
+    old_place(&dir, &db, "whole");
+    old_write(buf_str(&db), "", old_db, sizeof old_db);
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    CHECK(ok(tmail_store_import_old(&s, buf_str(&db), &err), &err));
+    CHECK(!old_there(buf_str(&db), "") && old_there(buf_str(&db), ".imported"));
+    old_cache_is_there(&s);
+    // Imported again (a start cut short before its rename): nothing twice, nothing put back over.
+    struct buf again;
+    buf_init(&again, alloc_heap());
+    buf_put(&again, buf_str(&db));
+    buf_put(&again, STR(".imported"));
+    CHECK(ok(tmail_store_set_preview(&s, STR(OLD_A), STR("INBOX"), 2, STR("changed since"), &err), &err));
+    CHECK(ok(tmail_store_import(&s, buf_str(&again), &err), &err));
+    old_cache_is_there(&s);
+    struct tmail_message m;
+    bool found = false;
+    CHECK(ok(tmail_store_message(&s, STR(OLD_A), STR("INBOX"), 2, &m, &found, alloc_heap(), &err), &err));
+    CHECK(found && str_eq(buf_str(&m.preview), STR("changed since")));
+    if (found) {
+        tmail_message_drop(&m);
+    }
+    // With nothing there, the next start does nothing.
+    CHECK(ok(tmail_store_import_old(&s, buf_str(&db), &err), &err));
+    old_cache_goes_on(&s);
+    buf_drop(&again);
+    tmail_store_close(&s);
+    struct error e;
+    (void)platform_dir_remove_all(buf_str(&dir), &e);
+    buf_drop(&db);
+    buf_drop(&dir);
+}
+
+static void the_old_cache_s_log_is_read_too(void) {
+    struct buf dir;
+    struct buf db;
+    old_place(&dir, &db, "log");
+    old_write(buf_str(&db), "", wal_db, sizeof wal_db);
+    old_write(buf_str(&db), "-wal", wal_log, sizeof wal_log);
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    CHECK(ok(tmail_store_import_old(&s, buf_str(&db), &err), &err));
+    CHECK(!old_there(buf_str(&db), "") && !old_there(buf_str(&db), "-wal"));
+    CHECK(old_there(buf_str(&db), ".imported") && old_there(buf_str(&db), ".imported-wal"));
+    old_cache_is_there(&s);
+    old_cache_goes_on(&s);
+    tmail_store_close(&s);
+    struct error e;
+    (void)platform_dir_remove_all(buf_str(&dir), &e);
+    buf_drop(&db);
+    buf_drop(&dir);
+}
+
+static void an_old_cache_that_cant_be_read_is_left_for_the_next_start(void) {
+    struct buf dir;
+    struct buf db;
+    old_place(&dir, &db, "damaged");
+    // Its first pages, the rest cut off: the tables' pages are past its end.
+    old_write(buf_str(&db), "", old_db, 4096 * 2);
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    CHECK(tmail_store_import_old(&s, buf_str(&db), &err) == status_failed);
+    CHECK(old_there(buf_str(&db), "") && !old_there(buf_str(&db), ".imported"));
+    // Not SQLite's at all.
+    old_write(buf_str(&db), "", (const unsigned char *)"not a database", 14);
+    CHECK(tmail_store_import_old(&s, buf_str(&db), &err) == status_failed);
+    CHECK(old_there(buf_str(&db), ""));
+    tmail_store_close(&s);
+    struct error e;
+    (void)platform_dir_remove_all(buf_str(&dir), &e);
+    buf_drop(&db);
+    buf_drop(&dir);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
     size_t before = alloc_live();
-    // SQLite starts in sqlite_world_memory, inside what's counted: what it keeps until it's shut
-    // down (its cipher's VFS and lock, its page cache's start, its mutexes) goes back at the
-    // sqlite3_shutdown below.
-    sqlite_world_memory();
     tags_are_kept_with_the_flags_and_found_by_tag_words();
-    a_cache_made_before_tags_gets_them();
     changes_are_kept_newest_first_for_a_while();
     a_folder_kept_here_never_gives_a_uid_twice();
     folders_are_kept_in_the_sidebars_order_and_gone_ones_removed();
@@ -526,8 +792,10 @@ int main(void) {
     bodies_give_a_preview_and_search_finds_words_anywhere();
     local_folders_number_their_mail();
     addresses_complete_by_address_or_name();
-    // SQLite keeps some of what it grabs (its page cache's start, its mutexes) until it's shut down.
-    CHECK(sqlite3_shutdown() == SQLITE_OK);
+    a_big_message_is_kept_in_parts_and_read_whole();
+    the_old_cache_is_imported_once_whole();
+    the_old_cache_s_log_is_read_too();
+    an_old_cache_that_cant_be_read_is_left_for_the_next_start();
     CHECK(alloc_live() == before);
     return check_end("store_test");
 }

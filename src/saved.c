@@ -1,7 +1,7 @@
 // tuimail's save (ORD-707, ORD-692; kb c-world-app-save-in-the-language), declared in gen/save/:
 // where the person was and what they were writing, which nothing else keeps, and the settings
 // changed on the settings tab (Settings, whose defaults are declared there). The mail and the
-// folders are in tuimail.db and the accounts in ix/secrets, and a start reads them again; what's
+// folders are in tuimail's records and the accounts in ix/secrets, and a start reads them again; what's
 // here is the place, the focus, the list's cursor and marks, the search, the sidebar, the message
 // open in the reader and the message being written.
 //

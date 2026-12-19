@@ -13,7 +13,6 @@
 #include "platform.h"
 #include "platform/hand.h"
 #include "save/save.h"
-#include "sqlite_world.h"
 
 // --- The kit --------------------------------------------------------------------------------------
 
@@ -112,7 +111,7 @@ static void app_new(struct tmail_app *app) {
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
     struct tmail_store store;
-    tmail_store_in_memory(&store);
+    tmail_store_alone(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     tmail_app_init(app, a, &store, &settings, accounts.items, 1, false, nullptr, true);
@@ -492,7 +491,6 @@ int main(void) {
     the_checkpoint();
     a_setting_changed_is_kept();
     the_agent_listener_goes_across_a_release();
-    CHECK(sqlite3_shutdown() == SQLITE_OK);
     CHECK(alloc_live() == before);
     return check_end("saved_test");
 }
