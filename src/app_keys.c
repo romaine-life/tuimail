@@ -2,6 +2,8 @@
 // questions), the sidebar's rows, and the folders' names and order.
 #include "app.h"
 
+#include "base/utf8.h"
+
 #include <stdlib.h>
 
 #include "platform/core.h"
@@ -966,7 +968,7 @@ static void on_paste(struct tmail_app *app, str pasted) {
         buf_drop(&line);
         return;
     }
-    pasted = tmail_first_chars(pasted, (size_t)4 << 20);
+    pasted = utf8_prefix(pasted, (size_t)4 << 20);
     struct tmail_prompt *p = app->prompt;
     if (p == nullptr) {
         tmail_app_composer_paste(app, pasted);

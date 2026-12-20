@@ -3,6 +3,7 @@
 // heard from.
 #include "app.h"
 #include "base/ascii.h"
+#include "base/utf8.h"
 
 #include "decl.h"
 #include "tmail.h"
@@ -337,7 +338,7 @@ void tmail_composer_paste(struct tmail_composer *c, str pasted) {
     size_t max = is_body ? COMPOSER_MAX_BODY : COMPOSER_MAX_FIELD;
     size_t have = composer_chars(input);
     size_t room = have >= max ? 0 : max - have;
-    str cut = tmail_first_chars(pasted, room);
+    str cut = utf8_prefix(pasted, room);
     struct buf cleaned;
     buf_init(&cleaned, c->a);
     if (is_body) {

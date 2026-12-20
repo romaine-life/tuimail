@@ -2,6 +2,8 @@
 // bodies, file names) comes from its sender. text.rs, ported.
 #include "tmail.h"
 
+#include "base/utf8.h"
+
 #include "decl.h"
 #include "tui.h"
 #include "uniseg.h"
@@ -65,14 +67,6 @@ void tmail_clean(str text, struct buf *out) {
     }
 }
 
-str tmail_first_chars(str text, size_t n) {
-    size_t at = 0;
-    for (size_t i = 0; i < n && at < text.len; i++) {
-        (void)utf8_next(text, &at);
-    }
-    return str_slice(text, 0, at);
-}
-
 str tmail_trim(str text) {
     size_t start = text.len;
     size_t end = 0;
@@ -102,7 +96,7 @@ static size_t text_char_count(str text) {
 void tmail_one_line(str text, size_t max, struct buf *out) {
     // Cut first, so a huge header costs nothing more to clean.
     size_t first = max > SIZE_MAX / 8 ? SIZE_MAX : max * 8;
-    str cut = tmail_first_chars(text, first < 256 ? 256 : first);
+    str cut = utf8_prefix(text, first < 256 ? 256 : first);
     struct buf cleaned;
     buf_init(&cleaned, alloc_heap());
     tmail_clean(cut, &cleaned);
@@ -126,7 +120,7 @@ void tmail_one_line(str text, size_t max, struct buf *out) {
     }
     str l = buf_str(&line);
     if (text_char_count(l) > max) {
-        buf_put(out, tmail_first_chars(l, max == 0 ? 0 : max - 1));
+        buf_put(out, utf8_prefix(l, max == 0 ? 0 : max - 1));
         buf_put(out, STR("…"));
     } else {
         buf_put(out, l);

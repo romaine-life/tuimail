@@ -2,6 +2,8 @@
 // real UI on them, is chunk 11's.
 #include "app.h"
 
+#include <sessions/commands.h>
+
 #include "platform/core.h"
 
 // A string field's text: a default left it owning nothing.
@@ -122,16 +124,6 @@ static const struct demo_message inbox[] = {
      "From Monday the standup is at 9:30, same room.\n\nJonas", {0}, {{0}}, READ},
 };
 
-// text with each \n made \r\n, appended.
-static void crlf(str text, struct buf *out) {
-    for (size_t i = 0; i < text.len; i++) {
-        if (text.ptr[i] == '\n') {
-            buf_put_byte(out, '\r');
-        }
-        buf_put_byte(out, text.ptr[i]);
-    }
-}
-
 // A message's head down to its Content-Type, the In-Reply-To and References of a reply before it.
 static void head(const struct demo_message *m, const char *to, int64_t now, struct buf *out) {
     buf_format(out, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: ", m->from, to, m->subject);
@@ -154,7 +146,7 @@ static void raw_of(const struct demo_message *m, const char *to, int64_t now, st
     case demo_plain:
     case demo_reply:
         buf_put(out, STR("Content-Type: text/plain; charset=utf-8\r\n\r\n"));
-        crlf(body, out);
+        sessions_adopt_screen_bytes(body, out);
         break;
     case demo_html:
         buf_put(out, STR("Content-Type: text/html; charset=utf-8\r\n\r\n"));
@@ -163,7 +155,7 @@ static void raw_of(const struct demo_message *m, const char *to, int64_t now, st
     case demo_files:
         buf_put(out, STR("Content-Type: multipart/mixed; boundary=\"demo\"\r\n\r\n"));
         buf_put(out, STR("--demo\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"));
-        crlf(body, out);
+        sessions_adopt_screen_bytes(body, out);
         buf_put(out, STR("\r\n"));
         for (size_t f = 0; f < 2 && m->files[f].name != nullptr; f++) {
             const struct demo_file *file = &m->files[f];

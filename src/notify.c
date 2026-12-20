@@ -4,6 +4,8 @@
 // terminal's code, and the native one sends a message.
 #include "tmail.h"
 
+#include "base/utf8.h"
+
 void tmail_notifier_init(struct tmail_notifier *n, struct allocator *a) {
     *n = (struct tmail_notifier){.pending = {.a = a}};
 }
@@ -63,12 +65,12 @@ static void plain(str text, struct buf *out) {
 
 // At most max characters of text, ending with … if cut; appended to out.
 static void cut(str text, size_t max, struct buf *out) {
-    str first = tmail_first_chars(text, max);
+    str first = utf8_prefix(text, max);
     if (first.len == text.len) {
         buf_put(out, text);
         return;
     }
-    buf_put(out, tmail_first_chars(text, max - 1));
+    buf_put(out, utf8_prefix(text, max - 1));
     buf_put(out, STR("…"));
 }
 

@@ -9,6 +9,8 @@
 // attachments picker's saving, and until then is refused as tuimail not doing it yet.
 #include "app.h"
 
+#include "base/utf8.h"
+
 #include <platform/core.h>
 #include <platform/system.h>
 #include <stdio.h>
@@ -902,7 +904,7 @@ static bool agents_text(const struct agents_read_job *j, struct buf *out) {
         }
     }
     decl_json_key(&w, STR("text"));
-    decl_json_string(&w, tmail_first_chars(buf_str(&text), j->max));
+    decl_json_string(&w, utf8_prefix(buf_str(&text), j->max));
     decl_json_key(&w, STR("to"));
     agents_addresses(&w, &parsed.to, &scratch);
     if (!j->archived) {

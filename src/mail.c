@@ -4,6 +4,9 @@
 // capped before it's shown or stored.
 #include "tmail.h"
 
+#include "base/ascii.h"
+#include "base/utf8.h"
+
 #include "decl.h"
 #include "platform.h"
 
@@ -98,17 +101,6 @@ static bool next_line(str text, size_t *at, str *line) {
     *line = str_slice(text, *at, stop - *at);
     *at = end < text.len ? end + 1 : end;
     return true;
-}
-
-// text with each tab four spaces, appended.
-static void put_untabbed(struct buf *out, str text) {
-    for (size_t i = 0; i < text.len; i++) {
-        if (text.ptr[i] == '\t') {
-            buf_put(out, STR("    "));
-        } else {
-            buf_put_byte(out, text.ptr[i]);
-        }
-    }
 }
 
 static void push_buf(struct tmail_bufs *list, str s, struct allocator *a) {
@@ -713,7 +705,7 @@ void tmail_safe_file_name(str name, struct buf *out) {
                 break;
             }
         }
-        buf_put(out, tmail_first_chars(s, 120 - char_count(ext)));
+        buf_put(out, utf8_prefix(s, 120 - char_count(ext)));
         buf_put(out, ext);
     } else {
         buf_put(out, s);
@@ -1179,7 +1171,7 @@ static const char too_long[] = "(the rest of this message is too long to show)";
 
 void tmail_render_text(str source, size_t width, bool flowed, struct tmail_body *out, struct allocator *a) {
     tmail_body_init(out, a);
-    str kept = tmail_first_chars(source, TMAIL_MAX_TEXT);
+    str kept = utf8_prefix(source, TMAIL_MAX_TEXT);
     bool cut = kept.len < source.len;
     struct buf cleaned;
     buf_init(&cleaned, alloc_heap());
@@ -1187,7 +1179,7 @@ void tmail_render_text(str source, size_t width, bool flowed, struct tmail_body 
         struct buf c;
         buf_init(&c, alloc_heap());
         tmail_clean(kept, &c);
-        put_untabbed(&cleaned, buf_str(&c));
+        ascii_expand_tabs(&cleaned, buf_str(&c), 4);
         buf_drop(&c);
     }
     struct tmail_bufs lines = {0};
@@ -1467,7 +1459,7 @@ static bool segs_blank(const struct tmail_segs *segs) {
 }
 
 void tmail_render_html(str html, size_t width, struct tmail_body *out, struct allocator *a) {
-    str kept = tmail_first_chars(html, TMAIL_MAX_HTML);
+    str kept = utf8_prefix(html, TMAIL_MAX_HTML);
     bool cut = kept.len < html.len;
     if (tmail_too_deep(kept)) {
         struct buf text;
@@ -1564,7 +1556,7 @@ void tmail_plain_text(const struct tmail_parsed *p, struct buf *out) {
     if (p->has_text) {
         struct buf cleaned;
         buf_init(&cleaned, alloc_heap());
-        tmail_clean(tmail_first_chars(buf_str(&p->text), TMAIL_MAX_TEXT), &cleaned);
+        tmail_clean(utf8_prefix(buf_str(&p->text), TMAIL_MAX_TEXT), &cleaned);
         if (p->flowed) {
             struct tmail_bufs lines = {0};
             unflow(buf_str(&cleaned), &lines);
@@ -1584,7 +1576,7 @@ void tmail_plain_text(const struct tmail_parsed *p, struct buf *out) {
     if (!p->has_html) {
         return;
     }
-    str html = tmail_first_chars(buf_str(&p->html), TMAIL_MAX_HTML);
+    str html = utf8_prefix(buf_str(&p->html), TMAIL_MAX_HTML);
     struct buf text;
     buf_init(&text, alloc_heap());
     if (tmail_too_deep(html)) {

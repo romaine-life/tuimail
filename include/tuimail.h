@@ -57,8 +57,6 @@ void tmail_clean(str text, struct buf *out);
 // text cleaned, on one line (every run of whitespace one space), and at most max characters,
 // ending with "…" if cut; appended to out.
 void tmail_one_line(str text, size_t max, struct buf *out);
-// The first n characters of text.
-str tmail_first_chars(str text, size_t n);
 // text without the whitespace (Rust's char::is_whitespace) at either end: str::trim.
 str tmail_trim(str text);
 // The columns text takes on screen, as ix/tui draws it: by grapheme, a halfwidth sound mark as the
