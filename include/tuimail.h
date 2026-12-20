@@ -13,6 +13,7 @@
 #include "base.h"
 #include "base/utf8.h"
 #include "decl.h"
+#include "language.h"
 #include "netclient.h"
 
 // --- Lists of pieces ------------------------------------------------------------------------------
@@ -602,6 +603,11 @@ STATUS enum status tmail_http_request(str host, str path, str accept, str form, 
 // exit code. With no command it opens the mail app, one copy per person: a second says "tuimail is
 // already open" and ends 1, never ending the process. --check and the commands run beside it.
 int tmail_world_run(const str *args, size_t count);
+// tuimail's typed entry (kb ix-names-concepts-not-words): run, a TuimailWindow, is the mail app in the pane of its
+// window, the system session's mail, as the world starts it there, and a relaunch, a move, the session set and its own
+// start again (tmail_respawn_onto) bring it back: tmail_world_run with no words, never parsing any. 2 for a run that
+// isn't tuimail's.
+int tmail_world_typed_run(const struct lang_app_run *run);
 
 // tuimail's MCP server, over HTTP (Model Context Protocol's Streamable HTTP): one message an agent
 // POSTs to ix's port (/claude/mcp/tuimail), answered by a call. It keeps no session: every message

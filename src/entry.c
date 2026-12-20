@@ -483,3 +483,13 @@ int tmail_world_run(const str *args, size_t count) {
     tmail_log_close();
     return code;
 }
+
+int tmail_world_typed_run(const struct lang_app_run *run) {
+    if (lang_app_run_get_tuimail_window(run) == nullptr) {
+        print_error(STR("not a run of tuimail's"));
+        return 2;
+    }
+    int code = start(false);
+    tmail_log_close();
+    return code;
+}

@@ -150,20 +150,19 @@ void tmail_world_stop(struct tmail_world_moves *m) {
 }
 
 enum status tmail_respawn_onto(struct error *err) {
-    // Its pane's program ended and started again as tuimail itself, typed, as this one started (with no arguments),
-    // by a call on the core (pane respawn -k's work) through the run's line: [tuimail], never ix.exe's path (kb
-    // ix-names-concepts-not-words).
+    // Its pane's program ended and started again as tuimail's window, its run typed (a TuimailWindow), by a call on
+    // the core (pane respawn -k's work) through the run's line: no name and no words (kb ix-names-concepts-not-words).
     const struct lang_world *app = lang_world_current();
     const struct lang_app_caller *caller = app != nullptr ? lang_world_app_caller(app) : nullptr;
     if (caller == nullptr || !caller->has_pane) {
         error_set(err, "no world to start tuimail again in: it runs in no pane of one");
         return status_failed;
     }
-    struct lang_program program = {0};
-    lang_strs_push(alloc_heap(), &program.argv, STR("tuimail"));
+    struct lang_tuimail_window window = {};
+    struct lang_app_run run = {0};
+    lang_app_run_set_tuimail_window(&run, &window);
     struct sessions_call_error werr;
-    enum status s = sessions_call_pane_respawn(sessions_core_line_current(), caller->pane, &program, false, &werr);
-    lang_strs_drop(alloc_heap(), &program.argv);
+    enum status s = sessions_call_pane_run(sessions_core_line_current(), caller->pane, &run, &werr);
     if (s != status_ok) {
         error_set(err, "the world didn't start tuimail again: %s", werr.error.text);
         return status_failed;

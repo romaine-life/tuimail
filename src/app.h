@@ -896,7 +896,7 @@ struct tmail_world_moves *tmail_world_follow(struct platform_queue *q);
 void tmail_world_stop(struct tmail_world_moves *m);
 // Whether a record's session_attached says a client is attached (absent: one is).
 bool tmail_world_attached_in(const struct lang_record *record);
-// Starts this pane again as the app, typed ([tuimail]): a typed PaneRespawn of the caller's pane,
+// Starts this pane again as the app, its run typed (a TuimailWindow): a respawn of the caller's pane,
 // which ends this process, so it returns only when the world refused. A pane runs the world's
 // build's app, so the new build's tuimail is the move's to start.
 STATUS enum status tmail_respawn_onto(struct error *err);
