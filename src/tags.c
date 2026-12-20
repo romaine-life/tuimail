@@ -7,6 +7,7 @@
 // Thunderbird's first five tags ($label1 ...) by their names. Keywords servers and programs use
 // for themselves ($Junk, $Forwarded, NonJunk, ...) aren't tags. Keywords come from the server, so
 // a tag is shown only if it reads back as one could be typed here.
+#include "base/ascii.h"
 #include "tmail.h"
 
 #include <stdlib.h>
@@ -24,26 +25,6 @@ static const struct tags_label tags_thunderbird[5] = {
 
 // Keywords that mean junk or not, which spam filters set: never tags.
 static const str tags_reserved[3] = {STR("junk"), STR("nonjunk"), STR("notjunk")};
-
-static bool tags_eq_ascii_nocase(str a, str b) {
-    if (a.len != b.len) {
-        return false;
-    }
-    for (size_t i = 0; i < a.len; i++) {
-        char x = a.ptr[i];
-        char y = b.ptr[i];
-        if (x >= 'A' && x <= 'Z') {
-            x = (char)(x - 'A' + 'a');
-        }
-        if (y >= 'A' && y <= 'Z') {
-            y = (char)(y - 'A' + 'a');
-        }
-        if (x != y) {
-            return false;
-        }
-    }
-    return true;
-}
 
 bool tmail_tag_normalize(str typed, struct buf *out) {
     struct buf joined;
@@ -160,7 +141,7 @@ void tmail_tag_keywords(str tag, struct tmail_bufs *out) {
 
 bool tmail_tag_from_keyword(str keyword, struct buf *out) {
     for (size_t i = 0; i < 5; i++) {
-        if (tags_eq_ascii_nocase(tags_thunderbird[i].keyword, keyword)) {
+        if (ascii_same_fold(tags_thunderbird[i].keyword, keyword)) {
             buf_put(out, tags_thunderbird[i].name);
             return true;
         }
@@ -191,7 +172,7 @@ bool tmail_tag_from_keyword(str keyword, struct buf *out) {
         tmail_tag_keywords(buf_str(&tag), &all);
         bool any = false;
         for (size_t i = 0; i < all.len; i++) {
-            any = any || tags_eq_ascii_nocase(buf_str(&all.items[i]), keyword);
+            any = any || ascii_same_fold(buf_str(&all.items[i]), keyword);
         }
         tmail_bufs_drop(&all);
         ok = any;
@@ -285,7 +266,7 @@ void tmail_tags_from_stored(str stored, struct tmail_bufs *out) {
 }
 
 bool tmail_tag_searched(str word, struct buf *out) {
-    if (word.len < 4 || !tags_eq_ascii_nocase(str_slice(word, 0, 4), STR("tag:"))) {
+    if (word.len < 4 || !ascii_same_fold(str_slice(word, 0, 4), STR("tag:"))) {
         return false;
     }
     return tmail_tag_normalize(str_slice(word, 4, tmail_size_sub(word.len, 4)), out);

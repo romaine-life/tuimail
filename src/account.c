@@ -5,6 +5,7 @@
 // (password = "command", or OAuth2 with a password_command) is refused, since no program of the
 // user's is run; so is OAuth2 at servers that aren't Microsoft's or Google's, which only a command
 // could sign in to.
+#include "base/ascii.h"
 #include "tmail.h"
 
 #include <string.h>
@@ -138,21 +139,13 @@ uint16_t tmail_account_smtp_port(const struct tmail_account *account) {
     return 465;
 }
 
-// s in ASCII lower case, appended (str::to_ascii_lowercase).
-static void account_ascii_lower(str s, struct buf *out) {
-    for (size_t i = 0; i < s.len; i++) {
-        char c = s.ptr[i];
-        buf_put_byte(out, c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c);
-    }
-}
-
 bool tmail_account_save_sent(const struct tmail_account *account) {
     if (account->save_sent.some) {
         return account->save_sent.value;
     }
     struct buf host;
     buf_init(&host, alloc_heap());
-    account_ascii_lower(buf_str(&account->smtp_host), &host);
+    ascii_to_lower(&host, buf_str(&account->smtp_host));
     str h = buf_str(&host);
     bool theirs = str_ends_with(h, STR("gmail.com")) || str_ends_with(h, STR("googlemail.com")) ||
                   str_ends_with(h, STR("office365.com")) || str_ends_with(h, STR("outlook.com")) ||
@@ -271,7 +264,7 @@ bool tmail_account_problem(const struct tmail_account *account, struct buf *out)
 bool tmail_is_local(str host) {
     struct buf lower;
     buf_init(&lower, alloc_heap());
-    account_ascii_lower(tmail_trim(host), &lower);
+    ascii_to_lower(&lower, tmail_trim(host));
     str h = buf_str(&lower);
     bool local = str_eq(h, STR("localhost")) || str_eq(h, STR("127.0.0.1")) || str_eq(h, STR("::1")) ||
                  str_eq(h, STR("[::1]"));
@@ -494,7 +487,7 @@ bool tmail_preset(str email, struct tmail_preset *out) {
     }
     struct buf domain;
     buf_init(&domain, alloc_heap());
-    account_ascii_lower(tmail_trim(str_slice(email, at + 1, email.len)), &domain);
+    ascii_to_lower(&domain, tmail_trim(str_slice(email, at + 1, email.len)));
     bool found = false;
     for (size_t i = 0; i < sizeof account_providers / sizeof account_providers[0] && !found; i++) {
         if (account_domain_in(buf_str(&domain), str_from(account_providers[i].domains))) {
@@ -513,7 +506,7 @@ str tmail_account_guess(str email, struct tmail_account *out, struct allocator *
     struct buf domain;
     buf_init(&domain, a);
     if (at < trimmed.len) {
-        account_ascii_lower(str_slice(trimmed, at + 1, trimmed.len), &domain);
+        ascii_to_lower(&domain, str_slice(trimmed, at + 1, trimmed.len));
     }
     struct tmail_preset preset;
     struct tmail_server incoming;

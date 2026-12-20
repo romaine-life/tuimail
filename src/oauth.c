@@ -176,22 +176,9 @@ void tmail_oauth_form(const struct tmail_oauth_param *params, size_t n, struct b
     }
 }
 
-static int oauth_hex_digit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
 // Two characters as u8::from_str_radix(_, 16) reads them: hex digits, or a + and one.
 static bool oauth_hex_byte(char a, char b, unsigned char *out) {
-    int lo = oauth_hex_digit(b);
+    int lo = hex_digit_value(b);
     if (lo < 0) {
         return false;
     }
@@ -199,7 +186,7 @@ static bool oauth_hex_byte(char a, char b, unsigned char *out) {
         *out = (unsigned char)lo;
         return true;
     }
-    int hi = oauth_hex_digit(a);
+    int hi = hex_digit_value(a);
     if (hi < 0) {
         return false;
     }

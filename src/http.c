@@ -1,4 +1,5 @@
 // http.rs, ported: one HTTP/1.1 request a connection, its answer read capped, nothing followed.
+#include "base/ascii.h"
 #include "tmail.h"
 
 #include <platform/core.h>
@@ -115,26 +116,6 @@ static str http_trim(str s) {
     return s;
 }
 
-static bool http_eq_ignore_case(str a, str b) {
-    if (a.len != b.len) {
-        return false;
-    }
-    for (size_t i = 0; i < a.len; i++) {
-        char x = a.ptr[i];
-        char y = b.ptr[i];
-        if (x >= 'A' && x <= 'Z') {
-            x = (char)(x - 'A' + 'a');
-        }
-        if (y >= 'A' && y <= 'Z') {
-            y = (char)(y - 'A' + 'a');
-        }
-        if (x != y) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // The first header named name (any case) in head, after its status line, its value trimmed.
 static bool http_header(str head, str name, str *value) {
     size_t at = str_find(head, STR("\r\n"));
@@ -144,7 +125,7 @@ static bool http_header(str head, str name, str *value) {
         size_t end = str_find(rest, STR("\r\n"));
         str line = str_slice(rest, 0, end);
         size_t colon = str_find(line, STR(":"));
-        if (colon < line.len && http_eq_ignore_case(http_trim(str_slice(line, 0, colon)), name)) {
+        if (colon < line.len && ascii_same_fold(http_trim(str_slice(line, 0, colon)), name)) {
             *value = http_trim(str_slice(line, colon + 1, line.len - colon - 1));
             return true;
         }
@@ -221,7 +202,7 @@ enum status tmail_http_parse_response(str answer, uint16_t *status, struct buf *
     }
     str value;
     size_t length = 0;
-    if (http_header(head, STR("transfer-encoding"), &value) && http_eq_ignore_case(value, STR("chunked"))) {
+    if (http_header(head, STR("transfer-encoding"), &value) && ascii_same_fold(value, STR("chunked"))) {
         return http_unchunk(rest, body, err);
     }
     if (http_header(head, STR("content-length"), &value) && http_number(value, 10, &length)) {

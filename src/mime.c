@@ -2,6 +2,7 @@
 // A message read as mail-parser 0.11.9 reads it (MessageParser::parse and parse_headers), the parts
 // tuimail uses: the parts and which are bodies and attachments, and the headers' values on demand
 // (text, addresses, ids, dates, content types). Everything here is from a message's sender.
+#include "base/ascii.h"
 #include "tmail.h"
 
 #include "decl.h"
@@ -38,18 +39,6 @@ static bool ascii_whitespace(int c) {
 
 static char lower(char c) {
     return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
-}
-
-static bool eq_ignore_case(str a, str b) {
-    if (a.len != b.len) {
-        return false;
-    }
-    for (size_t i = 0; i < a.len; i++) {
-        if (lower(a.ptr[i]) != lower(b.ptr[i])) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // ---- text in charsets ----------------------------------------------------------------------------
@@ -2044,7 +2033,7 @@ const struct tmail_mime_header *tmail_mime_header(const struct tmail_mime_part *
         const struct tmail_mime_header *h = &part->headers.items[down(i, 1)];
         str written = str_slice(raw, h->name_at, h->name_len);
         if (!known) {
-            if (eq_ignore_case(written, name)) {
+            if (ascii_same_fold(written, name)) {
                 return h;
             }
             continue;
@@ -2299,9 +2288,9 @@ static enum encoding part_encoding(const struct tmail_mime_headers *headers, str
         struct buf text;
         buf_init(&text, alloc_heap());
         if (tmail_mime_text(h, raw, &text)) {
-            if (eq_ignore_case(buf_str(&text), STR("base64"))) {
+            if (ascii_same_fold(buf_str(&text), STR("base64"))) {
                 e = enc_base64;
-            } else if (eq_ignore_case(buf_str(&text), STR("quoted-printable"))) {
+            } else if (ascii_same_fold(buf_str(&text), STR("quoted-printable"))) {
                 e = enc_qp;
             }
         }
@@ -2321,7 +2310,7 @@ static bool not_disposed_attachment(const struct tmail_mime_headers *headers, st
     if (!tmail_mime_content_type(h, raw, &cd, alloc_heap())) {
         return true;
     }
-    bool attachment = eq_ignore_case(buf_str(&cd.type), STR("attachment"));
+    bool attachment = ascii_same_fold(buf_str(&cd.type), STR("attachment"));
     tmail_mime_ctype_drop(&cd);
     return !attachment;
 }

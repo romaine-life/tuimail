@@ -45,7 +45,7 @@ void tmail_bufs_push(struct tmail_bufs *list, str s, struct allocator *a);
 
 // Rust's char::is_control: C0, DEL and C1.
 bool tmail_is_control(uint32_t c);
-// Rust's char::is_whitespace (Unicode's White_Space).
+// Rust's char::is_whitespace (Unicode's White_Space): base's utf8_is_space.
 bool tmail_is_whitespace(uint32_t c);
 // A character left out of text from mail: controls other than line breaks and tabs, bidi
 // overrides and isolates and marks, invisible fillers and zero-width characters (not joiners or

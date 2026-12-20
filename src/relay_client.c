@@ -14,19 +14,6 @@
 // Connecting and the upgrade's answer, each.
 #define CONNECT_FOR_MS 20'000u
 
-// "url" as Rust's {:?} shows a string: quoted, with its quotes and backslashes escaped. shown is
-// one line already.
-static void relay_quoted(str shown, struct buf *out) {
-    buf_put_byte(out, '"');
-    for (size_t i = 0; i < shown.len; i++) {
-        if (shown.ptr[i] == '"' || shown.ptr[i] == '\\') {
-            buf_put_byte(out, '\\');
-        }
-        buf_put_byte(out, shown.ptr[i]);
-    }
-    buf_put_byte(out, '"');
-}
-
 // A port as Rust's u16::from_str reads one: an optional +, then digits.
 static bool relay_port(str s, uint16_t *out) {
     size_t i = s.len > 0 && s.ptr[0] == '+' ? 1 : 0;
@@ -53,7 +40,7 @@ enum status tmail_relay_address_parse(str url, struct tmail_relay_address *out, 
     tmail_one_line(url, 80, &one);
     struct buf shown;
     buf_init(&shown, alloc_heap());
-    relay_quoted(buf_str(&one), &shown);
+    decl_quote(&shown, buf_str(&one));
     buf_drop(&one);
     enum status s = status_failed;
     bool tls = str_starts_with(url, STR("https://"));

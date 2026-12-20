@@ -77,19 +77,6 @@ void tmail_colors_drop(struct tmail_colors *c) {
     buf_drop(&c->name);
 }
 
-static int theme_hex_digit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
 // "#rrggbb", as u32::from_str_radix reads the six after the #: a leading + is allowed.
 static bool theme_hex(str s, struct tui_color *out) {
     if (s.len != 7 || s.ptr[0] != '#') {
@@ -98,7 +85,7 @@ static bool theme_hex(str s, struct tui_color *out) {
     size_t from = s.ptr[1] == '+' ? 2 : 1;
     uint32_t n = 0;
     for (size_t i = from; i < 7; i++) {
-        int d = theme_hex_digit(s.ptr[i]);
+        int d = hex_digit_value(s.ptr[i]);
         if (d < 0) {
             return false;
         }

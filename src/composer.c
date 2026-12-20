@@ -2,6 +2,7 @@
 // textarea, ratatui-textarea's port), with addresses completed from those you've written to or
 // heard from.
 #include "app.h"
+#include "base/ascii.h"
 
 #include "decl.h"
 #include "tmail.h"
@@ -66,23 +67,6 @@ static void composer_line(struct tui_textarea *t, str text, struct allocator *a)
     buf_drop(&one);
     tui_textarea_move_cursor(t, TUI_MOVE(end));
     tui_textarea_set_cursor_line_style(t, tui_style());
-}
-
-// a and b the same but for ASCII letters' case (str::eq_ignore_ascii_case).
-static bool composer_same_ascii(str a, str b) {
-    if (a.len != b.len) {
-        return false;
-    }
-    for (size_t i = 0; i < a.len; i++) {
-        char x = a.ptr[i];
-        char y = b.ptr[i];
-        x = x >= 'A' && x <= 'Z' ? (char)(x - 'A' + 'a') : x;
-        y = y >= 'A' && y <= 'Z' ? (char)(y - 'A' + 'a') : y;
-        if (x != y) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // text without its leading white space.
@@ -308,7 +292,7 @@ static void composer_suggest(struct tmail_composer *c, struct tmail_store *store
         }
     }
     // An address typed out in full needs no suggestion.
-    if (c->suggestions.len == 1 && composer_same_ascii(buf_str(&c->suggestions.items[0].addr), word)) {
+    if (c->suggestions.len == 1 && ascii_same_fold(buf_str(&c->suggestions.items[0].addr), word)) {
         composer_clear_suggestions(c);
     }
     buf_drop(&text);

@@ -5,6 +5,7 @@
 //
 // Not as the Rust (ORD-362): the time limit is the connection's own, then what's left of
 // TMAIL_UNSUBSCRIBE_MS for the request and its answer, where the Rust's one timeout covered both.
+#include "base/ascii.h"
 #include "tmail.h"
 
 #include <platform/core.h>
@@ -27,13 +28,6 @@ static bool unsub_eq_ascii_case(str a, str b) {
         }
     }
     return true;
-}
-
-static void unsub_ascii_lower(str s, struct buf *out) {
-    for (size_t i = 0; i < s.len; i++) {
-        char c = s.ptr[i];
-        buf_put_byte(out, c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c);
-    }
 }
 
 static bool unsub_has_any(str s, str chars) {
@@ -88,7 +82,7 @@ static bool unsub_target_host(str url, str authority, struct buf *host) {
         }
         name = str_slice(authority, 0, colon - 1);
     }
-    unsub_ascii_lower(name, host);
+    ascii_to_lower(host, name);
     str h = buf_str(host);
     if (!unsub_named(h) || !tmail_valid_host(h) || unsub_has_any(h, STR(":[]")) || tmail_is_local(h) ||
         str_ends_with(h, STR(".localhost"))) {
@@ -171,7 +165,7 @@ void tmail_unsubscribe_domain(str address, struct buf *out) {
         at--;
     }
     if (at > 0) {
-        unsub_ascii_lower(str_slice(address, at, address.len - at), out);
+        ascii_to_lower(out, str_slice(address, at, address.len - at));
     }
 }
 
