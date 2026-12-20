@@ -364,7 +364,7 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
         saved_message_put(m, app, a, k->account, folder, tmail_app_uidvalidity(app, k->account, folder), k->uid);
     }
     const struct tmail_app_reader *r = app->reader;
-    if (r != nullptr && !r->has_archived) {
+    if (r != nullptr) {
         struct tmail_saved_message *m = saved_message_new(app, a, r->account, buf_str(&r->folder), r->uid);
         if (m != nullptr) {
             out->reader = lang_new(a, &tmail_saved_reader_desc);
@@ -642,8 +642,6 @@ static void saved_settings_into(const struct tmail_saved_settings *s, struct tma
     out->agents = s->agents;
     out->confirm_agents = s->confirm_agents;
     out->agent_changes_per_hour = s->agent_changes_per_hour > SIZE_MAX ? SIZE_MAX : (size_t)s->agent_changes_per_hour;
-    buf_init(&out->session, a);
-    buf_put(&out->session, s->session);
 }
 
 void tmail_settings_init(struct tmail_settings *out, struct allocator *a) {

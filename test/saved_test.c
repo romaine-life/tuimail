@@ -75,8 +75,7 @@ static void the_kit(void) {
                                                    .downloads = STR("/home/sam/mail"), .has_downloads = true,
                                                    .agents = false, .has_agents = true,
                                                    .confirm_agents = false, .has_confirm_agents = true,
-                                                   .agent_changes_per_hour = 50, .has_agent_changes_per_hour = true,
-                                                   .session = STR(""), .has_session = true};
+                                                   .agent_changes_per_hour = 50, .has_agent_changes_per_hour = true};
     struct tmail_saved_save one = {.place = &folder,
                              .agents = &agents,
                              .sign_in = &sign_in,
@@ -453,7 +452,6 @@ static void a_setting_changed_is_kept(void) {
     CHECK(defaults.agents && defaults.threads && defaults.confirm_send && !defaults.confirm_delete);
     CHECK(defaults.check_minutes == 5 && defaults.fetch_count == 300 && defaults.sidebar_width == 28);
     CHECK(str_eq(buf_str(&defaults.theme), STR(TMAIL_THEME_DEFAULT)));
-    CHECK(str_eq(buf_str(&defaults.session), STR("https://tuimail.home.romaine.life")));
     CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_auto);
     decl_drop(&tmail_settings_decl, &defaults);
 

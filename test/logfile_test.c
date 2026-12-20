@@ -131,7 +131,6 @@ static void each_event_is_a_standard_line_with_its_level_and_fields(void) {
     tmail_link_failed(&link, STR("checking for mail"), TMAIL_CLASS(timeout));
     tmail_link_back(&link);
     tmail_log_warning(STR("left out: the account isn't usable"), 1);
-    tmail_log_counted(STR("archived"), 1, 4, 5, 0);
     struct tmail_class io = tmail_class_word(tmail_class_io, STR("Other"));
     io.has_number = true;
     io.number = 5;
@@ -143,8 +142,8 @@ static void each_event_is_a_standard_line_with_its_level_and_fields(void) {
     read_log(buf_str(&dir), &log);
     str events[16];
     size_t n = events_of(buf_str(&log), events, 16);
-    CHECK(n == 8);
-    if (n == 8) {
+    CHECK(n == 7);
+    if (n == 7) {
         struct buf start;
         buf_init(&start, alloc_heap());
         buf_put(&start, STR("info start version="));
@@ -156,9 +155,8 @@ static void each_event_is_a_standard_line_with_its_level_and_fields(void) {
         CHECK(str_eq(events[2], STR("error failed op=\"checking for mail\" account=3 class=timeout")));
         CHECK(str_eq(events[3], STR("info recovered account=3")));
         CHECK(str_eq(events[4], STR("warn left out: the account isn't usable account=1")));
-        CHECK(str_eq(events[5], STR("info archived account=1 kept=4 placed=5 gone=0")));
-        CHECK(str_eq(events[6], STR("error failed op=reading class=io kind=Other os=5")));
-        CHECK(str_eq(events[7], STR("info stop")));
+        CHECK(str_eq(events[5], STR("error failed op=reading class=io kind=Other os=5")));
+        CHECK(str_eq(events[6], STR("info stop")));
     }
     buf_drop(&log);
     remove_folder(buf_str(&dir));

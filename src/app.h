@@ -148,12 +148,6 @@ struct tmail_app_account {
     bool has_last_check;
     uint32_t checks; // every folder's counts are asked for every TMAIL_FOLDERS_EVERY'th
     size_t waiting; // changes not yet made on the server
-    // Through the session: this PC's keychain's sign-in from before was looked for, once; it was
-    // given to the session (said once the account is online); what the keychain kept for the
-    // account was removed once it was online, once.
-    bool sign_in_offered;
-    bool sign_in_moving;
-    bool keychain_cleared;
 };
 struct tmail_app_accounts {
     struct allocator *a;
@@ -188,16 +182,13 @@ struct tmail_app_reader {
     bool plain; // the plain part (true) or the HTML, chosen with H, when has_plain
     bool has_plain;
     bool marked_read;
-    bool has_archived; // a message from the session's archive, number archived, in no folder here
+    bool has_archived; // a message from the archive (TMAIL_ARCHIVE_FOLDER), its number archived, with UID 0
     int64_t archived;
 };
 
-// The folder an archived message shows as in the reader (with UID 0, never a real one).
-#define TMAIL_ARCHIVED_FOLDER "Archive (kept by the session)"
-
 enum tmail_prompt_kind : uint8_t {
     tmail_prompt_search,
-    tmail_prompt_archive_search, // words to find in the session's archive
+    tmail_prompt_archive_search, // words to find in the archive
     tmail_prompt_tag,    // a new tag for the app's tagging
     tmail_prompt_attach, // a file for the composer: its full path
 };
@@ -320,7 +311,7 @@ enum tmail_picker_kind : uint8_t {
     tmail_picker_tag,     // a tag for groups (tags, in the items' order), or (the last item) a new one
     tmail_picker_links,       // the reader's links, in order: each one's site (hosts) and what it says (saids)
     tmail_picker_attachments, // the reader's message's attachments, in order
-    tmail_picker_archive,     // archived messages: ids, the archive's numbers, in the items' order
+    tmail_picker_archive,     // archived messages: ids, the archive's numbers, and targets, their accounts, in order
 };
 struct tmail_i64s {
     struct allocator *a;
@@ -484,6 +475,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_worker,   // account (by id): event
     tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
     tmail_app_previews, // account (by id): folders, uids, previews
+    tmail_app_archive_worded, // job: account (by id): uids and their words (previews), archived messages'
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
@@ -504,11 +496,6 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
     tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
-    tmail_app_archive_found,  // job: what the archive has for the words in raw (ok: found), or why not (error)
-    tmail_app_archived_read,  // job: archived message number archived (ok: its bytes in raw), else n 1 for
-                              // none such, or why not in raw
-    tmail_app_kept_sign_in,   // job: the sign-in this PC's keychain kept for account (its id) from before
-                              // the session, in raw (ok), else none (or it couldn't be read)
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
 
@@ -530,7 +517,7 @@ enum tmail_where : uint8_t {
 enum tmail_command_run : uint8_t {
     tmail_command_keys,           // presses its keys
     tmail_command_search,         // opens the search box
-    tmail_command_search_archive, // opens the search of the session's archive
+    tmail_command_search_archive, // opens the search of the archive
     tmail_command_info,           // shows where this build came from
     tmail_command_palette,        // opens the palette: listed with the keys, not in the palette
 };
@@ -639,8 +626,6 @@ struct tmail_app_event {
     struct tmail_tui_events terminal;
     struct tmail_tokens tokens;
     bool has_tokens;
-    struct tmail_founds found;
-    int64_t archived;
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -699,7 +684,6 @@ struct tmail_app {
     struct allocator *a;
     struct tmail_store store;
     struct platform_queue *events; // of struct tmail_app_event *
-    struct tmail_session_link *link; // every account's worker goes through it, when there's one
     size_t selected;
     size_t list_scroll;
     size_t sidebar_selected;
@@ -727,6 +711,13 @@ struct tmail_app {
     struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
     struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
     struct tmail_agent_spents archive_reads; // agents' reads of the archive in the last hour
+    // The archive's words being made (app_archive.c): the account at it, the job making a few (0: none), and whether
+    // every account's are made.
+    struct {
+        size_t account;
+        uint64_t job;
+        bool done;
+    } wording;
     struct tmail_agent_spents agent_saves;   // attachments agents saved in the last hour
     struct tmail_app_unsubscribes agent_unsubscribes; // agents' unsubscribes on their way
     uint64_t next_unsubscribe;
@@ -759,7 +750,6 @@ struct tmail_app {
     uint16_t list_rows;
     bool has_data_dir;
     bool keychain;
-    bool session_broken;             // the session setting can't be used: accounts connect nowhere
     bool has_search;
     enum tmail_focus focus;
     bool wide;             // the message shows beside the list
@@ -783,8 +773,7 @@ struct tmail_app {
     struct tmail_bufs keychain_carried;
 };
 
-// The app: settings and store are moved in; accounts are copied. With demo, nothing connects. A
-// session setting that can't be used is said, and every account then connects nowhere.
+// The app: settings and store are moved in; accounts are copied. With demo, nothing connects.
 void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_store *store,
                     struct tmail_settings *settings, const struct tmail_account *accounts, size_t n, bool keychain,
                     const str *data_dir, bool demo);
@@ -851,17 +840,20 @@ void tmail_app_on_sign_in_opened(struct tmail_app *app, str url);
 // A sign-in finished: its tokens (taken from e) go to the account's worker, which checks again.
 void tmail_app_on_signed_in(struct tmail_app *app, struct tmail_app_event *e);
 
-// --- The session's archive (app_archive.c) ----------------------------------------------------------
+// --- The archive (app_archive.c) --------------------------------------------------------------------
 
 // The reader shows the archive's copy: what changes mail says it can't, and does nothing.
 bool tmail_app_reading_archive(struct tmail_app *app);
-// The archive searched for query, on a thread of its own: what it has comes as a picker.
+// The archive searched for query (tmail_store_search_archive): what it has comes as a picker.
 void tmail_app_search_archive(struct tmail_app *app, str query);
-// An archived message fetched from the session, to open in the reader.
-void tmail_app_read_archived(struct tmail_app *app, int64_t message);
-void tmail_app_on_archive_found(struct tmail_app *app, const struct tmail_app_event *e);
-// Opens it in the reader as its own, in no folder: to read, reply to and forward.
-void tmail_app_on_archived_read(struct tmail_app *app, const struct tmail_app_event *e);
+// What a search of the archive for query found, as a picker (said when nothing).
+void tmail_app_archive_found(struct tmail_app *app, str query, const struct tmail_founds *found);
+// An archived message, account's number message, opened in the reader as its own: to read, reply to and forward.
+void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message);
+// The archive's words made, a few messages at a time in the background, account by account, until every one's are
+// (tmail_store_archive_unworded); once each start, and again as each few are kept (tmail_app_archive_worded).
+void tmail_app_word_archive(struct tmail_app *app);
+
 // The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
 // it's freed.
 void tmail_app_sign_in_stop(struct tmail_app *app);
@@ -922,8 +914,8 @@ void tmail_entry_world_let_go(void);
 // tuimail --help, naming data_dir. Appended.
 void tmail_help_text(str data_dir, struct buf *out);
 // tuimail --check: where things are and what tuimail found. Appended.
-void tmail_check_text(str data_dir, const struct tmail_settings *settings, const struct tmail_account *accounts,
-                      size_t n, const struct tmail_bufs *warnings, bool keychain, struct buf *out);
+void tmail_check_text(str data_dir, const struct tmail_account *accounts, size_t n, const struct tmail_bufs *warnings,
+                      bool keychain, struct buf *out);
 // Every so often: the status line's expiry, the message under a resting cursor, periodic checks.
 void tmail_app_on_tick(struct tmail_app *app);
 uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);
@@ -1014,6 +1006,10 @@ void tmail_app_stored(str op, enum status s, const struct tmail_err *err);
 
 // Lays raw out width wide in the background: a rendered event with generation follows.
 void tmail_app_start_render(struct tmail_app *app, uint64_t generation, uint16_t width, bool prefer_plain, str raw);
+// Makes the words of account i's archived messages (uids and raws in step) in the background: an archive_worded event
+// with the job's id follows; 0 when no thread could start.
+uint64_t tmail_app_make_archive_words(struct tmail_app *app, str account, const struct tmail_u32s *uids,
+                                      const struct tmail_bufs *raws);
 // Makes the list's previews of these messages (folders, uids and raws in step) in the background.
 void tmail_app_make_previews(struct tmail_app *app, size_t i, const struct tmail_bufs *folders,
                              const struct tmail_u32s *uids, const struct tmail_bufs *raws);

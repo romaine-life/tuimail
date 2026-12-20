@@ -517,27 +517,31 @@ static const struct store_type store_counters = {store_keys_counter, tmail_rec_c
 struct store_removing {
     const struct store_type *type;
     const struct store_keys *keys;
+    str keep; // keys with this prefix stay (empty: none)
 };
 
 STATUS static enum status store_remove_step(void *ctx, size_t i, struct store_batch *b, bool *again, struct tmail_err *err) {
     (void)again;
     (void)err;
     struct store_removing *r = ctx;
-    r->type->remove(&b->c, store_keys_key(r->keys, i), r->keys->items[i].version);
+    str key = store_keys_key(r->keys, i);
+    if (r->keep.len == 0 || !str_starts_with(key, r->keep)) {
+        r->type->remove(&b->c, key, r->keys->items[i].version);
+    }
     return status_ok;
 }
 
-// Removes every record of type whose key starts with prefix; listed again when another change got to
-// one first.
+// Removes every record of type whose key starts with prefix, but those whose key starts with keep (empty: none);
+// listed again when another change got to one first.
 STATUS static enum status store_remove_prefix(struct tmail_store *s, const struct store_type *type, str prefix,
-                                              struct tmail_err *err) {
+                                              str keep, struct tmail_err *err) {
     for (unsigned tried = 0;; tried++) {
         struct store_keys keys;
         store_keys_init(&keys, prefix);
         enum status result = type->keys(s, &keys, err);
         bool stale = false;
         if (result == status_ok && keys.len > 0) {
-            struct store_removing r = {type, &keys};
+            struct store_removing r = {type, &keys, keep};
             result = store_steps(s, keys.len, store_remove_step, &r, 1, &stale, err);
         }
         store_keys_drop(&keys);
@@ -547,19 +551,26 @@ STATUS static enum status store_remove_prefix(struct tmail_store *s, const struc
     }
 }
 
-// A folder's messages, their bodies and their parts, removed.
+// A folder's messages, their bodies and their parts, removed; with no folder, the account's, but its archive's.
 STATUS static enum status store_remove_mail(struct tmail_store *s, str account, const str *folder,
                                             struct tmail_err *err) {
     struct buf prefix;
+    struct buf keep;
     buf_init(&prefix, alloc_heap());
+    buf_init(&keep, alloc_heap());
     store_key(&prefix, account, folder, nullptr);
-    enum status result = store_remove_prefix(s, &store_parts, buf_str(&prefix), err);
+    if (folder == nullptr) {
+        str archive = STR(TMAIL_ARCHIVE_FOLDER);
+        store_key(&keep, account, &archive, nullptr);
+    }
+    enum status result = store_remove_prefix(s, &store_parts, buf_str(&prefix), buf_str(&keep), err);
     if (result == status_ok) {
-        result = store_remove_prefix(s, &store_bodies, buf_str(&prefix), err);
+        result = store_remove_prefix(s, &store_bodies, buf_str(&prefix), buf_str(&keep), err);
     }
     if (result == status_ok) {
-        result = store_remove_prefix(s, &store_messages, buf_str(&prefix), err);
+        result = store_remove_prefix(s, &store_messages, buf_str(&prefix), buf_str(&keep), err);
     }
+    buf_drop(&keep);
     buf_drop(&prefix);
     return result;
 }
@@ -965,8 +976,9 @@ static bool store_found(void *ctx, str key, uint64_t version, const struct tmail
     if (f->out->len >= f->limit) {
         return false;
     }
-    // A hash two folders share: theirs alone.
-    if (!str_eq(r->account, f->account) || (f->folder != nullptr && !str_eq(r->folder, *f->folder))) {
+    // A hash two folders share: theirs alone. The account's own lists leave its archive out.
+    if (!str_eq(r->account, f->account) || (f->folder != nullptr && !str_eq(r->folder, *f->folder)) ||
+        (f->folder == nullptr && str_eq(r->folder, STR(TMAIL_ARCHIVE_FOLDER)))) {
         return true;
     }
     if ((f->narrow.has_until && r->date > f->narrow.until) || (f->narrow.unread_only && r->seen) ||
@@ -1124,6 +1136,230 @@ STATUS enum status tmail_store_find(struct tmail_store *s, str account, const st
         buf_drop(&tagged[i]);
     }
     return result;
+}
+
+// ---- the archive --------------------------------------------------------------------------------
+
+void tmail_founds_drop(struct tmail_founds *list) {
+    for (size_t i = 0; i < list->len; i++) {
+        struct tmail_found *f = &list->items[i];
+        buf_drop(&f->account);
+        buf_drop(&f->sender);
+        buf_drop(&f->subject);
+        for (size_t k = 0; k < f->places.len; k++) {
+            buf_drop(&f->places.items[k].account);
+            buf_drop(&f->places.items[k].folder);
+        }
+        if (f->places.a != nullptr) {
+            ALLOC_DROP(f->places.a, f->places.items, f->places.cap);
+        }
+    }
+    if (list->a != nullptr) {
+        ALLOC_DROP(list->a, list->items, list->cap);
+    }
+    *list = (struct tmail_founds){.a = list->a};
+}
+
+// An archived message's record taken into what was found: a new one while there's room, or its places added to the
+// one found already (the same message in another account), first seen first.
+static void store_archive_take(struct tmail_founds *out, size_t limit, const struct tmail_rec_message *r) {
+    struct tmail_found *found = nullptr;
+    for (size_t i = 0; i < out->len && found == nullptr; i++) {
+        found = out->items[i].id == r->uid ? &out->items[i] : nullptr;
+    }
+    if (found == nullptr) {
+        if (out->len >= limit) {
+            return;
+        }
+        found = DECL_PUSH(*out, out->a);
+        *found = (struct tmail_found){.id = r->uid, .date = r->date, .places = {.a = out->a}};
+        buf_init(&found->account, out->a);
+        buf_init(&found->sender, out->a);
+        buf_init(&found->subject, out->a);
+        buf_put(&found->account, r->account);
+        // As the session said it: "Name <addr>", or the address alone.
+        bool named = r->from_name.len > 0 && !str_eq(r->from_name, r->from_addr);
+        if (named) {
+            tmail_one_line(r->from_name, TMAIL_MAX_NAME, &found->sender);
+            buf_put(&found->sender, STR(" <"));
+        }
+        tmail_one_line(r->from_addr, TMAIL_MAX_NAME, &found->sender);
+        if (named) {
+            buf_put_byte(&found->sender, '>');
+        }
+        tmail_one_line(r->subject, TMAIL_MAX_SUBJECT, &found->subject);
+    } else {
+        for (size_t k = 0; k < found->places.len; k++) {
+            if (str_eq(buf_str(&found->places.items[k].account), r->account)) {
+                return; // this account's places are in already
+            }
+        }
+    }
+    for (size_t k = 0; k < r->archived.len; k++) {
+        const struct tmail_rec_archived_place *from = &r->archived.items[k];
+        size_t at = found->places.len;
+        while (at > 0 && found->places.items[at - 1].seen_at > from->seen_at) {
+            at--;
+        }
+        (void)DECL_PUSH(found->places, out->a);
+        memmove(&found->places.items[at + 1], &found->places.items[at],
+                (found->places.len - 1 - at) * sizeof found->places.items[0]);
+        struct tmail_place *place = &found->places.items[at];
+        *place = (struct tmail_place){.seen_at = from->seen_at, .still = from->gone_at == 0};
+        buf_init(&place->account, out->a);
+        buf_init(&place->folder, out->a);
+        buf_put(&place->account, r->account);
+        buf_put(&place->folder, from->folder);
+    }
+}
+
+struct store_archive_finding {
+    size_t limit;
+    struct tmail_founds *out;
+    struct store_keys keys; // the bodies found by their words, to read their messages after
+};
+
+static bool store_archive_found(void *ctx, str key, uint64_t version, const struct tmail_rec_message *r, double score) {
+    (void)key;
+    (void)version;
+    (void)score;
+    struct store_archive_finding *f = ctx;
+    if (str_eq(r->folder, STR(TMAIL_ARCHIVE_FOLDER))) {
+        store_archive_take(f->out, f->limit, r);
+    }
+    return true;
+}
+
+static bool store_archive_worded_found(void *ctx, str key, uint64_t version, const struct tmail_rec_body *r,
+                                       double score) {
+    (void)r;
+    (void)score;
+    struct store_archive_finding *f = ctx;
+    return store_keys_seen(&f->keys, key, version);
+}
+
+STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, size_t limit, struct tmail_founds *out,
+                                              struct allocator *a, struct tmail_err *err) {
+    out->a = a;
+    tmail_founds_drop(out);
+    str words = tmail_trim(query);
+    if (limit == 0 || words.len == 0) {
+        return status_ok;
+    }
+    struct store_archive_finding f = {.limit = limit, .out = out};
+    store_keys_init(&f.keys, STR(""));
+    struct error e;
+    // Their words first, as the session's index held them (only the archive's bodies have them), best first; then, for
+    // those not worded yet, who wrote them, to whom and what about.
+    enum status result = tmail_rec_body_search_words(s->host, alloc_heap(), words, true, 0, 2 * (uint32_t)limit,
+                                                     store_archive_worded_found, &f, nullptr, &e);
+    for (size_t i = 0; result == status_ok && i < f.keys.len; i++) {
+        struct tmail_rec_message r;
+        uint64_t version = 0;
+        result = tmail_rec_message_get(s->host, alloc_heap(), store_keys_key(&f.keys, i), &r, &version, &e);
+        if (result == status_ok && version != 0 && str_eq(r.folder, STR(TMAIL_ARCHIVE_FOLDER))) {
+            store_archive_take(out, limit, &r);
+        }
+        tmail_rec_message_clear(alloc_heap(), &r);
+    }
+    store_keys_drop(&f.keys);
+    if (result == status_ok) {
+        result = tmail_rec_message_search_words(s->host, alloc_heap(), words, true, 0, 0, store_archive_found, &f,
+                                                nullptr, &e);
+    }
+    if (result != status_ok) {
+        tmail_founds_drop(out);
+        return store_failed(err, &e);
+    }
+    return status_ok;
+}
+
+// The counter of how far an account's archive is worded: "words:", then its archive folder's key.
+static void store_archive_words_key(struct buf *key, str account) {
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    buf_clear(key);
+    buf_put(key, STR("words:"));
+    store_key(key, account, &folder, nullptr);
+}
+
+struct store_unworded {
+    size_t most;
+    struct tmail_u32s *out;
+};
+
+static bool store_unworded_seen(void *ctx, str key, uint64_t version, const struct tmail_rec_body *r) {
+    (void)version;
+    (void)r;
+    struct store_unworded *u = ctx;
+    // The key ends in its UID, ten digits.
+    uint32_t uid = 0;
+    for (size_t i = key.len >= 10 ? key.len - 10 : 0; i < key.len; i++) {
+        uid = uid * 10 + (uint32_t)(key.ptr[i] - '0');
+    }
+    *DECL_PUSH(*u->out, alloc_heap()) = uid;
+    return u->out->len < u->most;
+}
+
+STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str account, size_t most,
+                                                struct tmail_u32s *out, struct tmail_err *err) {
+    struct buf key, prefix, after;
+    buf_init(&key, alloc_heap());
+    buf_init(&prefix, alloc_heap());
+    buf_init(&after, alloc_heap());
+    store_archive_words_key(&key, account);
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    store_key(&prefix, account, &folder, nullptr);
+    struct tmail_rec_counter counter;
+    uint64_t version = 0;
+    struct error e;
+    enum status result = tmail_rec_counter_get(s->host, alloc_heap(), buf_str(&key), &counter, &version, &e);
+    if (result == status_ok && version != 0) {
+        uint32_t last = (uint32_t)counter.last;
+        store_key(&after, account, &folder, &last);
+    }
+    if (result == status_ok && most > 0) {
+        struct store_unworded u = {.most = out->len + most, .out = out};
+        const struct tmail_rec_records_keys keys = {
+            .prefix = buf_str(&prefix), .after = buf_str(&after), .limit = (uint32_t)most};
+        result = tmail_rec_body_list_keys(s->host, alloc_heap(), &keys, store_unworded_seen, &u, &e);
+    }
+    buf_drop(&after);
+    buf_drop(&prefix);
+    buf_drop(&key);
+    return result == status_ok ? status_ok : store_failed(err, &e);
+}
+
+static bool store_words_edit(void *ctx, struct tmail_rec_body *r, bool found) {
+    if (!found) {
+        return false; // gone since: nothing to word
+    }
+    r->text = *(const str *)ctx;
+    return true;
+}
+
+static bool store_worded_edit(void *ctx, struct tmail_rec_counter *r, bool found) {
+    uint64_t uid = *(const uint32_t *)ctx;
+    if (found && r->last >= uid) {
+        return false;
+    }
+    r->last = uid;
+    return true;
+}
+
+STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid, str words,
+                                              struct tmail_err *err) {
+    struct buf key;
+    buf_init(&key, alloc_heap());
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    store_key(&key, account, &folder, &uid);
+    struct error e;
+    enum status result = tmail_rec_body_update(s->host, alloc_heap(), buf_str(&key), store_words_edit, &words, &e);
+    if (result == status_ok) {
+        store_archive_words_key(&key, account);
+        result = tmail_rec_counter_update(s->host, alloc_heap(), buf_str(&key), store_worded_edit, &uid, &e);
+    }
+    buf_drop(&key);
+    return result == status_ok ? status_ok : store_failed(err, &e);
 }
 
 // A message's record from its headers, its orders made in place and order.
@@ -2470,14 +2706,14 @@ STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account
     store_key(&prefix, account, nullptr, nullptr);
     enum status result = store_remove_mail(s, account, nullptr, err);
     if (result == status_ok) {
-        result = store_remove_prefix(s, &store_folders, buf_str(&prefix), err);
+        result = store_remove_prefix(s, &store_folders, buf_str(&prefix), STR(""), err);
     }
     if (result == status_ok) {
-        result = store_remove_prefix(s, &store_deletes, buf_str(&prefix), err);
+        result = store_remove_prefix(s, &store_deletes, buf_str(&prefix), STR(""), err);
     }
     if (result == status_ok) {
         store_local_key(&prefix, account, nullptr);
-        result = store_remove_prefix(s, &store_counters, buf_str(&prefix), err);
+        result = store_remove_prefix(s, &store_counters, buf_str(&prefix), STR(""), err);
     }
     if (result == status_ok) {
         result = store_edit_changes(s, store_forget_edit, &account, err);

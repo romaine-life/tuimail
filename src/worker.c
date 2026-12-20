@@ -1,8 +1,7 @@
 // One worker per account (worker.rs): a thread that holds the connection, runs what the app asks
 // for in order, and reports back as events. The app keeps the cache; a worker never touches it.
 // For IMAP accounts whose server can, a second thread waits on the inbox (IDLE) on a connection of
-// its own, so new mail shows at once. Through tuimail's session (pc.c), a worker is a forwarder: its
-// requests, sends, sign-ins and passwords go to the session's worker for the account.
+// its own, so new mail shows at once.
 //
 // Stopping a worker (the Rust's dropping it) closes its gate at once, so the app hears nothing more
 // from it, and shuts its connections down, so a wait on a server ends; its threads end on their own
@@ -332,10 +331,7 @@ struct tmail_worker {
     struct netclient_tls_trust *trust;
     struct tmail_endpoint incoming;
     struct tmail_endpoint smtp;
-    struct platform_queue *requests; // struct tmail_request, a local worker's
-    // Through the session: the link and the account's id there.
-    struct tmail_session_link *link;
-    struct buf account;
+    struct platform_queue *requests; // struct tmail_request
 };
 
 static struct tmail_worker *worker_ref(struct tmail_worker *w) {
@@ -364,10 +360,6 @@ static void worker_unref(struct tmail_worker *w) {
         }
         platform_queue_unref(w->requests);
     }
-    if (w->link != nullptr) {
-        tmail_session_link_unref(w->link);
-    }
-    buf_drop(&w->account);
     tmail_gate_unref(w->gate);
     tmail_credentials_unref(w->creds);
     netclient_tls_trust_free(w->trust);
@@ -525,7 +517,6 @@ static struct tmail_worker *wk_worker_new(struct tmail_credentials *creds, struc
     w->gate = gate;
     w->creds = tmail_credentials_ref(creds);
     w->trust = trust;
-    buf_init(&w->account, alloc_heap());
     wk_endpoints_of(w);
     return w;
 }
@@ -1284,18 +1275,6 @@ STATUS enum status tmail_worker_spawn(struct tmail_credentials *creds, struct ne
     return status_ok;
 }
 
-struct tmail_worker *tmail_worker_remote(struct tmail_credentials *creds, struct netclient_tls_trust *trust,
-                                         struct tmail_gate *gate, struct tmail_session_link *link, str account) {
-    struct tmail_worker *w = wk_worker_new(creds, trust, gate);
-    w->link = link;
-    buf_put(&w->account, account);
-    return w;
-}
-
-bool tmail_worker_is_remote(const struct tmail_worker *w) {
-    return w->link != nullptr;
-}
-
 struct tmail_credentials *tmail_worker_credentials(struct tmail_worker *w) {
     return w->creds;
 }
@@ -1309,10 +1288,6 @@ const struct tmail_endpoint *tmail_worker_smtp(const struct tmail_worker *w) {
 }
 
 void tmail_worker_ask(struct tmail_worker *w, struct tmail_request *r) {
-    if (w->link != nullptr) {
-        tmail_session_link_request(w->link, buf_str(&w->account), r);
-        return;
-    }
     if (!platform_queue_send(w->requests, r)) {
         tmail_request_drop(r);
     }
@@ -1334,9 +1309,6 @@ void tmail_worker_stop(struct tmail_worker *w) {
     retry_stop_now(w->stop);
     if (w->requests != nullptr) {
         platform_queue_close(w->requests);
-    }
-    if (w->link != nullptr) {
-        tmail_session_link_close(w->link, buf_str(&w->account));
     }
     worker_unref(w);
 }
@@ -1363,34 +1335,13 @@ enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpo
 
 enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, size_t n, str raw,
                               struct tmail_err *err) {
-    if (w->link != nullptr) {
-        return tmail_session_link_send(w->link, buf_str(&w->account), from, to, n, raw, err);
-    }
     return tmail_send(w->creds, &w->smtp, from, to, n, raw, err);
 }
 
 void tmail_worker_use_tokens(struct tmail_worker *w, struct tmail_tokens *tokens) {
-    if (w->link == nullptr) {
-        tmail_credentials_set_tokens(w->creds, tokens);
-        return;
-    }
-    // Through the session, only the refresh token goes, which the session keeps.
-    if (tokens->refresh.len > 0) {
-        tmail_session_link_credential(w->link, buf_str(&w->account), buf_str(&tokens->refresh));
-    }
-    tmail_tokens_drop(tokens);
-    tmail_tokens_init(tokens);
-}
-
-void tmail_worker_give_sign_in(struct tmail_worker *w, str refresh) {
-    if (w->link != nullptr) {
-        tmail_session_link_credential(w->link, buf_str(&w->account), refresh);
-    }
+    tmail_credentials_set_tokens(w->creds, tokens);
 }
 
 void tmail_worker_retry(struct tmail_worker *w) {
     tmail_credentials_retry(w->creds);
-    if (w->link != nullptr) {
-        tmail_session_link_retry(w->link, buf_str(&w->account));
-    }
 }

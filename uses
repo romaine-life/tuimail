@@ -1,7 +1,5 @@
 # The components tuimail builds with (pipeline-templates suites/c/uses.mjs, ORD-154): one owner/repo a line.
 ix/base
-# The session's token on a home PC: the machine's own sign-in to OpenBao (authclient_home_token).
-ix/auth-client
 # The release tag, for the log's start line and --version.
 ix/buildinfo
 # The accounts' TOML (from ix/secrets) and the themes, read with ix/decl.
@@ -23,8 +21,7 @@ ix/netclient
 ix/one-copy
 ix/platform
 # Trying again and waiting: the inbox watch connects again after a failure, and waits for its workers (src/worker.c),
-# the agent's answer (src/agent.c), its own house's first election (src/store.c), and the session link's pace and
-# receive (src/relay_pc.c).
+# the agent's answer (src/agent.c) and its own house's first election (src/store.c).
 ix/retry
 # The sign-in's return from the browser, on the loopback (ORD-557).
 ix/serve

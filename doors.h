@@ -8,8 +8,6 @@
     IN(agent, local, 0, DECL_DOOR_BY_SAME_USER,                                                                    \
        "a program of the same user, at agent.sock in tuimail's data folder",                                       \
        "an agent's MCP calls and its release-ready word")                                                          \
-    OUT(relay, "wss://tuimail.home.romaine.life:*", DECL_DOOR_BY_OPENBAO,                                          \
-        "tuimail's session, the relay every account goes through when the session setting names it")              \
     OUT(local, "tcp://127.0.0.1:*", DECL_DOOR_ANONYMOUS,                                                           \
         "a mail server on this computer (Proton Mail Bridge and the like), the only one reached without TLS")      \
     OUT(imap, "tcp://*:993", DECL_DOOR_BY_TOKEN,                                                                   \

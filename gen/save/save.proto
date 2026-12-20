@@ -51,7 +51,7 @@ message Row {
   string folder = 3;  // ROW_FOLDER
 }
 
-// The message open in the reader. One from the session's archive isn't kept.
+// The message open in the reader.
 message Reader {
   Message message = 1;
   uint64 scroll = 2;
@@ -138,7 +138,7 @@ enum Notifications {
 }
 
 // The settings, each with its default: what settings.toml held, and what install.json wrote into it
-// (session and agents). The save keeps only those changed on the settings tab (?).
+// (agents). The save keeps only those changed on the settings tab (?).
 message Settings {
   string theme = 1 [(default) = "terminal"];
   Icons icons = 2 [(default) = ICONS_AUTO];
@@ -156,8 +156,6 @@ message Settings {
   bool agents = 14 [(default) = true];
   bool confirm_agents = 15 [(default) = true];
   uint64 agent_changes_per_hour = 16 [(default) = 300]; // 1 to 100,000
-  // tuimail's session, which every account goes through: an outside address, kept as it was.
-  string session = 17 [(default) = "https://tuimail.home.romaine.life"];
 }
 
 message Save {

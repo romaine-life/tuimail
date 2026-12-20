@@ -17,8 +17,8 @@ Each Rust module's tests were carried over into `test/<module>_test.c`, and each
 say which, and which weren't. The screen is tested by drawing into a buffer in memory
 (`test/ui_test.c`), and the app by `app_test.c`'s, `app_agents_test.c`'s, `app_compose_test.c`'s
 and `app_files_test.c`'s app on the tests' made-up mail (`src/demo.c`) with no network: add a
-focused test there when what the screen shows changes. The servers are scripted (`test/script.h`)
-and the session is a stand-in (`relay_link_test.c`), so nothing reaches the internet.
+focused test there when what the screen shows changes. The servers are scripted (`test/script.h`),
+so nothing reaches the internet.
 
 `test/live_test.c` runs against GreenMail. The suite's `check-services` job runs it on every pull
 request, through tuimail's `service-greenmail` topic, with GreenMail on the job's own network and
@@ -79,9 +79,7 @@ it, end the server.
 The C ships inside `ix.exe` once the world is born (kb c-world-birth-playbook). Until then, the
 `mail` window on each home PC runs the last Rust
 release, installed at `C:\Program Files\at-home\tuimail\current`, and nothing merged here reaches
-them. The session on the home cluster is romaine-life/tuimail-session's, which runs the image the
-Rust last built (TUI-21). Nothing here changes it: it's out of scope until after birth (kb
-c-world-house-cluster).
+them.
 
 Once tuimail is in `ix.exe`, it moves onto a new release as the Rust did: `tuimail release-ready`
 tells the open tuimail over the agents' socket, and it restarts onto the release at the first

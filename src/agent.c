@@ -506,19 +506,26 @@ bool tmail_agent_unplace(str next, int64_t *date, struct buf *account, struct bu
     return ok;
 }
 
-void tmail_agent_archive_id(int64_t n, struct buf *out) {
-    buf_format(out, "archive:%lld", (long long)n);
+void tmail_agent_archive_id(str account, int64_t n, struct buf *out) {
+    buf_format(out, "archive:%.*s/%lld", (int)account.len, account.ptr, (long long)n);
 }
 
-bool tmail_agent_archived_number(str id, int64_t *n) {
+bool tmail_agent_archived_number(str id, struct buf *account, int64_t *n) {
     str prefix = STR("archive:");
     if (id.len < prefix.len || !str_eq(str_slice(id, 0, prefix.len), prefix)) {
         return false;
     }
+    str rest = str_slice(id, prefix.len, id.len - prefix.len);
+    size_t slash = rest.len;
+    while (slash > 0 && rest.ptr[slash - 1] != '/') {
+        slash--;
+    }
     int64_t got = 0;
-    if (!parse_i64(str_slice(id, prefix.len, id.len - prefix.len), &got) || got <= 0) {
+    if (slash < 2 || !parse_i64(str_slice(rest, slash, rest.len - slash), &got) || got <= 0 || got > UINT32_MAX) {
         return false;
     }
+    buf_clear(account);
+    buf_put(account, str_slice(rest, 0, slash - 1));
     *n = got;
     return true;
 }

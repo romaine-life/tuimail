@@ -613,8 +613,8 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
     case tmail_picker_attachments:
         break; // tmail_app_picked
     case tmail_picker_archive:
-        if (n < p->ids.len) {
-            tmail_app_read_archived(app, p->ids.items[n]);
+        if (n < p->ids.len && n < p->targets.len) {
+            tmail_app_read_archived(app, buf_str(&p->targets.items[n]), p->ids.items[n]);
         }
         break;
     case tmail_picker_changes: {

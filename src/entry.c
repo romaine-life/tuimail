@@ -106,10 +106,6 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "is installed: it restarts onto it once nothing is being written or on\n"
                      "its way and its window isn't the one in front. The installer runs it.\n"
                      "\n"
-                     "Accounts go through tuimail's session (tuimail.home.romaine.life),\n"
-                     "the house's one sign-in to each account, run on a server (the README's\n"
-                     "Session).\n"
-                     "\n"
                      "Sign-ins are kept by ix's secrets, the same on each PC, and the\n"
                      "settings changed with ? in tuimail's save. A cache of your mail is\n"
                      "kept only on this computer, in:\n"));
@@ -151,8 +147,8 @@ static void check_password(const struct tmail_account *a, struct buf *out) {
     }
 }
 
-void tmail_check_text(str data_dir, const struct tmail_settings *settings, const struct tmail_account *accounts,
-                      size_t n, const struct tmail_bufs *warnings, bool keychain, struct buf *out) {
+void tmail_check_text(str data_dir, const struct tmail_account *accounts, size_t n, const struct tmail_bufs *warnings,
+                      bool keychain, struct buf *out) {
     struct allocator *a = out->a;
     str version = tmail_version();
     struct buf dir;
@@ -170,26 +166,6 @@ void tmail_check_text(str data_dir, const struct tmail_settings *settings, const
     buf_drop(&log);
     buf_drop(&log_path);
     buf_drop(&dir);
-    str session = tmail_trim(buf_str(&settings->session));
-    if (session.len > 0) {
-        struct buf usable;
-        buf_init(&usable, a);
-        struct tmail_relay_address address;
-        struct tmail_err err;
-        if (tmail_relay_address_parse(session, &address, &err) == status_ok) {
-            buf_put(&usable, STR("every account goes through it, signed in there"));
-            tmail_relay_address_drop(&address);
-        } else {
-            str why = tmail_err_text(&err);
-            buf_format(&usable, "can't be used, so accounts connect nowhere: %.*s", (int)why.len, why.ptr);
-        }
-        struct buf line;
-        buf_init(&line, a);
-        tmail_one_line(session, 80, &line);
-        buf_format(out, "session      %.*s (%.*s)\n", (int)line.len, line.ptr, (int)usable.len, usable.ptr);
-        buf_drop(&line);
-        buf_drop(&usable);
-    }
     if (n == 0) {
         buf_put(out, STR("accounts     none yet: ix has no home/tuimail/accounts, or it has none\n"));
     }
@@ -338,6 +314,8 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     }
     buf_drop(&note);
     buf_drop(&unlogged);
+    // The archive's words, made in the background where they aren't yet (app_archive.c).
+    tmail_app_word_archive(&app);
     // When it runs in a pane of a world, the world's move to it restarts it too.
     struct tmail_world_moves *moves = tmail_world_follow(app.events);
     enum status s = tmail_run(&app, &err);
@@ -436,7 +414,7 @@ static int start(bool check) {
     if (check) {
         struct buf out;
         buf_init(&out, a);
-        tmail_check_text(buf_str(&data_dir), &settings, accounts.items, accounts.len, &warnings, keychain, &out);
+        tmail_check_text(buf_str(&data_dir), accounts.items, accounts.len, &warnings, keychain, &out);
         print(buf_str(&out));
         buf_drop(&out);
         decl_drop(&tmail_settings_decl, &settings);

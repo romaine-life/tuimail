@@ -53,7 +53,7 @@ One tuimail runs at a time: a second started while one is open prints `tuimail i
 tuimail --check
 ```
 
-It says where your data folder and log are, where sign-ins are kept (ix's secrets), whether the accounts go through [the session](#session), and each account it found: its servers, security and how it signs in. An account it can't use, or a line in `accounts.toml` it doesn't understand, shows up as a warning.
+It says where your data folder and log are, where sign-ins are kept (ix's secrets), and each account it found: its servers, security and how it signs in. An account it can't use, or a line in `accounts.toml` it doesn't understand, shows up as a warning.
 
 ## Keys
 
@@ -64,7 +64,7 @@ The status bar shows the keys for where you are, and `?` lists them all, each wi
 `/` opens it (`Ctrl-p` while writing, where `/` is text). Type to find a command, `Enter` to run it; `→` and `←` go into and out of its folders, and `Esc` clears what's typed, leaves a folder, then closes it. Every key below has a command, which does exactly what the key does where you are. One that can't run there is listed after the rest with the reason, which shows again if you pick it.
 
 - **Search:** `/`, type `search`, `Enter`, then the words.
-- **Search the archive:** `/`, type `archive`, `Enter`, then the words: every message [the session](#session) keeps.
+- **Search the archive:** `/`, type `archive`, `Enter`, then the words: every message [the archive](#archive) keeps.
 - **Info:** `/`, type `info`, `Enter`: this build's repo and link, its version, when it was built, where it's installed and its checkout under `D:\repos`.
 
 The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, so it needs nothing else installed.
@@ -164,8 +164,6 @@ agents = true            # let AI agents read and sort your mail, while tuimail 
 confirm_agents = true    # ask before each change an agent makes
 agent_changes_per_hour = 300  # the most messages agents change in an hour (1 to 100000)
 
-session = "https://tuimail.home.romaine.life"  # every account through tuimail's session (below)
-
 # Where `s` saves attachments, if not your Downloads folder:
 # downloads = "/home/you/Mail attachments"
 ```
@@ -180,7 +178,7 @@ tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session
 
 **2. That's all.** Each Claude session ix runs has it, from [claudeplugin](https://forgejo.romaine.life/ix/claudeplugin). A session outside ix doesn't.
 
-**What agents can do:** list accounts and folders, search what tuimail has on your computer, read a message (its links in full), mark read or unread, star, tag, move to a folder of yours, mark spam or not (to Junk and back), move to Trash, undo their own changes, save an attachment to your downloads folder, unsubscribe you from mailing lists, and search and read [the session's archive](#session).
+**What agents can do:** list accounts and folders, search what tuimail has on your computer, read a message (its links in full), mark read or unread, star, tag, move to a folder of yours, mark spam or not (to Junk and back), move to Trash, undo their own changes, save an attachment to your downloads folder, unsubscribe you from mailing lists, and search and read [the archive](#archive).
 
 **Saving an attachment** (`save_attachment`) does what `s` does: the file goes to your downloads folder (the `downloads` setting), under a new name if one is there already, marked as from the internet, and is never opened. It isn't asked about, since it changes no mail, but each save is said on the status line and in a notification. At most 50 an hour.
 
@@ -204,16 +202,13 @@ tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session
 
 What an agent reads goes to its AI provider, as anything else you show it. tuimail and its MCP server talk over a socket in the data folder that only your own programs can reach: each end checks the other is a program of yours before a byte is read.
 
-## Session
+## Archive
 
-tuimail's session is the house's one sign-in to each mail account, run on an always-on server (at home, the home cluster, as `https://tuimail.home.romaine.life`), as spotify-player's home cast has one session that signs in to Spotify. It serves the same `accounts.toml` the PCs have, and keeps what each account signs in with (a Microsoft or Google sign-in's refresh token) in its own encrypted store, once a login with it has worked. It is its own program in its own repository, [romaine-life/tuimail-session](https://forgejo.romaine.life/romaine-life/tuimail-session), whose README says how it runs, keeps its store and is backed up. It is still Rust: it runs the image the Rust tuimail last built (`v0.2.5.34`, pinned by its digest, TUI-21), which nothing here rebuilds. The relay's wire is the same, so the C's PCs talk to it as the Rust's did.
+The archive is every message tuimail's old session kept for good, of every account's folders, those deleted or moved since too, but bulk mail (a message with a `List-Unsubscribe` header, or `Precedence: bulk` or `list`). It came into ix with the wad that gave birth to it (genesis-wad reads the session's store, read only, once), and is tuimail's own records on ix's house: each message in each account it was in, in that account's folder `Archive · kept`, which no server has, so syncing never touches it and forgetting an account keeps it. Nothing is added to it: it's the mail the session kept, and only read.
 
-- **The relay.** A PC's tuimail connects at `/relay` (a WebSocket, through TLS at the server's front) and sends what its account's worker would have done (check a folder, download a message, set a flag, move, send); the session does it with its sign-in and sends back what happened. Each PC gets its own worker for each account it opens, all on the account's one sign-in.
-- **Who can connect.** Each connection proves itself with a five-minute token OpenBao signs for the home PC (role `tuimail`), renewed in the connection every 30 seconds; the session checks it against OpenBao's published keys and ends a connection whose token has run out. The session has no login of its own.
+Each message keeps where it was in each account, as the session saw it: each folder (Gmail's labels), when it was first seen there, and when it was seen gone. Its words, as the session's index held them (subject, sender, recipients and text), are made by tuimail itself from the message once it's in, a few at a time in the background, which takes a while the first time; until a message's are made, it's found by its subject, sender and recipients alone.
 
-**A PC through the session.** With `session = "https://tuimail.home.romaine.life"`, the declared default, every account goes through the session: one connection carries them all, and nothing on the PC signs in to the mail servers or keeps a sign-in. The PC gets its token from OpenBao with the machine's own sign-in, through [ix/auth-client](https://forgejo.romaine.life/ix/auth-client) (it works only on PCs whose key is in their TPM, so not on Linux yet). Signing in (`P`) still opens the browser here, and only the refresh token goes to the session, which keeps it. A sign-in ix's secrets kept from before is handed to the session the first time it asks, and once the account is online through the session, what was kept for it is removed, so no PC keeps one. While the session can't be reached, the account says so, reads fail at once, changes wait and are made once it's back, and sending says it can't. A `session` that can't be used is said at start, and the accounts then connect nowhere rather than around it. `tuimail --check` says which way the accounts go. Accounts are the session's `accounts.toml` (OpenBao's `secret/home/tuimail`): one added only on a PC is said to be unknown to the session.
-
-**The archive.** The session keeps every message of every account's folders for good, in its encrypted store: those you delete or move later too. It copies each account every 15 minutes, keeps each message once however many folders it's in (Gmail's labels), and downloads at most 2 GB an account a day, under Gmail's limit, so a big mailbox's first copy takes a few days. Its words are indexed in the same encrypted file, so nothing readable of your mail is kept anywhere else. Search it with **search the archive** in the command palette (`/`): words, "a phrase", `OR`, `subject:word`. The results say where each message is or was; `Enter` reads one in the reader, where you can reply to it or forward it but not change it. AI agents search and read it too (`search_archive`, `read_archived`), at most 200 reads an hour.
+Search it with **search the archive** in the command palette (`/`): every word must be in the message (`word*` for a word's start), best matches first, each message once. Each row says the first place it was, and ", deleted there" when it left it. `Enter` reads one in the reader, where you can reply to it or forward it but not change it. AI agents search and read it too (`search_archive`, with every place, `read_archived`), at most 200 reads an hour.
 
 ## Privacy and security
 
@@ -261,7 +256,8 @@ Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`
 
 The Rust tuimail did these, and the C doesn't. A usage review on 2026-12-09 (ORD-362) found that over 30 days, all 285 changes to mail were made by AI agents, none with a key. Both accounts were Gmail over IMAP, signed in with OAuth2. `accounts.toml` hadn't changed in 7 weeks, and `tuimail.db` showed no POP3 use. On 2026-12-10, c-drop-audit checked each drop below against Nelson's designs: every one predates his fork, and none has a design of his behind it. So the drops stand. The settings popup, the info panel, the command palette and the archive search were dropped at first and then restored, because Nelson designed them.
 
-- **The add-account form (`+`) and removing an account (`x`).** Accounts come from the session. To add or remove one, change ix's secret `home/tuimail/accounts` (`secrets replace`, or OpenBao before a birth).
+- **The add-account form (`+`) and removing an account (`x`).** Accounts come from ix's secrets. To add or remove one, change ix's secret `home/tuimail/accounts` (`secrets replace`, or OpenBao before a birth).
+- **The session.** The Rust could send every account through tuimail's session (romaine-life/tuimail-session, on the home cluster), which signed in for the house and kept an archive of every message. ix reaches no system outside it while it runs (kb absorbed-systems-during-genesis), so each PC's tuimail signs in to each account itself, its sign-in in ix's secrets, and the archive is tuimail's own records ([Archive](#archive)), which the session no longer adds to.
 - **POP3.** Every account is IMAP.
 - **Password sign-in:** app passwords, `password = "keychain"` or `"ask"`, and `password_command` (with OAuth2 too). Accounts sign in with Microsoft or Google only. With them goes Proton Mail Bridge, which takes a password. IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept only so the tests can log in to GreenMail and the stand-in servers.
 - **`--demo`,** the made-up accounts and mail run as the app. `demo.c` stays as the tests' mail.

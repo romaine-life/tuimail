@@ -7,6 +7,7 @@
 
 #include "check.h"
 #include "platform.h"
+#include "records/records.h"
 
 // What the app last sent a worker (the Rust's test_sent's last).
 struct sent {
@@ -816,28 +817,6 @@ static void the_changes_list_undoes_the_one_picked(void) {
     tmail_app_drop(&app);
 }
 
-static void a_session_setting_that_cant_be_used_connects_nowhere(void) {
-    struct allocator *a = alloc_heap();
-    struct tmail_accounts accounts = {0};
-    tmail_demo_accounts(&accounts, a);
-    struct tmail_store store;
-    tmail_store_alone(&store);
-    struct tmail_settings settings;
-    tmail_settings_init(&settings, a);
-    if (settings.session.a == nullptr) {
-        buf_init(&settings.session, a);
-    }
-    buf_put(&settings.session, STR("http://tuimail.example.com"));
-    struct tmail_app app;
-    tmail_app_init(&app, a, &store, &settings, accounts.items, 1, false, nullptr, false);
-    tmail_accounts_drop(&accounts);
-    CHECK(app.link == nullptr && app.session_broken);
-    CHECK(app.accounts.items[0].worker == nullptr);
-    CHECK(app.accounts.items[0].state.kind == tmail_state_offline);
-    CHECK(app.has_status && str_find(buf_str(&app.status.text), STR("session:")) < app.status.text.len);
-    tmail_app_drop(&app);
-}
-
 // What a sign-in's thread posts when the browser is done: tokens, or why not.
 static void signed_in(struct tmail_app *app, const char *error) {
     struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
@@ -1068,56 +1047,70 @@ static void keys_reach_fzt_as_it_names_them(void) {
     CHECK(!tmail_fzt_key(tui_key_new(tui_fkey(1), 0), &k));
 }
 
-// app.rs's without_the_session_there_is_no_archive_to_search, the app's half (agents' is
-// app_agents_test.c's): the command says why, and words searched say so.
-static void without_the_session_there_is_no_archive_to_search(void) {
+// The archive is tuimail's own records (TMAIL_ARCHIVE_FOLDER), as a wad seeds them: its words are made in the
+// background, after which a word of its text alone finds it, as the session's index did; it comes as a picker, each row
+// its date, sender, subject and the first place it was, "deleted there" when it left it; and the one picked opens in
+// the reader as the archive's copy. Nothing found is said.
+static void the_archive_is_searched_and_read_from_its_records(void) {
     struct tmail_app app;
     app_new(&app);
+    str account = buf_str(&app.accounts.items[0].id);
+    str raw = STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nSubject: Boat insurance\r\n"
+                  "Date: Thu, 03 Jan 2019 10:00:00 +0000\r\nMessage-ID: <boat@example.org>\r\n\r\n"
+                  "The boat is moored at the harbour.\r\n");
+    struct tmail_rec_archived_place places[] = {
+        {.folder = STR("[Gmail]/All Mail"), .uidvalidity = 7, .uid = 30, .seen_at = 1546509800},
+        {.folder = STR("INBOX"), .uidvalidity = 1, .uid = 12, .seen_at = 1546509700, .gone_at = 1550000000},
+    };
+    struct tmail_rec_message m = {
+        .account = account,
+        .folder = STR(TMAIL_ARCHIVE_FOLDER),
+        .uid = 42,
+        .message_id = STR("boat@example.org"),
+        .date = 1546509600,
+        .from_name = STR("Ann Lee"),
+        .from_addr = STR("ann@example.org"),
+        .to_list = STR("you@example.org"),
+        .subject = STR("Boat insurance"),
+        .size = (uint32_t)raw.len,
+        .archived = {places, 2},
+    };
+    struct tmail_rec_body body = {.raw = raw, .size = raw.len};
+    struct buf key;
+    buf_init(&key, alloc_heap());
+    buf_format(&key, "%zu:%.*s%zu:%s0000000042", account.len, (int)account.len, account.ptr,
+               strlen(TMAIL_ARCHIVE_FOLDER), TMAIL_ARCHIVE_FOLDER);
+    struct error e;
+    uint64_t version = 0;
+    CHECK(tmail_rec_message_put(app.store.host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
+    version = 0;
+    CHECK(tmail_rec_body_put(app.store.host, buf_str(&key), &body, &version, nullptr, &e) == status_ok);
+    buf_drop(&key);
     const struct tmail_command *command = tmail_command_find(STR("search the archive"));
-    CHECK(command != nullptr && str_find(tmail_command_unavailable(&app, command), STR("session")) <
-                                    tmail_command_unavailable(&app, command).len);
-    tmail_app_search_archive(&app, STR("boat"));
-    CHECK(app.status.error && str_find(buf_str(&app.status.text), STR("session")) < app.status.text.len);
-    tmail_app_drop(&app);
-}
-
-// What the archive found comes as a picker, each row its date, sender, subject and where it was.
-static void what_the_archive_has_comes_as_a_picker(void) {
-    struct tmail_app app;
-    app_new(&app);
-    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
-    tmail_app_event_init(e, tmail_app_archive_found);
-    e->ok = true;
-    buf_put(&e->raw, STR("boat"));
-    e->found = (struct tmail_founds){.a = alloc_heap()};
-    struct tmail_found *f = DECL_PUSH(e->found, alloc_heap());
-    tmail_found_init(f, alloc_heap());
-    f->id = 7;
-    buf_put(&f->sender, STR("Ann Lee"));
-    buf_put(&f->subject, STR("Boat insurance"));
-    struct tmail_place *place = DECL_PUSH(f->places, alloc_heap());
-    *place = (struct tmail_place){.still = false};
-    buf_init(&place->account, alloc_heap());
-    buf_put(&place->account, buf_str(&app.accounts.items[0].id));
-    buf_init(&place->folder, alloc_heap());
-    buf_put(&place->folder, STR("INBOX"));
-    tmail_app_on_archive_found(&app, e);
-    tmail_app_event_free(e);
+    CHECK(command != nullptr && tmail_command_unavailable(&app, command).len == 0);
+    // Its text's words aren't made yet: a word of its text alone finds nothing.
+    tmail_app_search_archive(&app, STR("harbour"));
+    CHECK(app.picker == nullptr && status_is(&app, "The archive has nothing for harbour"));
+    tmail_app_word_archive(&app);
+    uint64_t until = platform_timer_ms() + 10'000;
+    while (!app.wording.done && platform_timer_ms() < until) {
+        (void)tmail_app_wait_event(&app, 100);
+    }
+    CHECK(app.wording.done && app.wording.job == 0);
+    tmail_app_search_archive(&app, STR("ann harbour"));
     CHECK(app.picker != nullptr && app.picker->kind == tmail_picker_archive);
     if (app.picker != nullptr) {
-        CHECK(app.picker->ids.len == 1 && app.picker->ids.items[0] == 7);
+        CHECK(app.picker->ids.len == 1 && app.picker->ids.items[0] == 42 && app.picker->targets.len == 1);
         str row = buf_str(&app.picker->items.items[0]);
-        CHECK(str_starts_with(row, STR("no date  Ann Lee  Boat insurance  (")));
-        CHECK(str_find(row, STR(" · INBOX, deleted there)")) < row.len);
-        CHECK(str_eq(buf_str(&app.picker->title), STR(" The archive: boat ")));
+        CHECK(str_starts_with(row, STR("2019-01-0")));
+        CHECK(str_find(row, STR("  Ann Lee <ann@example.org>  Boat insurance  (")) < row.len);
+        CHECK(str_ends_with(row, STR(" \xC2\xB7 INBOX, deleted there)")));
+        CHECK(str_eq(buf_str(&app.picker->title), STR(" The archive: ann harbour ")));
+        tmail_app_read_archived(&app, buf_str(&app.picker->targets.items[0]), app.picker->ids.items[0]);
     }
-    // Nothing found is said.
-    e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
-    tmail_app_event_init(e, tmail_app_archive_found);
-    e->ok = true;
-    buf_put(&e->raw, STR("kayak"));
-    tmail_app_on_archive_found(&app, e);
-    tmail_app_event_free(e);
+    CHECK(app.reader != nullptr && app.reader->has_archived && str_eq(buf_str(&app.reader->raw), raw));
+    CHECK(tmail_app_reading_archive(&app));
+    tmail_app_search_archive(&app, STR("kayak"));
     CHECK(status_is(&app, "The archive has nothing for kayak"));
     tmail_app_drop(&app);
 }
@@ -1151,7 +1144,6 @@ int main(void) {
     a_message_moved_to_trash_comes_back_with_z();
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();
     the_changes_list_undoes_the_one_picked();
-    a_session_setting_that_cant_be_used_connects_nowhere();
     p_signs_an_account_in_and_a_finished_sign_in_logs_in();
     an_app_that_ends_gives_a_waiting_sign_in_up();
     every_command_has_its_own_name_and_says_what_it_does();
@@ -1160,8 +1152,7 @@ int main(void) {
     the_palette_opens_from_slash_and_from_ctrl_p_while_writing();
     the_palette_finds_a_command_by_name_and_runs_it();
     keys_reach_fzt_as_it_names_them();
-    without_the_session_there_is_no_archive_to_search();
-    what_the_archive_has_comes_as_a_picker();
+    the_archive_is_searched_and_read_from_its_records();
     CHECK(alloc_live() == before);
     return check_end("app_test");
 }

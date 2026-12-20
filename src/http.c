@@ -239,20 +239,6 @@ STATUS static enum status http_exchange(struct tmail_io io, str host, str reques
     return result;
 }
 
-enum status tmail_http_get(struct tmail_io io, str host, str path, str accept, uint64_t ms, uint16_t *status,
-                           struct buf *body, struct tmail_err *err) {
-    if (!http_all_safe(host, path, accept, err)) {
-        return status_failed;
-    }
-    struct buf request;
-    buf_init(&request, alloc_heap());
-    buf_format(&request, "GET %.*s HTTP/1.1\r\nHost: %.*s\r\nUser-Agent: tuimail\r\nAccept: %.*s\r\nConnection: close\r\n\r\n",
-               HTTP_PIECE(path), HTTP_PIECE(host), HTTP_PIECE(accept));
-    enum status result = http_exchange(io, host, buf_str(&request), ms, status, body, err);
-    buf_drop(&request);
-    return result;
-}
-
 enum status tmail_http_post_form(struct tmail_io io, str host, str path, str accept, str form, uint64_t ms,
                                  uint16_t *status, struct buf *body, struct tmail_err *err) {
     struct buf request;

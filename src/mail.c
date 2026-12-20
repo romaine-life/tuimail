@@ -1600,6 +1600,30 @@ void tmail_preview_of(str raw, struct buf *out) {
     tmail_parsed_drop(&p);
 }
 
+void tmail_archive_words(str raw, struct buf *out) {
+    struct tmail_parsed p;
+    struct buf words;
+    buf_init(&words, alloc_heap());
+    if (tmail_parse(raw, &p, alloc_heap())) {
+        // The session's columns, as its index held them: subject, sender, recipients (To and Cc), body.
+        const struct tmail_summary *h = &p.summary;
+        buf_put(&words, buf_str(&h->subject));
+        buf_put_byte(&words, '\n');
+        buf_put(&words, buf_str(&h->from.name));
+        buf_put_byte(&words, ' ');
+        buf_put(&words, buf_str(&h->from.addr));
+        buf_put_byte(&words, '\n');
+        buf_put(&words, buf_str(&h->to));
+        buf_put_byte(&words, ' ');
+        buf_put(&words, buf_str(&h->cc));
+        buf_put_byte(&words, '\n');
+        tmail_plain_text(&p, &words);
+    }
+    tmail_parsed_drop(&p);
+    buf_put(out, utf8_prefix(buf_str(&words), TMAIL_ARCHIVE_WORDS_MOST));
+    buf_drop(&words);
+}
+
 // s without the whitespace at its end (str::trim_end).
 static str trim_end(str s) {
     size_t end = 0;

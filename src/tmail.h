@@ -5,7 +5,6 @@
 
 #include "tuimail.h"
 
-#include "authclient.h"
 #include "base/codec.h"
 #include "base/dates.h"
 #include "base/utf8.h"
@@ -973,8 +972,69 @@ STATUS enum status tmail_store_set_undone(struct tmail_store *s, int64_t id, str
 STATUS enum status tmail_store_message_with_id(struct tmail_store *s, str account, str folder, str message_id,
                                                struct tmail_message *out, bool *found, struct allocator *a,
                                                struct tmail_err *err);
-// Forgets everything about an account: it was removed.
+// Forgets everything about an account: it was removed. Its archive (TMAIL_ARCHIVE_FOLDER) stays: it is kept for good.
 STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account, struct tmail_err *err);
+
+// --- The archive -----------------------------------------------------------------------------------
+//
+// Every message tuimail's session kept for good (TUI-17), deleted or moved on the server since too, but its bulk mail
+// (List-Unsubscribe, or Precedence bulk or list: Nelson's word, SES-1020): a wad seeds them (genesis-wad's
+// src/tuimail.c) as tuimail's own records, in each account's archive folder. That folder is kept here alone: no IMAP
+// name has a byte past ASCII, so no server's folder is it; it has no folder record, so the sidebar doesn't show it and
+// no sync of the server's folders removes it; and the account's own lists leave it out. Each message is in it once, its
+// UID the archive's own number for it (the session's), its body the message whole, its record what the session kept
+// of it: Message-ID, date, size, sender, recipients (To and Cc as one list), subject, and where it was in the account
+// (archived: each folder, when the session saw it there and when it saw it gone). Its words, as the session's index
+// held them, are made here once it's in (tmail_archive_words, into its body's text), a few at a time off the app's
+// thread (app_archive.c), so the archive is searched by them as it was.
+#define TMAIL_ARCHIVE_FOLDER "Archive \xC2\xB7 kept"
+// The most of a message's words kept for its search: one body record, its bytes and these, fits a house log entry.
+#define TMAIL_ARCHIVE_WORDS_MOST ((size_t)512 << 10)
+
+// Where an archived message is or was.
+struct tmail_place {
+    struct buf account;
+    struct buf folder; // as on the server (modified UTF-7)
+    int64_t seen_at;   // when the session first saw it there
+    bool still;        // it's still there, as the session last saw
+};
+struct tmail_places {
+    struct allocator *a;
+    struct tmail_place *items;
+    size_t len;
+    size_t cap;
+};
+// A message the archive found.
+struct tmail_found {
+    int64_t id;   // its number: its UID in its accounts' archive folders
+    int64_t date; // Unix seconds; 0 if it has no date
+    struct buf account; // an account whose archive folder has it, which reading it reads
+    struct buf sender;
+    struct buf subject;
+    struct tmail_places places; // where it is or was, first seen first
+};
+struct tmail_founds {
+    struct allocator *a;
+    struct tmail_found *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_founds_drop(struct tmail_founds *list);
+// The archive's messages with every word of query in their words as the session's index held them (subject, sender,
+// recipients and text), or, for those whose words aren't made yet, in their subject, sender or recipients (a word
+// ending in * matches every word it begins); best first, each once, at most limit; out emptied first.
+STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, size_t limit, struct tmail_founds *out,
+                                              struct allocator *a, struct tmail_err *err);
+// The words of a whole message as the session's index held them (its relay/archive.rs: subject, sender, recipients and
+// plain text, mail.rs's plain_text), one a line, at most TMAIL_ARCHIVE_WORDS_MOST bytes; appended. Lays out HTML: not
+// on a small stack.
+void tmail_archive_words(str raw, struct buf *out);
+// The UIDs of the account's archived messages whose words aren't made yet, in order, at most most; appended.
+STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str account, size_t most,
+                                                struct tmail_u32s *out, struct tmail_err *err);
+// The archived message's words kept (its body's text), and the account's archive worded up to uid.
+STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid, str words,
+                                              struct tmail_err *err);
 
 // The start of a message's text for the list: one line, signature and quotes left out; appended.
 void tmail_preview(str text, struct buf *out);
@@ -1138,8 +1198,7 @@ DECL_CHOICE(tmail_notifications, TMAIL_NOTIFICATIONS);
     X(opt(string), downloads, "downloads")                                                                         \
     X(bool, agents, "agents")                                                                                      \
     X(bool, confirm_agents, "confirm_agents")                                                                      \
-    X(usize, agent_changes_per_hour, "agent_changes_per_hour")                                                     \
-    X(string, session, "session")
+    X(usize, agent_changes_per_hour, "agent_changes_per_hour")
 DECL_RECORD(tmail_settings, TMAIL_SETTINGS);
 
 // The defaults, as the save declares them (src/saved.c). out must own nothing.
@@ -1353,7 +1412,7 @@ STATUS enum status tmail_imap_flags(struct tmail_imap *im, uint32_t low, uint32_
 STATUS enum status tmail_imap_body(struct tmail_imap *im, uint32_t uid, struct buf *out, bool *found,
                                    struct tmail_err *err);
 
-// Which flag a key changes (the relay's FlagKind: its order is the wire's).
+// Which flag a key changes.
 enum tmail_flag_kind : uint8_t {
     tmail_flag_seen,
     tmail_flag_flagged,
@@ -1448,8 +1507,7 @@ STATUS enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_
 // --- What a worker is asked and says (worker.c) ----------------------------------------------------
 //
 // The Rust's worker::Request and Event, as plain data: each a kind and the fields its kinds use,
-// the rest left empty. They cross the relay to the session as they are (relay.c), so their kinds'
-// order is the wire's.
+// the rest left empty.
 
 // What the app asks an account's worker to do.
 enum tmail_request_kind : uint8_t {
@@ -1540,7 +1598,7 @@ struct tmail_synced {
     struct tmail_uid_flags_list flags;
 };
 
-// What a download (or the archive) gave: the bytes, nothing (it's gone), or a failure's words.
+// What a download gave: the bytes, nothing (it's gone), or a failure's words.
 enum tmail_answer : uint8_t {
     tmail_answer_found,
     tmail_answer_gone,
@@ -1592,117 +1650,13 @@ struct tmail_event {
 void tmail_event_init(struct tmail_event *e, enum tmail_event_kind kind, struct allocator *a);
 void tmail_event_drop(struct tmail_event *e);
 
-// --- The relay's wire (relay.c) ----------------------------------------------------------------------
-//
-// What a PC and tuimail's session (romaine-life/tuimail-session, on the home cluster) say to each
-// other over one WebSocket at TMAIL_RELAY_PATH: binary frames, one ToSession or FromSession each,
-// postcard-encoded byte for byte as the Rust's relay::encode and decode (the session reads them):
-// unsigned numbers as LEB128 varints, signed ones zigzagged first, lengths and enum variants as
-// varints, a bool and an Option's tag as one byte, structs and tuples their fields in order.
-
-// Where the relay is answered.
-#define TMAIL_RELAY_PATH "/relay"
-// How often a PC sends its token again (ms): renewing more often than the minute romaine-auth
-// keeps a token for means a fresh one always arrives first, and it keeps the connection from
-// looking idle.
-#define TMAIL_TOKEN_EVERY_MS 30'000u
-// The biggest message either side takes (the Rust's relay::MAX_MESSAGE, sized for a POP3 check's
-// download with room for its framing; the session's limit, so kept).
-#define TMAIL_RELAY_MAX_MESSAGE ((size_t)300 << 20U)
-
-// What a PC tells the session.
-enum tmail_to_session_kind : uint8_t {
-    tmail_to_session_token,          // text: a new token, before the last runs out
-    tmail_to_session_open,           // starts this PC's worker for account
-    tmail_to_session_close,          // stops it
-    tmail_to_session_request,        // request: what the PC's worker would have run
-    tmail_to_session_send,           // id, text (from), to, raw: a message, answered by sent
-    tmail_to_session_credential,     // text: what account signs in with (a refresh token, a password)
-    tmail_to_session_retry,          // the account's sign-in tried again after a refusal (R)
-    tmail_to_session_search_archive, // id, text (the query): answered by found
-    tmail_to_session_read_archived,  // id, message: answered by archived
-};
-struct tmail_to_session {
-    enum tmail_to_session_kind kind;
-    uint64_t id;
-    int64_t message;
-    struct buf account;
-    struct buf text;
-    struct buf raw;
-    struct tmail_bufs to;
-    struct tmail_request request;
-};
-void tmail_to_session_init(struct tmail_to_session *m, enum tmail_to_session_kind kind, struct allocator *a);
-// Wipes text first: a credential's secret.
-void tmail_to_session_drop(struct tmail_to_session *m);
-
-// A message the session's archive found.
-struct tmail_place {
-    struct buf account;
-    struct buf folder;
-    bool still; // it's still there
-};
-struct tmail_places {
-    struct allocator *a;
-    struct tmail_place *items;
-    size_t len;
-    size_t cap;
-};
-struct tmail_found {
-    int64_t id;   // the archive's own, which read_archived asks for
-    int64_t date; // Unix seconds; 0 if it has no date
-    struct buf sender;
-    struct buf subject;
-    struct tmail_places places; // where it is or was
-};
-struct tmail_founds {
-    struct allocator *a;
-    struct tmail_found *items;
-    size_t len;
-    size_t cap;
-};
-void tmail_found_init(struct tmail_found *f, struct allocator *a);
-void tmail_founds_drop(struct tmail_founds *list);
-
-// What the session tells a PC.
-enum tmail_from_session_kind : uint8_t {
-    tmail_from_session_accounts, // accounts: the ids it serves, sent first
-    tmail_from_session_event,    // account, event: what its worker for this PC said
-    tmail_from_session_sent,     // account, id, failed and error
-    tmail_from_session_found,    // id, failed and error, else found
-    tmail_from_session_archived, // id, answer and bytes (the message, or the error)
-};
-struct tmail_from_session {
-    enum tmail_from_session_kind kind;
-    enum tmail_answer answer;
-    bool failed;
-    uint64_t id;
-    struct buf account;
-    struct buf error;
-    struct buf bytes;
-    struct tmail_bufs accounts;
-    struct tmail_founds found;
-    struct tmail_event event;
-};
-void tmail_from_session_init(struct tmail_from_session *m, enum tmail_from_session_kind kind, struct allocator *a);
-void tmail_from_session_drop(struct tmail_from_session *m);
-
-// A message as its frame's bytes, appended.
-void tmail_relay_encode_to(const struct tmail_to_session *m, struct buf *out);
-void tmail_relay_encode_from(const struct tmail_from_session *m, struct buf *out);
-// A frame read back, into a message this initializes (owning nothing on failure); false when it
-// isn't one ("not a relay message"). Bytes after the message are passed over, as postcard's
-// from_bytes does.
-bool tmail_relay_decode_to(str frame, struct tmail_to_session *out, struct allocator *a);
-bool tmail_relay_decode_from(str frame, struct tmail_from_session *out, struct allocator *a);
-
 // --- Workers (worker.c) ------------------------------------------------------------------------------
 //
 // One per account: a thread holding its connection that runs requests in order and reports events
-// (the Rust's worker::spawn). Through tuimail's session (relay_pc.c) a worker is a forwarder.
+// (the Rust's worker::spawn).
 
 // Where a worker's events go: event(self, e) takes e (drops it when done). Called on the worker's
-// threads, or the link's, never after the worker is stopped.
+// threads, never after the worker is stopped.
 struct tmail_sink {
     void *self;
     void (*event)(void *self, struct tmail_event *e);
@@ -1746,16 +1700,11 @@ STATUS enum status tmail_imap_login_with(struct tmail_credentials *creds, const 
 STATUS enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpoint *smtp, str from,
                               const str *to, size_t n, str raw, struct tmail_err *err);
 
-struct tmail_session_link;
 struct tmail_worker;
 // Starts the account's worker. It holds creds (a reference of its own) and owns trust (freed once
 // its threads end; nullptr for the system's).
 STATUS enum status tmail_worker_spawn(struct tmail_credentials *creds, struct netclient_tls_trust *trust,
                                       struct tmail_sink sink, struct tmail_worker **out, struct tmail_err *err);
-// A forwarder to the session's worker for account, through link (its reference taken); gate taken.
-struct tmail_worker *tmail_worker_remote(struct tmail_credentials *creds, struct netclient_tls_trust *trust,
-                                         struct tmail_gate *gate, struct tmail_session_link *link, str account);
-bool tmail_worker_is_remote(const struct tmail_worker *w);
 struct tmail_credentials *tmail_worker_credentials(struct tmail_worker *w);
 const struct tmail_endpoint *tmail_worker_incoming(const struct tmail_worker *w);
 const struct tmail_endpoint *tmail_worker_smtp(const struct tmail_worker *w);
@@ -1768,96 +1717,13 @@ void tmail_worker_stop(struct tmail_worker *w);
 // worker; let go with tmail_worker_unref.
 struct tmail_worker *tmail_worker_ref(struct tmail_worker *w);
 void tmail_worker_unref(struct tmail_worker *w);
-// Sends a message as the account: through its SMTP server, or the session. Blocks until done.
+// Sends a message as the account, through its SMTP server. Blocks until done.
 STATUS enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, size_t n, str raw,
                                      struct tmail_err *err);
-// A sign-in made here (tokens moved in): through the session only its refresh token goes.
+// A sign-in made here (tokens moved in).
 void tmail_worker_use_tokens(struct tmail_worker *w, struct tmail_tokens *tokens);
-// A refresh token kept from before the session: the session's to use. Nothing for a local worker.
-void tmail_worker_give_sign_in(struct tmail_worker *w, str refresh);
 // The user asks to sign in again (R).
 void tmail_worker_retry(struct tmail_worker *w);
-
-// --- The PC's side of the relay (relay_client.c, relay_pc.c) -------------------------------------
-
-// Where the session is: https://host[:port], or http:// to this computer only.
-struct tmail_relay_address {
-    struct buf host;
-    uint16_t port;
-    bool tls;
-};
-// Reads url into out (initialized here; nothing owned on failure).
-STATUS enum status tmail_relay_address_parse(str url, struct tmail_relay_address *out, struct tmail_err *err);
-void tmail_relay_address_drop(struct tmail_relay_address *a);
-
-// Where tokens for the session come from: get(self, cancel, out, err) appends one to out, given up
-// once cancel (nullptr for none) ends. Called on the link's and the connection's threads.
-struct tmail_token_source {
-    void *self;
-    enum status (*get)(void *self, struct netclient_cancel *cancel, struct buf *out, struct tmail_err *err);
-};
-
-// What a connection hears: message(self, m) takes m; ended(self) once, when it ends. Called on the
-// connection's thread.
-struct tmail_relay_sink {
-    void *self;
-    void (*message)(void *self, struct tmail_from_session *m);
-    void (*ended)(void *self);
-};
-
-// One connection to the session (the Rust's client::connect): the token at the upgrade, renewed
-// every TMAIL_TOKEN_EVERY_MS by the connection's own thread, which also sends and reads. cancel
-// (nullptr for none) ends the connecting, and later the connection, at once.
-struct tmail_relay;
-STATUS enum status tmail_relay_connect(const struct tmail_relay_address *address, struct tmail_token_source tokens,
-                                       struct netclient_cancel *cancel, struct tmail_relay_sink sink,
-                                       struct tmail_relay **out, struct tmail_err *err);
-// Sends m (dropped here); false once the connection has ended.
-bool tmail_relay_send(struct tmail_relay *r, struct tmail_to_session *m);
-// Ends the connection (with a close message when it's still up), waits for its thread, frees it.
-void tmail_relay_close(struct tmail_relay *r);
-
-// The connection to the session every account shares (the Rust's pc::Link), connecting again
-// after it's lost. Counted: each remote worker holds a reference.
-struct tmail_session_link *tmail_session_link_start(const struct tmail_relay_address *address,
-                                                    struct tmail_token_source tokens);
-struct tmail_session_link *tmail_session_link_ref(struct tmail_session_link *l);
-void tmail_session_link_unref(struct tmail_session_link *l);
-// Stops it: what it's waiting for is cancelled, and once its thread has ended (at once), nothing more
-// reaches a sink. Lets go of the caller's reference.
-void tmail_session_link_stop(struct tmail_session_link *l);
-// The account's worker through the link.
-struct tmail_worker *tmail_session_link_spawn(struct tmail_session_link *l, struct tmail_credentials *creds,
-                                              struct netclient_tls_trust *trust, struct tmail_sink sink);
-void tmail_session_link_request(struct tmail_session_link *l, str account, struct tmail_request *r);
-STATUS enum status tmail_session_link_send(struct tmail_session_link *l, str account, str from, const str *to,
-                                           size_t n, str raw, struct tmail_err *err);
-void tmail_session_link_credential(struct tmail_session_link *l, str account, str secret);
-void tmail_session_link_retry(struct tmail_session_link *l, str account);
-void tmail_session_link_close(struct tmail_session_link *l, str account);
-// Searches the session's archive: found filled, or *failed and error says why.
-void tmail_session_link_search_archive(struct tmail_session_link *l, str query, struct tmail_founds *found,
-                                       bool *failed, struct buf *error);
-// An archived message: *answer found (bytes the message), gone, or failed (bytes the error).
-void tmail_session_link_read_archived(struct tmail_session_link *l, int64_t message, enum tmail_answer *answer,
-                                      struct buf *bytes);
-// How long getting one token may take.
-#define TMAIL_TOKEN_FOR_MS 30'000u
-
-// Asks for a token OpenBao signs for a home service role: authclient_home_token's shape.
-typedef enum status tmail_home_token_fn(struct netclient_cancel *cancel, str role, struct authclient_credentials *c,
-                                        struct authclient_error *err);
-struct tmail_home_asker {
-    tmail_home_token_fn *ask;
-};
-// The machine's own sign-in, through ix/auth-client (authclient_home_token).
-extern const struct tmail_home_asker tmail_home_auth_client;
-
-// Tokens for the session on a home PC: OpenBao's for the role tuimail, from asker (on a PC,
-// &tmail_home_auth_client, which reuses the token it was given while more than a minute of it is
-// left), each within TMAIL_TOKEN_FOR_MS. The Rust ran `romaine-auth home-token --role tuimail`;
-// the C asks ix/auth-client itself, as romaine-auth does, and starts nothing (ORD-362, ORD-404).
-struct tmail_token_source tmail_home_tokens(const struct tmail_home_asker *asker);
 
 // --- AI agents' way to the mail (agent.c) ---------------------------------------------------------------
 //
@@ -2094,9 +1960,9 @@ bool tmail_agent_unhandle(str id, struct buf *account, struct buf *folder, uint3
 // what one holds.
 void tmail_agent_place(int64_t date, str account, str folder, uint32_t uid, struct buf *out);
 bool tmail_agent_unplace(str next, int64_t *date, struct buf *account, struct buf *folder, uint32_t *uid);
-// An archived message's id, archive:<n>, appended; and its number (false unless one above 0).
-void tmail_agent_archive_id(int64_t n, struct buf *out);
-bool tmail_agent_archived_number(str id, int64_t *n);
+// An archived message's id, archive:<account>/<n>, appended; and its account and number (false unless one above 0).
+void tmail_agent_archive_id(str account, int64_t n, struct buf *out);
+bool tmail_agent_archived_number(str id, struct buf *account, int64_t *n);
 // Where the socket is (the demo's for demo), appended.
 void tmail_agent_socket(str data_dir, bool demo, struct buf *out);
 

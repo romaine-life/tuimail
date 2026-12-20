@@ -288,9 +288,6 @@ static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
 }
 
 void tmail_app_event_free(struct tmail_app_event *e) {
-    if (e->kind == tmail_app_kept_sign_in) {
-        tmail_secret_drop(&e->raw);
-    }
     if (e->kind == tmail_app_worker && !e->taken) {
         tmail_event_drop(&e->event);
     }
@@ -316,7 +313,6 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     if (e->has_tokens) {
         tmail_tokens_drop(&e->tokens);
     }
-    tmail_founds_drop(&e->found);
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
     }
@@ -403,6 +399,16 @@ static void job_run(void *arg) {
             e->has_body = true;
         } else {
             tmail_parsed_drop(&e->parsed);
+        }
+    } else if (in->kind == tmail_app_archive_worded) {
+        buf_put(&e->account, buf_str(&in->account));
+        for (size_t i = 0; i < in->raws.len; i++) {
+            struct buf words;
+            buf_init(&words, a);
+            tmail_archive_words(buf_str(&in->raws.items[i]), &words);
+            tmail_u32s_push(&e->uids, in->uids.items[i], a);
+            tmail_bufs_push(&e->previews, buf_str(&words), a);
+            buf_drop(&words);
         }
     } else {
         buf_put(&e->account, buf_str(&in->account));
@@ -492,6 +498,19 @@ void tmail_app_start_render(struct tmail_app *app, uint64_t generation, uint16_t
         e->width = width;
         tmail_app_post(app->events, e);
     }
+}
+
+uint64_t tmail_app_make_archive_words(struct tmail_app *app, str account, const struct tmail_u32s *uids,
+                                      const struct tmail_bufs *raws) {
+    struct allocator *a = alloc_heap();
+    struct job_input *in = job_input_new(app, tmail_app_archive_worded);
+    uint64_t id = in->job;
+    buf_put(&in->account, account);
+    for (size_t n = 0; n < raws->len; n++) {
+        tmail_u32s_push(&in->uids, uids->items[n], a);
+        tmail_bufs_push(&in->raws, buf_str(&raws->items[n]), a);
+    }
+    return job_start(app, in) ? id : 0;
 }
 
 void tmail_app_make_previews(struct tmail_app *app, size_t i, const struct tmail_bufs *folders,
@@ -600,27 +619,6 @@ void tmail_app_place_set(struct tmail_app *app, bool all_inboxes, size_t account
     buf_put(&app->place.folder, folder);
 }
 
-// The link to tuimail's session the session setting names, if it names one; a setting that can't
-// be used is said, and the accounts then connect nowhere rather than around it.
-static struct tmail_session_link *session_link(struct tmail_app *app) {
-    str url = tmail_trim(buf_str(&app->settings.session));
-    if (url.len == 0) {
-        return nullptr;
-    }
-    struct tmail_relay_address address;
-    struct tmail_err err;
-    if (tmail_relay_address_parse(url, &address, &err) != status_ok) {
-        tmail_log_failed(STR("reaching the session"), TMAIL_NO_ACCOUNT, err.class);
-        str text = tmail_err_text(&err);
-        tmail_app_errorf(app, "session: %.*s", (int)text.len, text.ptr);
-        app->session_broken = true;
-        return nullptr;
-    }
-    struct tmail_session_link *link = tmail_session_link_start(&address, tmail_home_tokens(&tmail_home_auth_client));
-    tmail_relay_address_drop(&address);
-    return link;
-}
-
 void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_store *store,
                     struct tmail_settings *settings, const struct tmail_account *accounts, size_t n, bool keychain,
                     const str *data_dir, bool demo) {
@@ -665,9 +663,6 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     app->confirm_at = platform_timer_ms();
     tmail_notifier_init(&app->notifier, a);
     tmail_release_init(&app->release);
-    if (!demo) {
-        app->link = session_link(app);
-    }
     for (size_t i = 0; i < n; i++) {
         (void)tmail_app_add_account(app, &accounts[i]);
     }
@@ -745,10 +740,6 @@ void tmail_app_drop(struct tmail_app *app) {
             acc->sink = nullptr;
         }
     }
-    if (app->link != nullptr) {
-        tmail_session_link_stop(app->link);
-        app->link = nullptr;
-    }
     tmail_app_sign_in_stop(app);
     for (size_t i = 0; i < app->jobs.len; i++) {
         platform_thread_join(app->jobs.items[i].thread);
@@ -809,7 +800,7 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
     acc->expanded = true;
     acc->state = (struct tmail_state){.kind = tmail_state_connecting};
     buf_init(&acc->state.why, a);
-    if (!app->demo && !app->session_broken) {
+    if (!app->demo) {
         struct netclient_tls_trust *trust = nullptr;
         str certificate = account->certificate.some ? buf_str(&account->certificate.value) : STR("");
         bool ok = tmail_tls_trust(certificate, &trust, &err) == status_ok;
@@ -821,9 +812,7 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
             buf_init(&sink->account, alloc_heap());
             buf_put(&sink->account, id);
             struct tmail_sink s = {.self = sink, .event = sink_event};
-            if (app->link != nullptr) {
-                acc->worker = tmail_session_link_spawn(app->link, creds, trust, s);
-            } else if (tmail_worker_spawn(creds, trust, s, &acc->worker, &err) != status_ok) {
+            if (tmail_worker_spawn(creds, trust, s, &acc->worker, &err) != status_ok) {
                 acc->worker = nullptr;
                 ok = false;
             }
@@ -1129,8 +1118,6 @@ bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out) {
 
 // --- Events -------------------------------------------------------------------------------------------
 
-static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state);
-
 void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     size_t i = 0;
     switch (e->kind) {
@@ -1169,6 +1156,25 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         }
         break;
     }
+    case tmail_app_archive_worded: {
+        job_join(app, e->job);
+        if (e->job != app->wording.job) {
+            break;
+        }
+        app->wording.job = 0;
+        for (size_t n = 0; n < e->uids.len && n < e->previews.len; n++) {
+            struct tmail_err err;
+            if (tmail_store_archive_worded(&app->store, buf_str(&e->account), e->uids.items[n],
+                                           buf_str(&e->previews.items[n]), &err) != status_ok) {
+                // Tried again at the next start, from where it got to.
+                tmail_app_stored(STR("archive_worded"), status_failed, &err);
+                app->wording.done = true;
+                break;
+            }
+        }
+        tmail_app_word_archive(app);
+        break;
+    }
     case tmail_app_previews: {
         job_join(app, e->job);
         if (!tmail_app_account_index(app, buf_str(&e->account), &i)) {
@@ -1198,22 +1204,6 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_job_done:
         job_join(app, e->job);
-        break;
-    case tmail_app_kept_sign_in:
-        job_join(app, e->job);
-        if (tmail_app_account_index(app, buf_str(&e->account), &i)) {
-            struct tmail_app_account *acc = &app->accounts.items[i];
-            if (e->ok && acc->worker != nullptr) {
-                tmail_worker_give_sign_in(acc->worker, buf_str(&e->raw));
-                acc->sign_in_moving = true;
-            } else if (!e->ok) {
-                // None kept: the user signs in (P), as without the session.
-                struct tmail_state need = {.kind = tmail_state_need_password};
-                buf_init(&need.why, app->a);
-                on_state(app, i, &need);
-                buf_drop(&need.why);
-            }
-        }
         break;
     case tmail_app_unsubscribed:
         job_join(app, e->job);
@@ -1252,14 +1242,6 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_signed_in:
         tmail_app_on_signed_in(app, e);
         break;
-    case tmail_app_archive_found:
-        job_join(app, e->job);
-        tmail_app_on_archive_found(app, e);
-        break;
-    case tmail_app_archived_read:
-        job_join(app, e->job);
-        tmail_app_on_archived_read(app, e);
-        break;
     case tmail_app_moving:
         // The demo isn't the installed mail window.
         if (!app->demo) {
@@ -1290,106 +1272,11 @@ bool tmail_app_wait_event(struct tmail_app *app, uint64_t ms) {
     return true;
 }
 
-// --- A sign-in kept from before the session (app.rs's offer_kept_sign_in and KeptSignIn) -------------
-
-// Reading, or removing, what this PC's keychain kept for an account, on a thread of the app's (the
-// Rust's tokio::spawn).
-struct kept_job {
-    struct platform_queue *q;
-    uint64_t job;
-    size_t number;      // the account's place in accounts.toml, for the log
-    struct buf account; // its id
-    bool forget;        // remove it, rather than read it
-};
-
-static void kept_job_free(struct kept_job *j) {
-    platform_queue_unref(j->q);
-    buf_drop(&j->account);
-    ALLOC_DROP(alloc_heap(), j, 1);
-}
-
-static void kept_run(void *arg) {
-    struct kept_job *j = arg;
-    struct tmail_err err;
-    if (j->forget) {
-        if (tmail_kept_token_remove(buf_str(&j->account), &err) != status_ok) {
-            tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
-        }
-        tmail_app_job_done_post(j->q, j->job);
-    } else {
-        struct tmail_app_event *e = app_event_new(tmail_app_kept_sign_in);
-        e->job = j->job;
-        buf_put(&e->account, buf_str(&j->account));
-        bool found = false;
-        if (tmail_kept_token_get(buf_str(&j->account), &e->raw, &found, &err) != status_ok) {
-            tmail_log_failed(STR("moving the sign-in to the session"), j->number, err.class);
-            found = false;
-        }
-        e->ok = found;
-        if (!found) {
-            tmail_secret_drop(&e->raw);
-        }
-        tmail_app_post(j->q, e);
-    }
-    kept_job_free(j);
-}
-
-// Starts reading (or removing) account i's kept sign-in; false when no thread could be.
-static bool kept_start(struct tmail_app *app, size_t i, bool forget) {
-    struct kept_job *j = ALLOC_ZEROED(alloc_heap(), struct kept_job, 1);
-    j->q = platform_queue_ref(app->events);
-    j->job = tmail_app_job_id(app);
-    j->number = i + 1;
-    j->forget = forget;
-    buf_init(&j->account, alloc_heap());
-    buf_put(&j->account, buf_str(&app->accounts.items[i].id));
-    if (!tmail_app_job_start(app, j->job, kept_run, j)) {
-        kept_job_free(j);
-        return false;
-    }
-    return true;
-}
-
-// Through tuimail's session, an account that signs in and that the session can't sign in yet: this
-// PC's keychain's sign-in for it, from before, is offered to the session, once. Whether it's being
-// looked for.
-static bool offer_kept_sign_in(struct tmail_app *app, size_t i) {
-    struct tmail_app_account *acc = &app->accounts.items[i];
-    bool remote = acc->worker != nullptr && tmail_worker_is_remote(acc->worker);
-    if (!remote || acc->sign_in_offered || !app->keychain || !tmail_oauth_built_in(&acc->account)) {
-        return false;
-    }
-    acc->sign_in_offered = true;
-    return kept_start(app, i, false);
-}
-
 static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state) {
     struct tmail_app_account *acc = &app->accounts.items[i];
-    // Through the session, the link is back after being lost: the account catches up on what it
-    // missed, as at start.
-    bool remote = acc->worker != nullptr && tmail_worker_is_remote(acc->worker);
-    bool back = state->kind == tmail_state_connecting && acc->state.kind == tmail_state_offline && remote;
-    if (state->kind == tmail_state_need_password && !state->refused && offer_kept_sign_in(app, i)) {
-        acc->state.kind = tmail_state_connecting;
-        acc->state.refused = false;
-        buf_clear(&acc->state.why);
-        return;
-    }
     struct buf name;
     buf_init(&name, app->a);
     tmail_app_account_name(app, i, &name);
-    // Online through the session: whatever this PC's keychain kept for the account goes, needed or
-    // not, so no PC keeps one.
-    if (state->kind == tmail_state_online && remote && !acc->keychain_cleared) {
-        acc->keychain_cleared = true;
-        if (app->keychain && !app->demo) {
-            (void)kept_start(app, i, true);
-        }
-        if (acc->sign_in_moving) {
-            acc->sign_in_moving = false;
-            tmail_app_infof(app, "%.*s: its sign-in is the session's now", (int)name.len, name.ptr);
-        }
-    }
     // Signing in is the one way left (ORD-362: no password prompt, no password_command).
     if (state->kind == tmail_state_need_password) {
         tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len, name.ptr);
@@ -1402,9 +1289,6 @@ static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state)
     buf_clear(&acc->state.why);
     put(&acc->state.why, &state->why);
     buf_drop(&name);
-    if (back) {
-        tmail_app_check(app, i, true);
-    }
 }
 
 static bool has_folder(const struct tmail_app_account *acc, str name) {

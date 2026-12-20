@@ -139,55 +139,6 @@ static void commands_are_refused_and_tests_passwords_kept(void) {
     buf_drop(&secret);
 }
 
-struct kept {
-    int calls;
-    struct buf secret;
-};
-
-STATUS static enum status keep(void *self, str secret, struct tmail_err *err) {
-    (void)err;
-    struct kept *k = self;
-    k->calls++;
-    buf_clear(&k->secret);
-    buf_put(&k->secret, secret);
-    return status_ok;
-}
-
-// With a keeper (the session's store), what a login worked with goes there, never the keychain,
-// and only what that login used: a sign-in's refresh token, never a password (ORD-362).
-static void a_keeper_keeps_what_a_login_worked_with(void) {
-    struct tmail_account account;
-    tmail_account_init(&account, heap());
-    set(&account.email, "me@example.org");
-    struct tmail_credentials *creds = tmail_credentials_new(&account, true);
-    decl_drop(&tmail_account_decl, &account);
-    struct kept k = {0};
-    buf_init(&k.secret, heap());
-    tmail_credentials_keeping(creds, (struct tmail_keeper){.keep = keep, .self = &k});
-    CHECK(!tmail_credentials_uses_keychain(creds));
-    struct tmail_err err;
-    tmail_credentials_set(creds, STR("typed"));
-    CHECK(tmail_credentials_remember(creds, STR("typed"), &err) == status_ok && k.calls == 0);
-    tmail_credentials_unref(creds);
-
-    // Signing in, the refresh token that came with the access token the server took.
-    tmail_account_init(&account, heap());
-    set(&account.email, "me@gmail.com");
-    set(&account.host, "imap.gmail.com");
-    account.auth = tmail_auth_oauth2;
-    creds = tmail_credentials_new(&account, false);
-    decl_drop(&tmail_account_decl, &account);
-    tmail_credentials_keeping(creds, (struct tmail_keeper){.keep = keep, .self = &k});
-    struct tmail_tokens t;
-    tokens(&t, "at");
-    tmail_credentials_set_tokens(creds, &t);
-    CHECK(tmail_credentials_remember(creds, STR("other"), &err) == status_ok && k.calls == 0);
-    CHECK(tmail_credentials_remember(creds, STR("at"), &err) == status_ok && k.calls == 1);
-    CHECK(str_eq(buf_str(&k.secret), STR("rt")));
-    tmail_credentials_unref(creds);
-    buf_drop(&k.secret);
-}
-
 // tuimail's secrets are on ix/secrets' list, each readable by tuimail.
 static void the_declaration_holds_to_ix_secrets_list(void) {
     struct error e;
@@ -371,7 +322,6 @@ int main(void) {
     size_t before = alloc_live();
     signing_in_gives_its_access_token_until_the_server_refuses_it();
     commands_are_refused_and_tests_passwords_kept();
-    a_keeper_keeps_what_a_login_worked_with();
     CHECK(alloc_live() == before);
     // ix/secrets on a saves folder of the test's own, the PC's chip left alone.
     platform_saves_dir_for_test();

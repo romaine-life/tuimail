@@ -535,6 +535,163 @@ static void a_big_message_is_kept_in_parts_and_read_whole(void) {
     tmail_store_close(&s);
 }
 
+// ---- the archive, as a wad seeds it ----------------------------------------------------------------
+//
+// genesis-wad's src/tuimail.c writes each archived message as these records: its key the store's (the archive's
+// number its UID), its orders as store.c makes them (the same values here as genesis's test checks its own make).
+
+#define ARCHIVE_ACCOUNT "you@example.org"
+#define ARCHIVE_KEY "15:you@example.org15:" TMAIL_ARCHIVE_FOLDER "0000000042"
+#define ARCHIVE_PLACE "ded6707b2e9ed207800000005c2ddd200000002a"
+#define ARCHIVE_ORDER "184d74d18596df48800000005c2ddd200000002a"
+#define ARCHIVE_DATE 1546509600 // 2019-01-03 10:00 UTC
+
+// What a search of the archive found: how many, and of the first its id, sender and places ("account folder there" or
+// "... gone", a line each).
+static size_t archive_found(struct tmail_store *s, const char *query, int64_t *id, struct buf *sender,
+                            struct buf *places) {
+    struct tmail_founds found = {.a = alloc_heap()};
+    struct tmail_err err;
+    CHECK(ok(tmail_store_search_archive(s, str_from(query), 10, &found, alloc_heap(), &err), &err));
+    size_t n = found.len;
+    if (n > 0 && id != nullptr) {
+        *id = found.items[0].id;
+        CHECK(found.items[0].date == ARCHIVE_DATE);
+        buf_put(sender, buf_str(&found.items[0].sender));
+        for (size_t k = 0; k < found.items[0].places.len; k++) {
+            const struct tmail_place *p = &found.items[0].places.items[k];
+            buf_format(places, "%.*s %.*s %s\n", (int)p->account.len, p->account.ptr, (int)p->folder.len, p->folder.ptr,
+                       p->still ? "there" : "gone");
+        }
+    }
+    tmail_founds_drop(&found);
+    return n;
+}
+
+static void the_archive_is_found_by_its_words_and_kept_for_good(void) {
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    struct error e;
+    str raw = STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nCc: bo@example.org\r\n"
+                  "Subject: Boat insurance\r\n\r\nThe boat is insured.\r\n");
+    // Seen first in its inbox, which it has left, then in All Mail, where it still is (as the session saw).
+    struct tmail_rec_archived_place places[] = {
+        {.folder = STR("INBOX"), .uidvalidity = 1, .uid = 12, .seen_at = 1546509700, .gone_at = 1550000000},
+        {.folder = STR("[Gmail]/All Mail"), .uidvalidity = 7, .uid = 30, .seen_at = 1546509800},
+    };
+    struct tmail_rec_message m = {
+        .archived = {places, 2},
+        .account = STR(ARCHIVE_ACCOUNT),
+        .folder = STR(TMAIL_ARCHIVE_FOLDER),
+        .uid = 42,
+        .message_id = STR("boat@example.org"),
+        .date = ARCHIVE_DATE,
+        .from_name = STR("Ann Lee"),
+        .from_addr = STR("ann@example.org"),
+        .to_list = STR("you@example.org, bo@example.org"),
+        .subject = STR("Boat insurance"),
+        .seen = true,
+        .size = (uint32_t)raw.len,
+        .place = STR(ARCHIVE_PLACE),
+        .account_order = STR(ARCHIVE_ORDER),
+    };
+    struct tmail_rec_body body = {.raw = raw, .size = raw.len};
+    uint64_t version = 0;
+    CHECK(tmail_rec_message_put(s.host, STR(ARCHIVE_KEY), &m, &version, nullptr, &e) == status_ok);
+    version = 0;
+    CHECK(tmail_rec_body_put(s.host, STR(ARCHIVE_KEY), &body, &version, nullptr, &e) == status_ok);
+    // The store makes the same orders for it as the wad did.
+    struct tmail_header h;
+    tmail_header_init(&h, alloc_heap());
+    h.uid = 43;
+    h.summary.date = ARCHIVE_DATE;
+    buf_put(&h.summary.subject, STR("A message the store keeps"));
+    CHECK(ok(tmail_store_add_headers(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), &h, 1, &err), &err));
+    tmail_header_drop(&h);
+    struct tmail_rec_message kept;
+    CHECK(tmail_rec_message_get(s.host, alloc_heap(), STR("15:you@example.org15:" TMAIL_ARCHIVE_FOLDER "0000000043"), &kept,
+                                &version, &e) == status_ok &&
+          version != 0);
+    CHECK(str_eq(str_slice(kept.place, 0, 32), str_slice(STR(ARCHIVE_PLACE), 0, 32)) &&
+          str_eq(str_slice(kept.account_order, 0, 32), str_slice(STR(ARCHIVE_ORDER), 0, 32)));
+    tmail_rec_message_clear(alloc_heap(), &kept);
+    uint32_t forty_three = 43;
+    CHECK(ok(tmail_store_remove(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), &forty_three, 1, &err), &err));
+    // The folder lists it by those orders.
+    struct tmail_messages listed = {0};
+    CHECK(ok(tmail_store_messages(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), 10, &listed, alloc_heap(), &err),
+             &err));
+    CHECK(listed.len == 1 && listed.items[0].uid == 42);
+    tmail_messages_drop(&listed);
+    // A cached message of the account with the same words: the account's own, not the archive's.
+    struct tmail_header inbox;
+    header(&inbox, 7, "Boat insurance renewal", ARCHIVE_DATE + 60);
+    CHECK(ok(tmail_store_add_headers(&s, STR(ARCHIVE_ACCOUNT), STR("INBOX"), &inbox, 1, &err), &err));
+    tmail_header_drop(&inbox);
+    int64_t id = 0;
+    struct buf sender, where;
+    buf_init(&sender, alloc_heap());
+    buf_init(&where, alloc_heap());
+    CHECK(archive_found(&s, "insurance", &id, &sender, &where) == 1 && id == 42);
+    CHECK(str_eq(buf_str(&sender), STR("Ann Lee <ann@example.org>")));
+    CHECK(str_eq(buf_str(&where), STR(ARCHIVE_ACCOUNT " INBOX gone\n" ARCHIVE_ACCOUNT " [Gmail]/All Mail there\n")));
+    CHECK(archive_found(&s, "BOAT bo", nullptr, nullptr, nullptr) == 1); // every word, the recipients' too, in either case
+    CHECK(archive_found(&s, "insur*", nullptr, nullptr, nullptr) == 1);
+    CHECK(archive_found(&s, "boat kayak", nullptr, nullptr, nullptr) == 0);
+    CHECK(archive_found(&s, "  ", nullptr, nullptr, nullptr) == 0);
+    // Its text's words: none until they're made, then every one, with the others too (as the session's index).
+    CHECK(archive_found(&s, "insured", nullptr, nullptr, nullptr) == 0);
+    struct tmail_u32s unworded = {.a = alloc_heap()};
+    CHECK(ok(tmail_store_archive_unworded(&s, STR(ARCHIVE_ACCOUNT), 10, &unworded, &err), &err));
+    CHECK(unworded.len == 1 && unworded.items[0] == 42);
+    struct buf made;
+    buf_init(&made, alloc_heap());
+    tmail_archive_words(raw, &made);
+    CHECK(str_find(buf_str(&made), STR("Boat insurance")) < made.len &&
+          str_find(buf_str(&made), STR("bo@example.org")) < made.len &&
+          str_find(buf_str(&made), STR("The boat is insured.")) < made.len);
+    CHECK(ok(tmail_store_archive_worded(&s, STR(ARCHIVE_ACCOUNT), 42, buf_str(&made), &err), &err));
+    buf_drop(&made);
+    unworded.len = 0;
+    CHECK(ok(tmail_store_archive_unworded(&s, STR(ARCHIVE_ACCOUNT), 10, &unworded, &err), &err) && unworded.len == 0);
+    tmail_u32s_drop(&unworded);
+    CHECK(archive_found(&s, "insured", nullptr, nullptr, nullptr) == 1);
+    CHECK(archive_found(&s, "ann insured", nullptr, nullptr, nullptr) == 1); // the sender's and the text's together
+    // The same message in another account: found once, its places from both, first seen first.
+    struct tmail_rec_archived_place other_place = {.folder = STR("Sent"), .uidvalidity = 3, .uid = 9, .seen_at = 1546509600};
+    m.account = STR("bo@example.org");
+    m.archived = (struct tmail_rec_archived_place_list){&other_place, 1};
+    version = 0;
+    CHECK(tmail_rec_message_put(s.host, STR("14:bo@example.org15:" TMAIL_ARCHIVE_FOLDER "0000000042"), &m, &version,
+                                nullptr, &e) == status_ok);
+    buf_clear(&where);
+    CHECK(archive_found(&s, "insurance", &id, &sender, &where) == 1 && id == 42);
+    CHECK(str_eq(buf_str(&where), STR("bo@example.org Sent there\n" ARCHIVE_ACCOUNT " INBOX gone\n" ARCHIVE_ACCOUNT
+                                      " [Gmail]/All Mail there\n")));
+    // The account's own search leaves the archive out.
+    struct tmail_messages own = {0};
+    str words = STR("insurance");
+    CHECK(ok(tmail_store_find(&s, STR(ARCHIVE_ACCOUNT), nullptr, &words, (struct tmail_narrow){0}, 10, &own, alloc_heap(),
+                              &err),
+             &err));
+    CHECK(own.len == 1 && own.items[0].uid == 7);
+    tmail_messages_drop(&own);
+    // The account forgotten: its cache goes, its archive stays, read whole.
+    CHECK(ok(tmail_store_forget_account(&s, STR(ARCHIVE_ACCOUNT), &err), &err));
+    CHECK(archive_found(&s, "insured", nullptr, nullptr, nullptr) == 1);
+    struct buf got;
+    buf_init(&got, alloc_heap());
+    bool found = false;
+    CHECK(ok(tmail_store_body(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), 42, &got, &found, &err), &err));
+    CHECK(found && str_eq(buf_str(&got), raw));
+    CHECK(ok(tmail_store_body(&s, STR(ARCHIVE_ACCOUNT), STR("INBOX"), 7, &got, &found, &err), &err) && !found);
+    buf_drop(&got);
+    buf_drop(&sender);
+    buf_drop(&where);
+    tmail_store_close(&s);
+}
+
 // ---- the old cache: made by the SQLite store (tuimail before the records) with made-up mail ------
 //
 // old_store/tuimail.db was closed, so it's whole; old_store/wal.db was copied while open, the changes
@@ -793,6 +950,7 @@ int main(void) {
     local_folders_number_their_mail();
     addresses_complete_by_address_or_name();
     a_big_message_is_kept_in_parts_and_read_whole();
+    the_archive_is_found_by_its_words_and_kept_for_good();
     the_old_cache_is_imported_once_whole();
     the_old_cache_s_log_is_read_too();
     an_old_cache_that_cant_be_read_is_left_for_the_next_start();

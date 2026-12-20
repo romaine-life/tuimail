@@ -167,9 +167,6 @@ struct tmail_credentials {
     size_t number;
     // The keychain can be used.
     bool keychain;
-    // Where a login's refresh token is kept once it worked, instead of the keychain.
-    bool has_keeper;
-    struct tmail_keeper keeper;
     // The tests' password, in memory.
     struct platform_mutex secret_lock;
     bool has_secret;
@@ -195,8 +192,6 @@ struct tmail_credentials *tmail_credentials_new(const struct tmail_account *acco
     tmail_account_id(&c->account, &c->id);
     c->number = 0;
     c->keychain = keychain;
-    c->has_keeper = false;
-    c->keeper = (struct tmail_keeper){0};
     platform_mutex_init(&c->secret_lock);
     c->has_secret = false;
     buf_init(&c->secret, alloc_heap());
@@ -226,12 +221,6 @@ void tmail_credentials_unref(struct tmail_credentials *c) {
     tmail_tokens_drop(&c->tokens);
     platform_mutex_finish(&c->refreshing);
     ALLOC_DROP(alloc_heap(), c, 1);
-}
-
-void tmail_credentials_keeping(struct tmail_credentials *c, struct tmail_keeper keeper) {
-    c->keeper = keeper;
-    c->has_keeper = true;
-    c->keychain = false;
 }
 
 void tmail_credentials_numbered(struct tmail_credentials *c, size_t number) {
@@ -435,7 +424,7 @@ void tmail_credentials_refused(struct tmail_credentials *c, str used) {
 }
 
 enum status tmail_credentials_remember(struct tmail_credentials *c, str used, struct tmail_err *err) {
-    if (!tmail_credentials_uses_keychain(c) && !c->has_keeper) {
+    if (!tmail_credentials_uses_keychain(c)) {
         return status_ok;
     }
     // What to keep: the refresh token that came with the access token the server took, and nothing
@@ -452,9 +441,7 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
         platform_mutex_unlock(&c->tokens_lock);
     }
     enum status st = status_ok;
-    if (have && c->has_keeper) {
-        st = c->keeper.keep(c->keeper.self, buf_str(&kept), err);
-    } else if (have) {
+    if (have) {
         struct buf there;
         buf_init(&there, alloc_heap());
         bool found = false;

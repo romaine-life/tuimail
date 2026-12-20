@@ -17,7 +17,7 @@
 #include "platform.h"
 
 static struct logline_logger log_file;
-// 0: nowhere; 1: the file; 2: stdout.
+// 0: nowhere; 1: the file.
 static atomic_int log_where;
 
 // --- Classes ------------------------------------------------------------------------------------
@@ -270,25 +270,10 @@ static void log_failure(struct log_fields *f, str op, size_t account, struct tma
     log_class(f, class);
 }
 
-// One line: to stdout for the session, else to the log once it's opened, else nowhere.
+// One line: to the log once it's opened, else nowhere.
 static void log_write(enum logline_level level, str event, const struct log_fields *f) {
-    switch (atomic_load(&log_where)) {
-    case 1:
+    if (atomic_load(&log_where) == 1) {
         logline_log(&log_file, level, event, f->items, f->count);
-        return;
-    case 2: {
-        struct buf line;
-        buf_init(&line, alloc_heap());
-        logline_format(&line, logline_now(), platform_process_id(), level, event, f->items, f->count);
-        buf_put_byte(&line, '\n');
-        struct error err;
-        // A line that can't be written is skipped, as logline skips one.
-        (void)platform_stdout_write(buf_str(&line), &err);
-        buf_drop(&line);
-        return;
-    }
-    default:
-        return;
     }
 }
 
@@ -327,15 +312,6 @@ enum status tmail_log_join(str data_dir, struct error *err) {
     return log_start(data_dir, err);
 }
 
-void tmail_log_to_stdout(size_t accounts) {
-    atomic_store(&log_where, 2);
-    struct log_fields f = {0};
-    log_word(&f, STR("mode"), STR("session"));
-    log_word(&f, STR("version"), tmail_version());
-    log_number(&f, STR("accounts"), (int64_t)accounts);
-    log_write(logline_level_info, STR("start"), &f);
-}
-
 void tmail_log_close(void) {
     int was = atomic_exchange(&log_where, 0);
     if (was == 1) {
@@ -353,15 +329,6 @@ void tmail_log_warning(str text, size_t account) {
     struct log_fields f = {0};
     log_account(&f, account);
     log_write(logline_level_warn, text, &f);
-}
-
-void tmail_log_counted(str text, size_t account, size_t kept, size_t placed, size_t gone) {
-    struct log_fields f = {0};
-    log_number(&f, STR("account"), (int64_t)account);
-    log_number(&f, STR("kept"), (int64_t)kept);
-    log_number(&f, STR("placed"), (int64_t)placed);
-    log_number(&f, STR("gone"), (int64_t)gone);
-    log_write(logline_level_info, text, &f);
 }
 
 void tmail_log_stopped(void) {

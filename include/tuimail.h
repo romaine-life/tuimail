@@ -1,8 +1,7 @@
-// tuimail: email in your terminal. This header is its engine, as the Rust's lib.rs made it public
-// for tuimail's session (romaine-life/tuimail-session, outside the world, TUI-21): text from other
-// people made safe (text.c), the log (logfile.c), and, as the port goes on (ORD-362), accounts,
-// secrets, sign-in, the workers, IMAP, TLS and HTTP, reading and writing mail, the store and the
-// relay's wire. The app's own parts are src/tmail.h's; the app, as ix/ix's table runs it in the
+// tuimail: email in your terminal. This header is its engine, as the Rust's lib.rs made it public:
+// text from other people made safe (text.c), the log (logfile.c), and, as the port goes on
+// (ORD-362), accounts, secrets, sign-in, the workers, IMAP, TLS and HTTP, reading and writing mail
+// and the store. The app's own parts are src/tmail.h's; the app, as ix/ix's table runs it in the
 // world's one process (kb c-world-is-one-process), is tmail_world_run below.
 #ifndef TMAIL_ENGINE_H
 #define TMAIL_ENGINE_H
@@ -143,16 +142,12 @@ void tmail_source_file(str file, struct buf *out);
 STATUS enum status tmail_log_open(str data_dir, size_t accounts, struct error *err);
 // Starts the log without a word: for a command that runs beside the open tuimail.
 STATUS enum status tmail_log_join(str data_dir, struct error *err);
-// Starts the log on stdout, saying so: for the session, whose pod's output is its log.
-void tmail_log_to_stdout(size_t accounts);
 // Writes nothing more (tests, and the process's end).
 void tmail_log_close(void);
 // An event of static words, and its account if it has one.
 void tmail_log_note(str text, size_t account);
 // tmail_log_note at warn: something refused or left out.
 void tmail_log_warning(str text, size_t account);
-// What an account's archive pass did.
-void tmail_log_counted(str text, size_t account, size_t kept, size_t placed, size_t gone);
 void tmail_log_stopped(void);
 // That op failed, by its class.
 void tmail_log_failed(str op, size_t account, struct tmail_class class);
@@ -428,13 +423,6 @@ STATUS enum status tmail_accounts_text(struct buf *text, bool *found, struct err
 // Wipes a buffer that held a secret, then frees it.
 void tmail_secret_drop(struct buf *secret);
 
-// Keeps the password or refresh token a login worked with, instead of ix/secrets: the session's
-// encrypted store (romaine-life/tuimail-session's vault).
-struct tmail_keeper {
-    STATUS enum status (*keep)(void *self, str secret, struct tmail_err *err);
-    void *self;
-};
-
 // An account's password, shared by its connections (the Rust's Credentials, an Arc): found once,
 // asked for again when the server refuses it. Counted: each holder takes a reference.
 struct tmail_credentials;
@@ -443,8 +431,6 @@ struct tmail_credentials;
 struct tmail_credentials *tmail_credentials_new(const struct tmail_account *account, bool keychain);
 struct tmail_credentials *tmail_credentials_ref(struct tmail_credentials *c);
 void tmail_credentials_unref(struct tmail_credentials *c);
-// Kept by keeper from now on, never the keychain. Before it is shared.
-void tmail_credentials_keeping(struct tmail_credentials *c, struct tmail_keeper keeper);
 // Its place in accounts.toml, counted from 1, which is all the log calls it. Before it is shared.
 void tmail_credentials_numbered(struct tmail_credentials *c, size_t number);
 size_t tmail_credentials_number(const struct tmail_credentials *c);
@@ -470,8 +456,8 @@ void tmail_credentials_retry(struct tmail_credentials *c);
 // The server refused used: forgotten, and not read from the keychain again, so the user signs in
 // again. Only if it's still the one in use: a sign-in made while that login was out stays.
 void tmail_credentials_refused(struct tmail_credentials *c, str used);
-// Keeps the refresh token that came with the access token used in the keychain (or with the
-// keeper) once the server took it.
+// Keeps the refresh token that came with the access token used in the keychain once the server
+// took it.
 STATUS enum status tmail_credentials_remember(struct tmail_credentials *c, str used, struct tmail_err *err);
 
 // --- Connections to mail servers (net.c) -----------------------------------------------------------
@@ -569,20 +555,16 @@ void tmail_conn_close(struct tmail_conn *c);
 // --- HTTP/1.1 over a connection (http.c) -----------------------------------------------------------
 //
 // POSTs of a form over a connection made by tmail_connect (TLS, the system's roots): sign-in's
-// token requests and one-click unsubscribes; and GETs, the session's fetch of OpenBao's published
-// keys. One request a connection, closed after, nothing followed (no redirects); the time limit is
-// the caller's, and what's read is capped.
+// token requests and one-click unsubscribes. One request a connection, closed after, nothing
+// followed (no redirects); the time limit is the caller's, and what's read is capped.
 
 // The most of an answer read.
 #define TMAIL_HTTP_MAX_RESPONSE (256u << 10)
 // The most of an answer's head read, when only its status is wanted.
 #define TMAIL_HTTP_MAX_HEAD (16u << 10)
 
-// GETs path and reads the answer: its status, and its body appended to body, at most
+// POSTs a form and reads the answer: its status, and its body appended to body, at most
 // TMAIL_HTTP_MAX_RESPONSE; every read within ms.
-STATUS enum status tmail_http_get(struct tmail_io io, str host, str path, str accept, uint64_t ms, uint16_t *status,
-                                  struct buf *body, struct tmail_err *err);
-// POSTs a form and reads the answer, as tmail_http_get.
 STATUS enum status tmail_http_post_form(struct tmail_io io, str host, str path, str accept, str form, uint64_t ms,
                                         uint16_t *status, struct buf *body, struct tmail_err *err);
 // POSTs a form and reads only the answer's head, at most TMAIL_HTTP_MAX_HEAD: its status is all

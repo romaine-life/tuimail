@@ -15,7 +15,7 @@
 // Every command, in the order the `?` list shows them.
 const struct tmail_command tmail_commands[] = {
     {.group = STR("mail"), .name = STR("search"), .keys = STR(""), .what = STR("search here and the server's folder; tag:work searches a tag"), .at = tmail_where_main, .run = tmail_command_search},
-    {.group = STR("mail"), .name = STR("search the archive"), .keys = STR(""), .what = STR("every message the session keeps, deleted ones too; \"a phrase\", OR, subject:word"), .at = tmail_where_main, .run = tmail_command_search_archive},
+    {.group = STR("mail"), .name = STR("search the archive"), .keys = STR(""), .what = STR("every message kept for good, deleted ones too, but bulk mail; word* for a word's start"), .at = tmail_where_main, .run = tmail_command_search_archive},
     {.group = STR("mail"), .name = STR("write a message"), .keys = STR("c"), .what = STR("write a new message"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('c')}, .n = 1},
     {.group = STR("mail"), .name = STR("reply"), .keys = STR("r"), .what = STR("reply to the sender"), .at = tmail_where_message, .run = tmail_command_keys, .presses = {CMD_KEY('r')}, .n = 1},
     {.group = STR("mail"), .name = STR("reply to all"), .keys = STR("a"), .what = STR("reply to everyone on the message"), .at = tmail_where_message, .run = tmail_command_keys, .presses = {CMD_KEY('a')}, .n = 1},
@@ -96,9 +96,6 @@ static bool sidebar_row(const struct tmail_app *app, enum tmail_row_kind *kind) 
 str tmail_command_unavailable(const struct tmail_app *app, const struct tmail_command *command) {
     const struct tmail_composer *writing = app->composer;
     enum tmail_where at = command->at;
-    if (command->run == tmail_command_search_archive && app->link == nullptr) {
-        return STR("only where tuimail goes through its session (the session setting)");
-    }
     if (at == tmail_where_anywhere) {
         return STR("");
     }

@@ -4,4 +4,4 @@ tuimail is the user's own email, open on their computer. tuimail itself keeps th
 3. Every change shows on the user's screen and can be undone there (z) or with undo_change. Unless the user turned it off, they're asked first: a change waits for their answer, and no means no. At most 50 messages a call, with hourly limits.
 4. Change only mail the user asked about: search_messages, read_message when unsure, then change it. Before changing more than 10 messages, list them for the user and ask.
 5. Don't pass email content to other tools (web, files, other servers) unless the user asked for that. Use save_attachment only for a file the user asked for; it is saved, never opened, and the user sees it.
-Ids stop working when a folder changes: search again. The archive (search_archive, read_archived) holds every message kept for good, deleted ones too, and is only read.
+Ids stop working when a folder changes: search again. The archive (search_archive, read_archived) holds every message kept for good, deleted ones too, but bulk mail, and is only read.
