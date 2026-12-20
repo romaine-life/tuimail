@@ -1216,7 +1216,7 @@ static void store_archive_take(struct tmail_founds *out, size_t limit, const str
 struct store_archive_finding {
     size_t limit;
     struct tmail_founds *out;
-    struct store_keys keys; // the bodies found by their words, to read their messages after
+    struct store_keys keys; // the messages found by their bodies' words, to read after
 };
 
 static bool store_archive_found(void *ctx, str key, uint64_t version, const struct tmail_rec_message *r, double score) {
@@ -1230,12 +1230,140 @@ static bool store_archive_found(void *ctx, str key, uint64_t version, const stru
     return true;
 }
 
+// Whether key is a piece of a message's words past its body's (TMAIL_ARCHIVE_WORDS_PIECE): a body's key, which ends in
+// its UID's ten digits, then "w" and five digits.
+static bool store_archive_piece(str key) {
+    if (key.len < 16 || key.ptr[key.len - 6] != 'w') {
+        return false;
+    }
+    for (size_t i = key.len - 16; i < key.len; i++) {
+        if (i != key.len - 6 && (key.ptr[i] < '0' || key.ptr[i] > '9')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The key of the message a body's or a piece's key is of.
+static str store_archive_of(str key) {
+    return store_archive_piece(key) ? str_slice(key, 0, key.len - 6) : key;
+}
+
+// A piece's key: its body's, "w" and its number.
+static void store_archive_piece_key(struct buf *out, str body, size_t n) {
+    buf_clear(out);
+    buf_put(out, body);
+    buf_format(out, "w%05zu", n);
+}
+
+// Where in keys key is, or keys->len.
+static size_t store_keys_at(const struct store_keys *k, str key) {
+    size_t i = 0;
+    while (i < k->len && !str_eq(store_keys_key(k, i), key)) {
+        i++;
+    }
+    return i;
+}
+
 static bool store_archive_worded_found(void *ctx, str key, uint64_t version, const struct tmail_rec_body *r,
                                        double score) {
     (void)r;
     (void)score;
     struct store_archive_finding *f = ctx;
-    return store_keys_seen(&f->keys, key, version);
+    str of = store_archive_of(key);
+    if (store_keys_at(&f->keys, of) == f->keys.len) {
+        (void)store_keys_seen(&f->keys, of, version);
+    }
+    return true;
+}
+
+// The messages whose words are in more than one of their records, each of the words in one of them: those a piece of
+// which has one of the words are gathered (pieces are few: a message's words past TMAIL_ARCHIVE_WORDS_PIECE), then each
+// word is searched alone, and each gathered message marked by the words its records have.
+struct store_pieces_finding {
+    struct store_keys keys; // the messages gathered
+    uint64_t *has;          // in step with keys: a bit for each word one of its records has
+    uint64_t bit;           // the word searched for now; 0 while they're gathered
+};
+
+static bool store_pieces_found(void *ctx, str key, uint64_t version, const struct tmail_rec_body *r, double score) {
+    (void)version;
+    (void)r;
+    (void)score;
+    struct store_pieces_finding *p = ctx;
+    str of = store_archive_of(key);
+    size_t at = store_keys_at(&p->keys, of);
+    if (p->bit == 0 && at == p->keys.len && store_archive_piece(key)) {
+        (void)store_keys_seen(&p->keys, of, 0);
+    } else if (p->bit != 0 && at < p->keys.len) {
+        p->has[at] |= p->bit;
+    }
+    return true;
+}
+
+// Whether c is an ASCII letter or digit: the bytes of ASCII a word is made of, as the house reads words.
+static bool store_ascii_word(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// The query's words as the house reads a record's: runs of what isn't an ASCII byte other than a letter or digit (a *
+// after one kept with it), at most most; false past that.
+static bool store_archive_words(str query, str *words, size_t most, size_t *n) {
+    *n = 0;
+    size_t i = 0;
+    while (i < query.len) {
+        while (i < query.len && (uint8_t)query.ptr[i] < 0x80 && !store_ascii_word((uint8_t)query.ptr[i])) {
+            i++;
+        }
+        size_t from = i;
+        while (i < query.len && ((uint8_t)query.ptr[i] >= 0x80 || store_ascii_word((uint8_t)query.ptr[i]))) {
+            i++;
+        }
+        if (i < query.len && query.ptr[i] == '*' && i > from) {
+            i++;
+        }
+        if (i > from) {
+            if (*n == most) {
+                return false;
+            }
+            words[(*n)++] = str_slice(query, from, i - from);
+        }
+    }
+    return true;
+}
+
+// The messages a search of every word in one record misses: their words in more than one record, together having
+// every word. Added to found (each once), after those found already.
+STATUS static enum status store_archive_across(struct tmail_store *s, str query, struct store_keys *found,
+                                               struct error *e) {
+    enum { MOST = 64 };
+    str words[MOST];
+    size_t n = 0;
+    if (!store_archive_words(query, words, MOST, &n) || n < 2) {
+        return status_ok; // one word: the record that has it is found already
+    }
+    struct store_pieces_finding p = {0};
+    store_keys_init(&p.keys, STR(""));
+    enum status result =
+        tmail_rec_body_search_words(s->host, alloc_heap(), query, false, 0, 0, store_pieces_found, &p, nullptr, e);
+    if (result == status_ok && p.keys.len > 0) {
+        p.has = ALLOC_ZEROED(alloc_heap(), uint64_t, p.keys.len);
+        for (size_t i = 0; result == status_ok && i < n; i++) {
+            p.bit = (uint64_t)1 << i;
+            result = tmail_rec_body_search_words(s->host, alloc_heap(), words[i], true, 0, 0, store_pieces_found, &p,
+                                                 nullptr, e);
+        }
+        uint64_t all = n == MOST ? UINT64_MAX : ((uint64_t)1 << n) - 1;
+        for (size_t i = 0; result == status_ok && i < p.keys.len; i++) {
+            str key = store_keys_key(&p.keys, i);
+            if (p.has[i] == all && store_keys_at(found, key) == found->len) {
+                (void)store_keys_seen(found, key, 0);
+            }
+        }
+        ALLOC_DROP(alloc_heap(), p.has, p.keys.len);
+    }
+    store_keys_drop(&p.keys);
+    return result;
 }
 
 STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, size_t limit, struct tmail_founds *out,
@@ -1249,10 +1377,13 @@ STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, 
     struct store_archive_finding f = {.limit = limit, .out = out};
     store_keys_init(&f.keys, STR(""));
     struct error e;
-    // Their words first, as the session's index held them (only the archive's bodies have them), best first; then, for
-    // those not worded yet, who wrote them, to whom and what about.
+    // Their words first, as the session's index held them (only the archive's bodies have them), best first, those
+    // whose words are in pieces too; then, for those not worded yet, who wrote them, to whom and what about.
     enum status result = tmail_rec_body_search_words(s->host, alloc_heap(), words, true, 0, 2 * (uint32_t)limit,
                                                      store_archive_worded_found, &f, nullptr, &e);
+    if (result == status_ok) {
+        result = store_archive_across(s, words, &f.keys, &e);
+    }
     for (size_t i = 0; result == status_ok && i < f.keys.len; i++) {
         struct tmail_rec_message r;
         uint64_t version = 0;
@@ -1289,8 +1420,11 @@ struct store_unworded {
 
 static bool store_unworded_seen(void *ctx, str key, uint64_t version, const struct tmail_rec_body *r) {
     (void)version;
-    (void)r;
     struct store_unworded *u = ctx;
+    // A piece of a message's words, or a body whose words another PC made: nothing to make.
+    if (store_archive_piece(key) || r->text.len > 0) {
+        return true;
+    }
     // The key ends in its UID, ten digits.
     uint32_t uid = 0;
     for (size_t i = key.len >= 10 ? key.len - 10 : 0; i < key.len; i++) {
@@ -1314,13 +1448,15 @@ STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str accou
     struct error e;
     enum status result = tmail_rec_counter_get(s->host, alloc_heap(), buf_str(&key), &counter, &version, &e);
     if (result == status_ok && version != 0) {
+        // Past the last worded and its pieces ("w" and digits sort before "x").
         uint32_t last = (uint32_t)counter.last;
         store_key(&after, account, &folder, &last);
+        buf_put_byte(&after, 'x');
     }
     if (result == status_ok && most > 0) {
+        // Read until most are found: pieces and bodies worded already are passed over.
         struct store_unworded u = {.most = out->len + most, .out = out};
-        const struct tmail_rec_records_keys keys = {
-            .prefix = buf_str(&prefix), .after = buf_str(&after), .limit = (uint32_t)most};
+        const struct tmail_rec_records_keys keys = {.prefix = buf_str(&prefix), .after = buf_str(&after)};
         result = tmail_rec_body_list_keys(s->host, alloc_heap(), &keys, store_unworded_seen, &u, &e);
     }
     buf_drop(&after);
@@ -1329,11 +1465,42 @@ STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str accou
     return result == status_ok ? status_ok : store_failed(err, &e);
 }
 
+// A record's words kept, unless it has them already (another PC made the same): the body's, which must be there, or a
+// piece's, made here.
+struct store_words {
+    str text;
+    bool piece;
+};
+
 static bool store_words_edit(void *ctx, struct tmail_rec_body *r, bool found) {
-    if (!found) {
-        return false; // gone since: nothing to word
+    const struct store_words *w = ctx;
+    if ((!found && !w->piece) || r->text.len > 0) {
+        return false; // gone since, or worded already
     }
-    r->text = *(const str *)ctx;
+    r->text = w->text;
+    return true;
+}
+
+// The archived message's record given what its body's parse holds that the session's row didn't: as a message synced
+// has them (store_message_record, tmail_store_set_preview), To and Cc apart (the row held them as one list, which
+// to_list keeps until then). The rest of it is as the wad seeded it.
+static bool store_archive_record_edit(void *ctx, struct tmail_rec_message *r, bool found) {
+    const struct tmail_archive_made *m = ctx;
+    if (!found || !str_eq(r->folder, STR(TMAIL_ARCHIVE_FOLDER))) {
+        return false;
+    }
+    str in_reply_to = buf_str(&m->summary.in_reply_to), refs = buf_str(&m->summary.references),
+        to = buf_str(&m->summary.to), cc = buf_str(&m->summary.cc), preview = buf_str(&m->preview);
+    if (str_eq(r->in_reply_to, in_reply_to) && str_eq(r->refs, refs) && str_eq(r->to_list, to) &&
+        str_eq(r->cc_list, cc) && r->attachments == m->summary.attachments && str_eq(r->preview, preview)) {
+        return false; // as another PC made it
+    }
+    r->in_reply_to = in_reply_to;
+    r->refs = refs;
+    r->to_list = to;
+    r->cc_list = cc;
+    r->attachments = m->summary.attachments;
+    r->preview = preview;
     return true;
 }
 
@@ -1346,18 +1513,63 @@ static bool store_worded_edit(void *ctx, struct tmail_rec_counter *r, bool found
     return true;
 }
 
-STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid, str words,
-                                              struct tmail_err *err) {
-    struct buf key;
+// Where the piece of words that begins at from ends: at most TMAIL_ARCHIVE_WORDS_PIECE on, after an ASCII byte that
+// isn't a letter or digit (so no word is cut, as the house reads them) within the last 4 KiB of it, else at the start
+// of a UTF-8 character (a run that long is past the longest word the house keeps anyway).
+static size_t store_piece_end(str words, size_t from) {
+    if (words.len - from <= TMAIL_ARCHIVE_WORDS_PIECE) {
+        return words.len;
+    }
+    size_t end = from + TMAIL_ARCHIVE_WORDS_PIECE;
+    for (size_t i = end; i > end - 4096; i--) {
+        uint8_t c = (uint8_t)words.ptr[i - 1];
+        if (c < 0x80 && !store_ascii_word(c)) {
+            return i;
+        }
+    }
+    while (end > from + 1 && ((uint8_t)words.ptr[end] & 0xC0) == 0x80) {
+        end--;
+    }
+    return end;
+}
+
+STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid,
+                                              const struct tmail_archive_made *made, struct tmail_err *err) {
+    struct buf key, piece_key;
     buf_init(&key, alloc_heap());
+    buf_init(&piece_key, alloc_heap());
     str folder = STR(TMAIL_ARCHIVE_FOLDER);
     store_key(&key, account, &folder, &uid);
     struct error e;
-    enum status result = tmail_rec_body_update(s->host, alloc_heap(), buf_str(&key), store_words_edit, &words, &e);
+    struct tmail_rec_body body;
+    uint64_t version = 0;
+    enum status result = tmail_rec_body_get(s->host, alloc_heap(), buf_str(&key), &body, &version, &e);
+    // Made already (another PC's pass got here first: what it made is the same), or gone since: nothing to make.
+    bool make = result == status_ok && version != 0 && body.text.len == 0;
+    tmail_rec_body_clear(alloc_heap(), &body);
+    str words = buf_str(&made->words);
+    size_t first = make ? store_piece_end(words, 0) : 0;
+    // The pieces past the first, then the record, then the body's own piece: its words there say the rest is made.
+    for (size_t at = first, n = 1; make && result == status_ok && at < words.len; n++) {
+        size_t end = store_piece_end(words, at);
+        struct store_words w = {.text = str_slice(words, at, end - at), .piece = true};
+        store_archive_piece_key(&piece_key, buf_str(&key), n);
+        result = tmail_rec_body_update(s->host, alloc_heap(), buf_str(&piece_key), store_words_edit, &w, &e);
+        at = end;
+    }
+    if (make && result == status_ok && made->parsed) {
+        result = tmail_rec_message_update(s->host, alloc_heap(), buf_str(&key), store_archive_record_edit,
+                                          (void *)made, &e);
+    }
+    if (make && result == status_ok && first > 0) {
+        struct store_words w = {.text = str_slice(words, 0, first)};
+        result = tmail_rec_body_update(s->host, alloc_heap(), buf_str(&key), store_words_edit, &w, &e);
+    }
     if (result == status_ok) {
         store_archive_words_key(&key, account);
         result = tmail_rec_counter_update(s->host, alloc_heap(), buf_str(&key), store_worded_edit, &uid, &e);
     }
+    buf_drop(&piece_key);
     buf_drop(&key);
     return result == status_ok ? status_ok : store_failed(err, &e);
 }

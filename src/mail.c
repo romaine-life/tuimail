@@ -1600,28 +1600,54 @@ void tmail_preview_of(str raw, struct buf *out) {
     tmail_parsed_drop(&p);
 }
 
-void tmail_archive_words(str raw, struct buf *out) {
+void tmail_archive_made_init(struct tmail_archive_made *m, struct allocator *a) {
+    *m = (struct tmail_archive_made){0};
+    buf_init(&m->words, a);
+    tmail_summary_init(&m->summary, a);
+    buf_init(&m->preview, a);
+}
+
+void tmail_archive_made_drop(struct tmail_archive_made *m) {
+    buf_drop(&m->words);
+    tmail_summary_drop(&m->summary);
+    buf_drop(&m->preview);
+}
+
+void tmail_archive_make(str raw, struct tmail_archive_made *out) {
+    struct allocator *a = out->words.a;
+    tmail_archive_made_drop(out);
+    tmail_archive_made_init(out, a);
     struct tmail_parsed p;
-    struct buf words;
-    buf_init(&words, alloc_heap());
     if (tmail_parse(raw, &p, alloc_heap())) {
         // The session's columns, as its index held them: subject, sender, recipients (To and Cc), body.
         const struct tmail_summary *h = &p.summary;
-        buf_put(&words, buf_str(&h->subject));
-        buf_put_byte(&words, '\n');
-        buf_put(&words, buf_str(&h->from.name));
-        buf_put_byte(&words, ' ');
-        buf_put(&words, buf_str(&h->from.addr));
-        buf_put_byte(&words, '\n');
-        buf_put(&words, buf_str(&h->to));
-        buf_put_byte(&words, ' ');
-        buf_put(&words, buf_str(&h->cc));
-        buf_put_byte(&words, '\n');
-        tmail_plain_text(&p, &words);
+        buf_put(&out->words, buf_str(&h->subject));
+        buf_put_byte(&out->words, '\n');
+        buf_put(&out->words, buf_str(&h->from.name));
+        buf_put_byte(&out->words, ' ');
+        buf_put(&out->words, buf_str(&h->from.addr));
+        buf_put_byte(&out->words, '\n');
+        buf_put(&out->words, buf_str(&h->to));
+        buf_put_byte(&out->words, ' ');
+        buf_put(&out->words, buf_str(&h->cc));
+        buf_put_byte(&out->words, '\n');
+        size_t text = out->words.len;
+        tmail_plain_text(&p, &out->words);
+        // The preview as a message downloaded has it: from the same text.
+        tmail_preview(str_slice(buf_str(&out->words), text, out->words.len - text), &out->preview);
+        out->parsed = true;
+        buf_put(&out->summary.message_id, buf_str(&h->message_id));
+        buf_put(&out->summary.in_reply_to, buf_str(&h->in_reply_to));
+        buf_put(&out->summary.references, buf_str(&h->references));
+        out->summary.date = h->date;
+        buf_put(&out->summary.from.name, buf_str(&h->from.name));
+        buf_put(&out->summary.from.addr, buf_str(&h->from.addr));
+        buf_put(&out->summary.to, buf_str(&h->to));
+        buf_put(&out->summary.cc, buf_str(&h->cc));
+        buf_put(&out->summary.subject, buf_str(&h->subject));
+        out->summary.attachments = h->attachments;
     }
     tmail_parsed_drop(&p);
-    buf_put(out, utf8_prefix(buf_str(&words), TMAIL_ARCHIVE_WORDS_MOST));
-    buf_drop(&words);
 }
 
 // s without the whitespace at its end (str::trim_end).

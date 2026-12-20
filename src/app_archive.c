@@ -4,7 +4,10 @@
 // "search the archive" asks for words; what the archive has comes as a picker, and the one picked opens
 // in the reader as its own: it can be read, replied to and forwarded, and nothing that changes mail
 // touches it. Both are reads of this PC's member of the house, as the folders' are. Its words, by which
-// it's searched as the session's index searched it, are made here once it's in, a few at a time.
+// it's searched as the session's index searched it, and what its record lacks, are made here once it's
+// in, a message at a time. Where: on the PC whose house member holds the archive's records, read here
+// (today every whole member holds every type); once ix/house declares which PCs keep which types
+// (placement, piece 4), the pass is to start only where tuimail.body is kept.
 #include "app.h"
 
 #include "platform/core.h"

@@ -983,13 +983,18 @@ STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account
 // name has a byte past ASCII, so no server's folder is it; it has no folder record, so the sidebar doesn't show it and
 // no sync of the server's folders removes it; and the account's own lists leave it out. Each message is in it once, its
 // UID the archive's own number for it (the session's), its body the message whole, its record what the session kept
-// of it: Message-ID, date, size, sender, recipients (To and Cc as one list), subject, and where it was in the account
-// (archived: each folder, when the session saw it there and when it saw it gone). Its words, as the session's index
-// held them, are made here once it's in (tmail_archive_words, into its body's text), a few at a time off the app's
-// thread (app_archive.c), so the archive is searched by them as it was.
+// of it: Message-ID, date, size, sender, recipients (To and Cc as one list), subject, when it kept it (kept_at), and
+// where it was in the account (archived: each folder, when the session saw it there and when it saw it gone). Its
+// words, as the session's index held them, are made here once it's in (tmail_archive_make, into its body's text), a
+// message at a time off the app's thread (app_archive.c), so the archive is searched by them as it was; and from the
+// same parse its record gains what the session's row didn't hold apart, as a message synced has it: the ids it
+// answers (in_reply_to, refs), To and Cc apart (to_list To alone), whether it has attachments, and its preview.
 #define TMAIL_ARCHIVE_FOLDER "Archive \xC2\xB7 kept"
-// The most of a message's words kept for its search: one body record, its bytes and these, fits a house log entry.
-#define TMAIL_ARCHIVE_WORDS_MOST ((size_t)512 << 10)
+// A message's words are kept whole, in pieces of at most this: the first in its body's record (whose bytes are at most
+// 256 KiB, so the two fit one house log entry), each after it in a tuimail.body record of its own, keyed by the body's
+// key, "w" and its number in five digits (from 1), which holds text alone. A search finds a message by words in any of
+// its pieces.
+#define TMAIL_ARCHIVE_WORDS_PIECE ((size_t)512 << 10)
 
 // Where an archived message is or was.
 struct tmail_place {
@@ -1025,16 +1030,28 @@ void tmail_founds_drop(struct tmail_founds *list);
 // ending in * matches every word it begins); best first, each once, at most limit; out emptied first.
 STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, size_t limit, struct tmail_founds *out,
                                               struct allocator *a, struct tmail_err *err);
-// The words of a whole message as the session's index held them (its relay/archive.rs: subject, sender, recipients and
-// plain text, mail.rs's plain_text), one a line, at most TMAIL_ARCHIVE_WORDS_MOST bytes; appended. Lays out HTML: not
-// on a small stack.
-void tmail_archive_words(str raw, struct buf *out);
-// The UIDs of the account's archived messages whose words aren't made yet, in order, at most most; appended.
+// What tuimail makes of an archived message once it's in: its words, and what its record lacks.
+struct tmail_archive_made {
+    // Its words as the session's index held them (its relay/archive.rs: subject, sender, recipients and plain text,
+    // mail.rs's plain_text, which caps text and HTML as the session's did), one a line, all of them.
+    struct buf words;
+    bool parsed;                   // it read as a message: what follows is its own
+    struct tmail_summary summary;  // as a message synced is summed up (in_reply_to, references, cc, attachments)
+    struct buf preview;            // the start of its text, as a message downloaded has it (tmail_preview_of)
+};
+void tmail_archive_made_init(struct tmail_archive_made *m, struct allocator *a);
+void tmail_archive_made_drop(struct tmail_archive_made *m);
+// What a whole message makes, into out (emptied first), from one parse. Lays out HTML: not on a small stack.
+void tmail_archive_make(str raw, struct tmail_archive_made *out);
+// The UIDs of the account's archived messages whose words aren't made yet, in order, at most most; appended. One whose
+// body has its words already (another PC made them) is left out.
 STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str account, size_t most,
                                                 struct tmail_u32s *out, struct tmail_err *err);
-// The archived message's words kept (its body's text), and the account's archive worded up to uid.
-STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid, str words,
-                                              struct tmail_err *err);
+// The archived message's words kept (its body's text, in pieces past TMAIL_ARCHIVE_WORDS_PIECE) and its record given
+// what made holds apart, unless its body has its words already (another PC made them: they are the same); and the
+// account's archive worded up to uid.
+STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid,
+                                              const struct tmail_archive_made *made, struct tmail_err *err);
 
 // The start of a message's text for the list: one line, signature and quotes left out; appended.
 void tmail_preview(str text, struct buf *out);

@@ -298,6 +298,9 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     if (e->kind == tmail_app_agent) {
         tmail_agent_request_drop(&e->request);
     }
+    if (e->kind == tmail_app_archive_worded && e->made.words.a != nullptr) {
+        tmail_archive_made_drop(&e->made);
+    }
     if (e->reply != nullptr) {
         tmail_agent_reply_unref(e->reply);
     }
@@ -386,8 +389,29 @@ static void job_input_free(struct job_input *in) {
     ALLOC_DROP(alloc_heap(), in, 1);
 }
 
+// The archive's words made a message at a time, each posted as it's made and its bytes let go, so what the pass holds
+// at once is the job's bytes and one message's words, however long they are.
+static void job_word(struct job_input *in) {
+    for (size_t i = 0; i < in->raws.len; i++) {
+        struct tmail_app_event *e = app_event_new(tmail_app_archive_worded);
+        e->job = in->job;
+        e->n = in->raws.len - 1 - i;
+        buf_put(&e->account, buf_str(&in->account));
+        tmail_u32s_push(&e->uids, in->uids.items[i], alloc_heap());
+        tmail_archive_made_init(&e->made, alloc_heap());
+        tmail_archive_make(buf_str(&in->raws.items[i]), &e->made);
+        buf_drop(&in->raws.items[i]);
+        tmail_app_post(in->q, e);
+    }
+    job_input_free(in);
+}
+
 static void job_run(void *arg) {
     struct job_input *in = arg;
+    if (in->kind == tmail_app_archive_worded) {
+        job_word(in);
+        return;
+    }
     struct allocator *a = alloc_heap();
     struct tmail_app_event *e = app_event_new(in->kind);
     e->job = in->job;
@@ -399,16 +423,6 @@ static void job_run(void *arg) {
             e->has_body = true;
         } else {
             tmail_parsed_drop(&e->parsed);
-        }
-    } else if (in->kind == tmail_app_archive_worded) {
-        buf_put(&e->account, buf_str(&in->account));
-        for (size_t i = 0; i < in->raws.len; i++) {
-            struct buf words;
-            buf_init(&words, a);
-            tmail_archive_words(buf_str(&in->raws.items[i]), &words);
-            tmail_u32s_push(&e->uids, in->uids.items[i], a);
-            tmail_bufs_push(&e->previews, buf_str(&words), a);
-            buf_drop(&words);
         }
     } else {
         buf_put(&e->account, buf_str(&in->account));
@@ -1157,22 +1171,26 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     }
     case tmail_app_archive_worded: {
-        job_join(app, e->job);
+        bool last = e->n == 0;
+        if (last) {
+            job_join(app, e->job);
+        }
         if (e->job != app->wording.job) {
             break;
         }
-        app->wording.job = 0;
-        for (size_t n = 0; n < e->uids.len && n < e->previews.len; n++) {
-            struct tmail_err err;
-            if (tmail_store_archive_worded(&app->store, buf_str(&e->account), e->uids.items[n],
-                                           buf_str(&e->previews.items[n]), &err) != status_ok) {
-                // Tried again at the next start, from where it got to.
-                tmail_app_stored(STR("archive_worded"), status_failed, &err);
-                app->wording.done = true;
-                break;
-            }
+        struct tmail_err err;
+        if (!app->wording.failed && e->uids.len == 1 &&
+            tmail_store_archive_worded(&app->store, buf_str(&e->account), e->uids.items[0], &e->made, &err) !=
+                status_ok) {
+            // Tried again at the next start, from where it got to.
+            tmail_app_stored(STR("archive_worded"), status_failed, &err);
+            app->wording.failed = true;
         }
-        tmail_app_word_archive(app);
+        if (last) {
+            app->wording.job = 0;
+            app->wording.done = app->wording.failed;
+            tmail_app_word_archive(app);
+        }
         break;
     }
     case tmail_app_previews: {

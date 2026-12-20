@@ -645,14 +645,14 @@ static void the_archive_is_found_by_its_words_and_kept_for_good(void) {
     struct tmail_u32s unworded = {.a = alloc_heap()};
     CHECK(ok(tmail_store_archive_unworded(&s, STR(ARCHIVE_ACCOUNT), 10, &unworded, &err), &err));
     CHECK(unworded.len == 1 && unworded.items[0] == 42);
-    struct buf made;
-    buf_init(&made, alloc_heap());
-    tmail_archive_words(raw, &made);
-    CHECK(str_find(buf_str(&made), STR("Boat insurance")) < made.len &&
-          str_find(buf_str(&made), STR("bo@example.org")) < made.len &&
-          str_find(buf_str(&made), STR("The boat is insured.")) < made.len);
-    CHECK(ok(tmail_store_archive_worded(&s, STR(ARCHIVE_ACCOUNT), 42, buf_str(&made), &err), &err));
-    buf_drop(&made);
+    struct tmail_archive_made made;
+    tmail_archive_made_init(&made, alloc_heap());
+    tmail_archive_make(raw, &made);
+    str words = buf_str(&made.words);
+    CHECK(str_find(words, STR("Boat insurance")) < words.len && str_find(words, STR("bo@example.org")) < words.len &&
+          str_find(words, STR("The boat is insured.")) < words.len);
+    CHECK(ok(tmail_store_archive_worded(&s, STR(ARCHIVE_ACCOUNT), 42, &made, &err), &err));
+    tmail_archive_made_drop(&made);
     unworded.len = 0;
     CHECK(ok(tmail_store_archive_unworded(&s, STR(ARCHIVE_ACCOUNT), 10, &unworded, &err), &err) && unworded.len == 0);
     tmail_u32s_drop(&unworded);
@@ -671,7 +671,7 @@ static void the_archive_is_found_by_its_words_and_kept_for_good(void) {
                                       " [Gmail]/All Mail there\n")));
     // The account's own search leaves the archive out.
     struct tmail_messages own = {0};
-    str words = STR("insurance");
+    words = STR("insurance");
     CHECK(ok(tmail_store_find(&s, STR(ARCHIVE_ACCOUNT), nullptr, &words, (struct tmail_narrow){0}, 10, &own, alloc_heap(),
                               &err),
              &err));
@@ -689,6 +689,163 @@ static void the_archive_is_found_by_its_words_and_kept_for_good(void) {
     buf_drop(&got);
     buf_drop(&sender);
     buf_drop(&where);
+    tmail_store_close(&s);
+}
+
+// An archived message seeded as the wad seeds it (its record what the session's row held, its body whole).
+static void archive_seed(struct tmail_store *s, uint32_t uid, const char *message_id, const char *to, const char *subject,
+                         int64_t date, str raw) {
+    struct tmail_rec_message m = {
+        .account = STR(ARCHIVE_ACCOUNT),
+        .folder = STR(TMAIL_ARCHIVE_FOLDER),
+        .uid = uid,
+        .message_id = str_from(message_id),
+        .date = date,
+        .from_name = STR("Ann Lee"),
+        .from_addr = STR("ann@example.org"),
+        .to_list = str_from(to), // the session's recipients: To and Cc as one list
+        .subject = str_from(subject),
+        .size = (uint32_t)raw.len,
+        .kept_at = 1765100000,
+    };
+    struct buf key, place, order;
+    buf_init(&key, alloc_heap());
+    buf_init(&place, alloc_heap());
+    buf_init(&order, alloc_heap());
+    buf_format(&key, "15:" ARCHIVE_ACCOUNT "15:" TMAIL_ARCHIVE_FOLDER "%010u", (unsigned)uid);
+    buf_format(&place, "ded6707b2e9ed207%016llx%08x", (unsigned long long)((uint64_t)date ^ (1ULL << 63U)), (unsigned)uid);
+    buf_format(&order, "184d74d18596df48%016llx%08x", (unsigned long long)((uint64_t)date ^ (1ULL << 63U)), (unsigned)uid);
+    m.place = buf_str(&place);
+    m.account_order = buf_str(&order);
+    struct error e;
+    uint64_t version = 0;
+    CHECK(tmail_rec_message_put(s->host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
+    struct tmail_err err;
+    CHECK(ok(tmail_store_save_body(s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), uid, raw, &err), &err));
+    buf_drop(&order);
+    buf_drop(&place);
+    buf_drop(&key);
+}
+
+// The words pass over every archived message not worded yet, as the app's makes them (app_archive.c).
+static size_t archive_word_all(struct tmail_store *s) {
+    struct tmail_u32s uids = {.a = alloc_heap()};
+    struct tmail_err err;
+    CHECK(ok(tmail_store_archive_unworded(s, STR(ARCHIVE_ACCOUNT), 32, &uids, &err), &err));
+    struct buf raw;
+    buf_init(&raw, alloc_heap());
+    struct tmail_archive_made made;
+    tmail_archive_made_init(&made, alloc_heap());
+    for (size_t i = 0; i < uids.len; i++) {
+        bool found = false;
+        buf_clear(&raw);
+        CHECK(ok(tmail_store_body(s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), uids.items[i], &raw, &found, &err),
+                 &err) &&
+              found);
+        tmail_archive_make(buf_str(&raw), &made);
+        CHECK(ok(tmail_store_archive_worded(s, STR(ARCHIVE_ACCOUNT), uids.items[i], &made, &err), &err));
+    }
+    tmail_archive_made_drop(&made);
+    buf_drop(&raw);
+    size_t n = uids.len;
+    tmail_u32s_drop(&uids);
+    return n;
+}
+
+// The words pass reads each archived message whole: a word past its first 512 KiB of text is found, alone and with one
+// from its start (the session's index held all of a message's text); a reply's record gains the ids it answers, so it
+// threads under what it answers as a message synced does, and its Cc, attachments and preview; its attachments list
+// from its body with their names, types and sizes. A message worded already (another PC's pass) is left as it is.
+static void the_archive_is_worded_whole_and_threads_as_mail_does(void) {
+    struct tmail_store s;
+    tmail_store_alone(&s);
+    struct tmail_err err;
+    struct error e;
+    archive_seed(&s, 50, "trip@example.org", "you@example.org", "Trip", ARCHIVE_DATE,
+                 STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nSubject: Trip\r\n"
+                     "Message-ID: <trip@example.org>\r\n\r\nShall we go to the coast?\r\n"));
+    archive_seed(&s, 51, "plan@example.org", "you@example.org, Bo <bo@example.org>", "Re: Trip", ARCHIVE_DATE + 3600,
+                 STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nCc: Bo <bo@example.org>\r\n"
+                     "Subject: Re: Trip\r\nMessage-ID: <plan@example.org>\r\nIn-Reply-To: <trip@example.org>\r\n"
+                     "References: <trip@example.org>\r\nMIME-Version: 1.0\r\n"
+                     "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n"
+                     "--b\r\nContent-Type: text/plain\r\n\r\nThe plan is attached.\r\n"
+                     "--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\n"
+                     "Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n"));
+    // Past 512 KiB of text, past what one record of words holds: its last word is in a piece of its own.
+    struct buf big;
+    buf_init(&big, alloc_heap());
+    buf_put(&big, STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nSubject: The log\r\n\r\n"
+                      "harbourmaster\r\n"));
+    for (uint32_t i = 0; big.len < (size_t)600 << 10; i++) {
+        buf_format(&big, "%08u made-up lines of a long log to make its text longer than a record of words holds\r\n", i);
+    }
+    buf_put(&big, STR("zanzibarquokka\r\n"));
+    archive_seed(&s, 52, "", "you@example.org", "The log", ARCHIVE_DATE + 7200, buf_str(&big));
+    CHECK(archive_found(&s, "zanzibarquokka", nullptr, nullptr, nullptr) == 0);
+    CHECK(archive_word_all(&s) == 3);
+    CHECK(archive_word_all(&s) == 0); // its pieces aren't messages to word
+    CHECK(archive_found(&s, "zanzibarquokka", nullptr, nullptr, nullptr) == 1);
+    CHECK(archive_found(&s, "harbourmaster zanzibarquokka", nullptr, nullptr, nullptr) == 1); // its start's and its end's
+    CHECK(archive_found(&s, "harbourmaster kayak", nullptr, nullptr, nullptr) == 0);
+    CHECK(archive_found(&s, "coast", nullptr, nullptr, nullptr) == 1);
+    struct tmail_rec_body piece;
+    uint64_t version = 0;
+    CHECK(tmail_rec_body_get(s.host, alloc_heap(), STR("15:" ARCHIVE_ACCOUNT "15:" TMAIL_ARCHIVE_FOLDER "0000000052w00001"),
+                             &piece, &version, &e) == status_ok &&
+          version != 0 && str_find(piece.text, STR("zanzibarquokka")) < piece.text.len);
+    tmail_rec_body_clear(alloc_heap(), &piece);
+    // A second pass's words over it (another PC's, the same) change nothing.
+    struct tmail_archive_made other;
+    tmail_archive_made_init(&other, alloc_heap());
+    buf_put(&other.words, STR("kayak"));
+    CHECK(ok(tmail_store_archive_worded(&s, STR(ARCHIVE_ACCOUNT), 50, &other, &err), &err));
+    tmail_archive_made_drop(&other);
+    CHECK(archive_found(&s, "kayak", nullptr, nullptr, nullptr) == 0);
+    // The reply threads under what it answers, and has To and Cc apart (the row's one list split), attachments and a
+    // preview, as mail synced has them.
+    struct tmail_messages listed = {0};
+    CHECK(ok(tmail_store_messages(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), 10, &listed, alloc_heap(), &err),
+             &err));
+    CHECK(listed.len == 3);
+    struct tmail_thread_in in[3];
+    for (size_t i = 0; i < listed.len && i < 3; i++) {
+        const struct tmail_summary *m = &listed.items[i].summary;
+        in[i] = (struct tmail_thread_in){.message_id = buf_str(&m->message_id),
+                                         .in_reply_to = buf_str(&m->in_reply_to),
+                                         .references = buf_str(&m->references),
+                                         .date = m->date,
+                                         .subject = buf_str(&m->subject)};
+        if (listed.items[i].uid == 51) {
+            CHECK(str_eq(buf_str(&m->in_reply_to), STR("trip@example.org")) && m->attachments &&
+                  str_eq(buf_str(&m->to), STR("you@example.org")) &&
+                  str_find(buf_str(&m->cc), STR("bo@example.org")) < m->cc.len &&
+                  str_eq(buf_str(&listed.items[i].preview), STR("The plan is attached.")));
+        }
+    }
+    struct tmail_placed_list order = {0};
+    tmail_threads_arrange(in, listed.len, nullptr, 0, &order);
+    bool threaded = false;
+    for (size_t k = 0; k + 1 < order.len; k++) {
+        threaded |= listed.items[order.items[k].index].uid == 50 && listed.items[order.items[k + 1].index].uid == 51 &&
+                    order.items[k + 1].tree.len > 0;
+    }
+    CHECK(threaded);
+    tmail_placed_list_drop(&order);
+    tmail_messages_drop(&listed);
+    // Its attachments, from its body: their names, types and sizes.
+    struct buf raw;
+    buf_init(&raw, alloc_heap());
+    bool found = false;
+    CHECK(ok(tmail_store_body(&s, STR(ARCHIVE_ACCOUNT), STR(TMAIL_ARCHIVE_FOLDER), 51, &raw, &found, &err), &err) && found);
+    struct tmail_parsed parsed;
+    CHECK(tmail_parse(buf_str(&raw), &parsed, alloc_heap()));
+    CHECK(parsed.attachments.len == 1 && str_eq(buf_str(&parsed.attachments.items[0].name), STR("plan.pdf")) &&
+          str_eq(buf_str(&parsed.attachments.items[0].mime), STR("application/pdf")) &&
+          parsed.attachments.items[0].size == 9);
+    tmail_parsed_drop(&parsed);
+    buf_drop(&raw);
+    buf_drop(&big);
     tmail_store_close(&s);
 }
 
@@ -951,6 +1108,7 @@ int main(void) {
     addresses_complete_by_address_or_name();
     a_big_message_is_kept_in_parts_and_read_whole();
     the_archive_is_found_by_its_words_and_kept_for_good();
+    the_archive_is_worded_whole_and_threads_as_mail_does();
     the_old_cache_is_imported_once_whole();
     the_old_cache_s_log_is_read_too();
     an_old_cache_that_cant_be_read_is_left_for_the_next_start();

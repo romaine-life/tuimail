@@ -75,6 +75,8 @@ message Message {
   string account_order = 22;
   // An archived message's places in the account, first seen first (the archive folder's alone).
   repeated ArchivedPlace archived = 23;
+  // An archived message's: when tuimail's session kept it (Unix seconds), as its store held it.
+  int64 kept_at = 24;
 }
 
 // tuimail.body: a whole message kept, keyed as its headers are. One that fits is held here (parts
@@ -90,7 +92,9 @@ message Body {
   uint64 size = 3;
   uint64 hash = 4; // FNV-1a over the whole message
   // An archived message's words, as the session's index held them: its subject, sender, recipients
-  // and text (tmail_archive_words), made once by tuimail from raw; empty for the rest.
+  // and text (tmail_archive_make), made once by tuimail from raw; empty for the rest. Past
+  // TMAIL_ARCHIVE_WORDS_PIECE they go on in pieces, each a body record of text alone, keyed by this
+  // body's key, "w" and the piece's number (five digits, from 1).
   string text = 5;
 }
 

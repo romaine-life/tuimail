@@ -1085,7 +1085,26 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
     CHECK(tmail_rec_message_put(app.store.host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
     version = 0;
     CHECK(tmail_rec_body_put(app.store.host, buf_str(&key), &body, &version, nullptr, &e) == status_ok);
-    buf_drop(&key);
+    // A long one, answering it: its last word past 512 KiB of its text.
+    struct buf big;
+    buf_init(&big, alloc_heap());
+    buf_put(&big, STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nSubject: Re: Boat insurance\r\n"
+                      "In-Reply-To: <boat@example.org>\r\n\r\n"));
+    for (uint32_t i = 0; big.len < (size_t)700 << 10; i++) {
+        buf_format(&big, "%08u made-up lines of a long letter about the boat and its insurance\r\n", i);
+    }
+    buf_put(&big, STR("zanzibarquokka\r\n"));
+    m.uid = 43;
+    m.subject = STR("Re: Boat insurance");
+    m.size = (uint32_t)big.len;
+    buf_clear(&key);
+    buf_format(&key, "%zu:%.*s%zu:%s0000000043", account.len, (int)account.len, account.ptr,
+               strlen(TMAIL_ARCHIVE_FOLDER), TMAIL_ARCHIVE_FOLDER);
+    version = 0;
+    CHECK(tmail_rec_message_put(app.store.host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
+    struct tmail_err err;
+    CHECK(tmail_store_save_body(&app.store, account, STR(TMAIL_ARCHIVE_FOLDER), 43, buf_str(&big), &err) == status_ok);
+    buf_drop(&big);
     const struct tmail_command *command = tmail_command_find(STR("search the archive"));
     CHECK(command != nullptr && tmail_command_unavailable(&app, command).len == 0);
     // Its text's words aren't made yet: a word of its text alone finds nothing.
@@ -1096,7 +1115,16 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
     while (!app.wording.done && platform_timer_ms() < until) {
         (void)tmail_app_wait_event(&app, 100);
     }
-    CHECK(app.wording.done && app.wording.job == 0);
+    CHECK(app.wording.done && app.wording.job == 0 && !app.wording.failed);
+    // The long one's last word finds it; its record answers the first, as mail synced does.
+    tmail_app_search_archive(&app, STR("zanzibarquokka"));
+    CHECK(app.picker != nullptr && app.picker->ids.len == 1 && app.picker->ids.items[0] == 43);
+    struct tmail_rec_message answer;
+    version = 0;
+    CHECK(tmail_rec_message_get(app.store.host, alloc_heap(), buf_str(&key), &answer, &version, &e) == status_ok &&
+          version != 0 && str_eq(answer.in_reply_to, STR("boat@example.org")) && answer.preview.len > 0);
+    tmail_rec_message_clear(alloc_heap(), &answer);
+    buf_drop(&key);
     tmail_app_search_archive(&app, STR("ann harbour"));
     CHECK(app.picker != nullptr && app.picker->kind == tmail_picker_archive);
     if (app.picker != nullptr) {
