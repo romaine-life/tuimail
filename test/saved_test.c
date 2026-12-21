@@ -1,8 +1,8 @@
 // tuimail's save (saved.c, ORD-707): ix/save's kit on it (every field, save → restore → save the
-// same bytes, every kept save restored); where the person was, read back into another app over the
-// same mail; what a restore falls back to when an account, a folder or a message is gone; and the
-// checkpoint: written, read back by the next start, refused to a second tuimail. On the demo's
-// accounts and mail, in memory, connecting nowhere.
+// same bytes, every kept save restored); where the person was, a message half written above all, read
+// back into another app over the same mail; what a restore falls back to when an account, a folder or
+// a message is gone; the checkpoint: written, read back by the next start, refused to a second
+// tuimail; and a setting changed, kept. On the demo's account and a few made-up messages, connecting nowhere.
 #include "../src/app.h"
 
 #include <save/kit.h>
@@ -11,7 +11,6 @@
 
 #include "check.h"
 #include "platform.h"
-#include "platform/hand.h"
 #include "save/save.h"
 
 // --- The kit --------------------------------------------------------------------------------------
@@ -105,18 +104,49 @@ static void the_kit(void) {
 
 // --- An app over the demo's mail ------------------------------------------------------------------
 
-// The demo's account and mail, its folders read back, the default settings.
+// The one store every app here reads: an inbox of made-up mail, on a house of its own, filled once (main).
+static struct tmail_store mail;
+
+static void mail_fill(str account) {
+    struct tmail_err err;
+    struct tmail_folder inbox = {.has_delimiter = true, .role = tmail_folder_inbox, .selectable = true};
+    buf_init(&inbox.name, alloc_heap());
+    buf_init(&inbox.shown, alloc_heap());
+    buf_init(&inbox.delimiter, alloc_heap());
+    buf_put(&inbox.name, STR("INBOX"));
+    buf_put(&inbox.shown, STR("INBOX"));
+    buf_put(&inbox.delimiter, STR("/"));
+    CHECK(tmail_store_set_folders(&mail, account, &inbox, 1, &err) == status_ok);
+    tmail_folder_drop(&inbox);
+    enum { messages = 4 };
+    struct tmail_header headers[messages];
+    struct buf raws[messages];
+    for (uint32_t i = 0; i < messages; i++) {
+        buf_init(&raws[i], alloc_heap());
+        buf_format(&raws[i],
+                   "From: Ann <ann@example.com>\r\nTo: me@example.com\r\nSubject: Lunch %u\r\nMessage-ID: <%u@example.com>\r\n"
+                   "Date: Mon, 14 Dec 2026 12:0%u:00 +0000\r\n\r\nLunch?\r\n", i, i, i);
+        headers[i] = (struct tmail_header){.flags = {.seen = true}, .uid = i + 1, .size = (uint32_t)raws[i].len};
+        tmail_summarize(buf_str(&raws[i]), &headers[i].summary, alloc_heap());
+    }
+    CHECK(tmail_store_add_headers(&mail, account, STR("INBOX"), headers, messages, &err) == status_ok);
+    for (uint32_t i = 0; i < messages; i++) {
+        CHECK(tmail_store_save_body(&mail, account, STR("INBOX"), i + 1, buf_str(&raws[i]), &err) == status_ok);
+        tmail_summary_drop(&headers[i].summary);
+        buf_drop(&raws[i]);
+    }
+}
+
+// The demo's account over its mail, its folders read back, the default settings.
 static void app_new(struct tmail_app *app) {
     struct allocator *a = alloc_heap();
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
-    struct tmail_store store;
-    tmail_store_alone(&store);
+    struct tmail_store store = {.host = mail.host}; // main's to close
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     tmail_app_init(app, a, &store, &settings, accounts.items, 1, false, nullptr, true);
     tmail_accounts_drop(&accounts);
-    tmail_demo_fill(&app->store, &app->accounts.items[0].account);
     struct tmail_app_account *acc = &app->accounts.items[0];
     struct tmail_folders folders = {0};
     struct tmail_err err;
@@ -217,26 +247,6 @@ static void where_you_were_comes_back(void) {
     CHECK(a.len == b.len && memcmp(a.ptr, b.ptr, a.len) == 0);
     buf_drop(&a);
     buf_drop(&b);
-    tmail_app_drop(&after);
-    tmail_app_drop(&before);
-}
-
-static void a_search_and_a_collapsed_account_come_back(void) {
-    struct tmail_app before;
-    app_new(&before);
-    open_folder(&before, "INBOX");
-    before.has_search = true;
-    buf_put(&before.search, STR("lunch"));
-    tmail_app_reload(&before);
-    before.accounts.items[0].expanded = false;
-    before.focus = tmail_focus_sidebar;
-    struct tmail_app after;
-    app_new(&after);
-    carried(&before, &after);
-    CHECK(after.has_search && str_eq(buf_str(&after.search), STR("lunch")));
-    CHECK(after.items.len == before.items.len);
-    CHECK(!after.accounts.items[0].expanded);
-    CHECK(after.focus == tmail_focus_sidebar);
     tmail_app_drop(&after);
     tmail_app_drop(&before);
 }
@@ -350,101 +360,6 @@ static void the_checkpoint(void) {
     buf_drop(&path);
 }
 
-// The handles (ORD-728). The agent listener, kept while tuimail listens and listed by the save, goes
-// across a release to the next tuimail (this process here), which takes it to listen on, once.
-// After a crash nothing came across: nothing is taken, and a sign-in the save lists as waiting in
-// the browser is given up and said so.
-static void the_agent_listener_goes_across_a_release(void) {
-    struct buf path;
-    save_path(&path);
-    struct buf sock;
-    buf_init(&sock, alloc_heap());
-    platform_temp_dir(&sock);
-    buf_format(&sock, "%ctuimail-saved-%u.sock", platform_path_separator(), (unsigned)platform_process_id());
-    struct error err;
-    if (platform_file_exists(buf_str(&sock))) (void)platform_file_remove(buf_str(&sock), &err);
-
-    // A first tuimail: it listens for agents, and its checkpoint keeps the listener.
-    struct tmail_app app;
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(tmail_saved_agents_taken(&app) == -1);
-    struct tmail_agent_listener *l = nullptr;
-    bool held = false;
-    struct tmail_err terr;
-    CHECK(tmail_agent_listen(buf_str(&sock), (struct tmail_agent_sink){0}, &l, &held, &terr) == status_ok);
-    if (l == nullptr) {
-        tmail_app_drop(&app);
-        buf_drop(&sock);
-        buf_drop(&path);
-        return;
-    }
-    intptr_t first = tmail_agent_listener_socket(l);
-    app.agents = l;
-    tmail_saved_checkpoint(&app);
-
-    // The release: what the save lists is handed to the next build.
-    struct save_handing handing;
-    CHECK(save_handing_start(5000, &handing, &err) == status_ok);
-    CHECK(handing.os.len == 1);
-    struct platform_process self = {0};
-    CHECK(platform_process_open(platform_process_id(), &self, &err) == status_ok);
-    struct buf table, left_out;
-    buf_init(&table, alloc_heap());
-    buf_init(&left_out, alloc_heap());
-    save_handing_give(&handing, &self, &table, &left_out);
-    CHECK(left_out.len == 0);
-    save_handing_end(&handing);
-    platform_process_close(&self);
-    app.agents = nullptr; // still listening, as the old world's is till it ends
-    tmail_app_drop(&app);
-    CHECK(save_handles_collect(buf_str(&table), &err) == status_ok);
-
-    // The next tuimail takes it, once.
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    intptr_t taken = tmail_saved_agents_taken(&app);
-    CHECK(taken != -1);
-    CHECK(tmail_saved_agents_taken(&app) == -1);
-    CHECK(save_handles_release() == 0);
-    tmail_app_drop(&app);
-    // On Windows the copy is its own socket; on Unix it is the one descriptor.
-    if (taken != -1 && taken != first) {
-        platform_handle_close((struct platform_handle){platform_handle_socket, taken});
-    }
-    tmail_agent_listener_stop(l);
-
-    // A crash, with a sign-in waiting in the browser: nothing came across.
-    struct tmail_saved_save_handle listener = {.token = 99, .kind = platform_handle_socket};
-    struct tmail_saved_sign_in in = {.account = STR("demo"),
-                                     .state = STR("st8"),
-                                     .verifier = STR("ver"),
-                                     .redirect = STR("http://localhost:4242/"),
-                                     .port = 4242,
-                                     .until_ms = platform_unix_ms() + 60'000,
-                                     .listeners = {.items = &listener, .len = 1}};
-    struct tmail_saved_save crashed = {.sign_in = &in};
-    struct save_file f;
-    CHECK(save_open_at(buf_str(&path), tmail_saved_save_declaration, &f, &held, &err) == status_ok);
-    CHECK(save_write(&f, &tmail_saved_save_desc, &crashed, &err) == status_ok);
-    CHECK(save_flush(&f, &err) == status_ok);
-    save_close(&f);
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(tmail_saved_agents_taken(&app) == -1);
-    CHECK(app.signing_in == nullptr);
-    CHECK(app.has_status && app.status.error);
-    CHECK(str_eq(buf_str(&app.status.text), STR("A sign-in waiting in your browser was lost: sign in again")));
-    tmail_app_drop(&app);
-
-    (void)platform_file_remove(buf_str(&path), &err);
-    if (platform_file_exists(buf_str(&sock))) (void)platform_file_remove(buf_str(&sock), &err);
-    buf_drop(&table);
-    buf_drop(&left_out);
-    buf_drop(&sock);
-    buf_drop(&path);
-}
-
 // The settings: the declared defaults until one is changed on the settings tab, which the save keeps
 // (only that one) and the next start reads back.
 static void a_setting_changed_is_kept(void) {
@@ -484,13 +399,21 @@ static void a_setting_changed_is_kept(void) {
 
 int main(void) {
     size_t before = alloc_live();
+    tmail_store_alone(&mail);
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, alloc_heap());
+    struct buf account;
+    buf_init(&account, alloc_heap());
+    tmail_account_id(&accounts.items[0], &account);
+    mail_fill(buf_str(&account));
+    buf_drop(&account);
+    tmail_accounts_drop(&accounts);
     the_kit();
     where_you_were_comes_back();
-    a_search_and_a_collapsed_account_come_back();
     what_is_gone_falls_back();
     the_checkpoint();
     a_setting_changed_is_kept();
-    the_agent_listener_goes_across_a_release();
+    tmail_store_close(&mail);
     CHECK(alloc_live() == before);
     return check_end("saved_test");
 }

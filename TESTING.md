@@ -22,7 +22,7 @@ and the session is a stand-in (`relay_link_test.c`), so nothing reaches the inte
 
 What a stranger writes is fuzzed by `fuzz/`: libFuzzer's targets for a message, its HTML, a server's
 answers and the small pieces (addresses, links, file names), as ix/builder keeps its own (`fuzz` on
-Linux). `test/hostile_test.c` holds one small case for each fault they found.
+Linux). `test/hostile.h` holds one small case for each fault they found: `hostile_test` reads an eighth of each in every build, `hostile_full_test` (nightly) all of it.
 
 `test/live_test.c` runs against GreenMail. The suite's `check-services` job runs it on every pull
 request, through tuimail's `service-greenmail` topic, with GreenMail on the job's own network and
