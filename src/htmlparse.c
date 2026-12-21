@@ -4,6 +4,13 @@
 // every place and length is checked, and nesting past TMAIL_HTML_MAX_OPEN is added flat.
 #include "tmail.h"
 
+// The most attributes kept of an element.
+#define HP_MAX_ATTRS ((size_t)100)
+// The most formatting elements listed since the last cell opened.
+#define HP_MAX_FORMATTING ((size_t)100)
+// How many may be opened again in a short message.
+#define HP_LEAST_REOPENED ((size_t)10'000)
+
 // --- Small sets of names ------------------------------------------------------------------------
 
 static bool hp_in(str name, const char *const *set, size_t n) {
@@ -262,6 +269,19 @@ struct hp_open {
     size_t cap;
 };
 
+// What an open element is, kept with it, so a walk down the open elements reads no names.
+struct hp_opened {
+    uint32_t is;   // hp_is_ bits
+    uint32_t hash; // of its name
+};
+
+struct hp_openeds {
+    struct allocator *a;
+    struct hp_opened *items;
+    size_t len;
+    size_t cap;
+};
+
 struct hp_flags {
     struct allocator *a;
     bool *items;
@@ -274,11 +294,75 @@ struct hp {
     size_t at;
     struct tmail_html_tree *t;
     struct hp_open open;
+    struct hp_openeds opened;  // by place in open
     struct hp_flags on_stack;  // by node
     struct hp_open formatting; // HTML's active formatting elements; TMAIL_HTML_NONE is a marker
     size_t raw;                // the element whose raw text is being read, or TMAIL_HTML_NONE
     size_t foreign;            // how many svg and math elements are open
+    size_t reopened;           // how many formatting elements were opened again
 };
+
+// What a name is, for the rules that ask of an open element.
+enum : uint32_t {
+    hp_is_special = 1U << 0U,
+    hp_is_heading = 1U << 1U,
+    hp_is_table_part = 1U << 2U,
+    hp_is_section = 1U << 3U,
+    hp_is_cell = 1U << 4U,
+    hp_is_marker = 1U << 5U,
+    hp_is_scope = 1U << 6U,
+    hp_is_past_item = 1U << 7U,
+    hp_is_p = 1U << 8U,
+    hp_is_li = 1U << 9U,
+    hp_is_dd_dt = 1U << 10U,
+    hp_is_row = 1U << 11U,
+    hp_is_table = 1U << 12U,
+    hp_is_option = 1U << 13U,
+    hp_is_head = 1U << 14U,
+    hp_is_html = 1U << 15U,
+    hp_is_body = 1U << 16U,
+    hp_is_foreign = 1U << 17U,
+};
+
+static const char *const hp_markers[] = {"td", "th", "caption", "applet", "marquee", "object"};
+static const char *const hp_scope[] = {"table", "td", "th", "caption", "html", "body", "button", "applet",
+                                       "marquee", "object", "template"};
+// The special elements an li or dd looks past for the one it closes.
+static const char *const hp_past_item[] = {"address", "div", "p"};
+static const char *const hp_cells[] = {"td", "th"};
+static const char *const hp_dd_dt[] = {"dd", "dt"};
+static const char *const hp_foreign[] = {"svg", "math"};
+
+static uint32_t hp_is(str name) {
+    uint32_t is = 0;
+    is |= HP_IN(name, hp_special) ? hp_is_special : 0;
+    is |= HP_IN(name, hp_headings) ? hp_is_heading : 0;
+    is |= HP_IN(name, hp_table_parts) ? hp_is_table_part : 0;
+    is |= HP_IN(name, hp_table_sections) ? hp_is_section : 0;
+    is |= HP_IN(name, hp_cells) ? hp_is_cell : 0;
+    is |= HP_IN(name, hp_markers) ? hp_is_marker : 0;
+    is |= HP_IN(name, hp_scope) ? hp_is_scope : 0;
+    is |= HP_IN(name, hp_past_item) ? hp_is_past_item : 0;
+    is |= HP_IN(name, hp_dd_dt) ? hp_is_dd_dt : 0;
+    is |= HP_IN(name, hp_foreign) ? hp_is_foreign : 0;
+    is |= str_eq(name, STR("p")) ? hp_is_p : 0;
+    is |= str_eq(name, STR("li")) ? hp_is_li : 0;
+    is |= str_eq(name, STR("tr")) ? hp_is_row : 0;
+    is |= str_eq(name, STR("table")) ? hp_is_table : 0;
+    is |= str_eq(name, STR("option")) ? hp_is_option : 0;
+    is |= str_eq(name, STR("head")) ? hp_is_head : 0;
+    is |= str_eq(name, STR("html")) ? hp_is_html : 0;
+    is |= str_eq(name, STR("body")) ? hp_is_body : 0;
+    return is;
+}
+
+static uint32_t hp_hash(str name) {
+    uint32_t h = 2'166'136'261U;
+    for (size_t i = 0; i < name.len; i++) {
+        h = (h ^ (unsigned char)name.ptr[i]) * 16'777'619U;
+    }
+    return h;
+}
 
 static bool hp_is_open(const struct hp *p, size_t node) {
     return node < p->on_stack.len && p->on_stack.items[node];
@@ -330,6 +414,7 @@ static size_t hp_new(struct tmail_html_tree *t, enum tmail_hkind kind) {
     n->first = TMAIL_HTML_NONE;
     n->last = TMAIL_HTML_NONE;
     n->next = TMAIL_HTML_NONE;
+    n->prev = TMAIL_HTML_NONE;
     n->at = t->strings.len;
     n->kind = kind;
     return tmail_size_sub(t->len, 1);
@@ -344,24 +429,29 @@ static void hp_insert(struct tmail_html_tree *t, size_t parent, size_t before, s
             t->items[parent].first = child;
         } else {
             t->items[last].next = child;
+            t->items[child].prev = last;
         }
         t->items[parent].last = child;
         return;
     }
+    size_t prev = t->items[before].prev;
     t->items[child].next = before;
-    if (t->items[parent].first == before) {
+    t->items[child].prev = prev;
+    t->items[before].prev = child;
+    if (prev == TMAIL_HTML_NONE) {
         t->items[parent].first = child;
-        return;
+    } else {
+        t->items[prev].next = child;
     }
-    size_t prev = t->items[parent].first;
-    while (t->items[prev].next != before) {
-        prev = t->items[prev].next;
-    }
-    t->items[prev].next = child;
 }
 
 static size_t hp_current(const struct hp *p) {
     return p->open.items[tmail_size_sub(p->open.len, 1)];
+}
+
+// What the open element at place i (from 1) is.
+static uint32_t hp_open_is(const struct hp *p, size_t i) {
+    return p->opened.items[tmail_size_sub(i, 1)].is;
 }
 
 static str hp_name(const struct hp *p, size_t node) {
@@ -374,12 +464,12 @@ static void hp_target(const struct hp *p, bool own_table_part, size_t *parent, s
     size_t cur = hp_current(p);
     *parent = cur;
     *before = TMAIL_HTML_NONE;
-    if (own_table_part || p->t->items[cur].kind != tmail_hkind_element || !HP_IN(hp_name(p, cur), hp_table_parts)) {
+    if (own_table_part || (hp_open_is(p, p->open.len) & hp_is_table_part) == 0) {
         return;
     }
     for (size_t i = p->open.len; i > 0; i--) {
-        size_t node = p->open.items[tmail_size_sub(i, 1)];
-        if (tmail_hnode_is(p->t, node, STR("table"))) {
+        if ((hp_open_is(p, i) & hp_is_table) != 0) {
+            size_t node = p->open.items[tmail_size_sub(i, 1)];
             size_t up = p->t->items[node].parent;
             if (up != TMAIL_HTML_NONE) {
                 *parent = up;
@@ -412,16 +502,7 @@ static void hp_text(struct hp *p, str raw, bool decode) {
     }
     struct tmail_html_tree *t = p->t;
     // Text right after text, with nothing between, joins it.
-    size_t prev = TMAIL_HTML_NONE;
-    if (before == TMAIL_HTML_NONE) {
-        prev = t->items[parent].last;
-    } else {
-        size_t n = t->items[parent].first;
-        while (n != before) {
-            prev = n;
-            n = t->items[n].next;
-        }
-    }
+    size_t prev = before == TMAIL_HTML_NONE ? t->items[parent].last : t->items[before].prev;
     size_t node = TMAIL_HTML_NONE;
     if (prev != TMAIL_HTML_NONE && t->items[prev].kind == tmail_hkind_text &&
         tmail_size_add(t->items[prev].at, t->items[prev].len) == t->strings.len) {
@@ -439,16 +520,15 @@ static void hp_text(struct hp *p, str raw, bool decode) {
     t->items[node].len = tmail_size_add(t->items[node].len, tmail_size_sub(t->strings.len, start));
 }
 
-static const char *const hp_markers[] = {"td", "th", "caption", "applet", "marquee", "object"};
-
 static void hp_pop(struct hp *p) {
     size_t node = hp_current(p);
-    if (tmail_hnode_is(p->t, node, STR("svg")) || tmail_hnode_is(p->t, node, STR("math"))) {
+    uint32_t is = hp_open_is(p, p->open.len);
+    if ((is & hp_is_foreign) != 0) {
         if (p->foreign > 0) {
             p->foreign--;
         }
     }
-    if (p->t->items[node].kind == tmail_hkind_element && HP_IN(hp_name(p, node), hp_markers)) {
+    if ((is & hp_is_marker) != 0) {
         // Closing a cell clears the formatting list back to its marker.
         while (p->formatting.len > 0) {
             p->formatting.len = tmail_size_sub(p->formatting.len, 1);
@@ -459,6 +539,7 @@ static void hp_pop(struct hp *p) {
     }
     hp_set_open(p, node, false);
     p->open.len = tmail_size_sub(p->open.len, 1);
+    p->opened.len = p->open.len;
 }
 
 // Pops through the open element at place i (1 is the bottom).
@@ -468,34 +549,23 @@ static void hp_pop_to(struct hp *p, size_t i) {
     }
 }
 
-// The place (from 1) of the nearest open element in set, looking no further than one in stop;
-// 0 when there's none.
-static size_t hp_find_open(const struct hp *p, const char *const *set, size_t n, const char *const *stop,
-                           size_t nstop) {
+// The place (from 1) of the nearest open element that is one of want, looking no further than one of stop; 0 when
+// there's none.
+static size_t hp_find_open(const struct hp *p, uint32_t want, uint32_t stop) {
     for (size_t i = p->open.len; i > 1; i--) {
-        str name = hp_name(p, p->open.items[tmail_size_sub(i, 1)]);
-        if (hp_in(name, set, n)) {
+        uint32_t is = hp_open_is(p, i);
+        if ((is & want) != 0) {
             return i;
         }
-        if (stop != nullptr && hp_in(name, stop, nstop)) {
+        if ((is & stop) != 0) {
             return 0;
         }
     }
     return 0;
 }
 
-static const char *const hp_scope[] = {"table", "td", "th", "caption", "html", "body", "button", "applet",
-                                       "marquee", "object", "template"};
-static const char *const hp_p[] = {"p"};
-static const char *const hp_li[] = {"li"};
-static const char *const hp_dd_dt[] = {"dd", "dt"};
-static const char *const hp_row[] = {"tr"};
-static const char *const hp_cells[] = {"td", "th"};
-static const char *const hp_table[] = {"table"};
-static const char *const hp_option[] = {"option"};
-
 static void hp_close_p(struct hp *p) {
-    size_t at = hp_find_open(p, hp_p, 1, hp_scope, sizeof hp_scope / sizeof hp_scope[0]);
+    size_t at = hp_find_open(p, hp_is_p, hp_is_scope);
     if (at > 0) {
         hp_pop_to(p, at);
     }
@@ -503,24 +573,23 @@ static void hp_close_p(struct hp *p) {
 
 // An li (or dd or dt) closes the open one, looking past only inline elements and address, div and
 // p.
-static void hp_close_item(struct hp *p, const char *const *set, size_t n) {
+static void hp_close_item(struct hp *p, uint32_t item) {
     for (size_t i = p->open.len; i > 1; i--) {
-        str name = hp_name(p, p->open.items[tmail_size_sub(i, 1)]);
-        if (hp_in(name, set, n)) {
+        uint32_t is = hp_open_is(p, i);
+        if ((is & item) != 0) {
             hp_pop_to(p, i);
             return;
         }
-        if (HP_IN(name, hp_special) && !str_eq(name, STR("address")) && !str_eq(name, STR("div")) &&
-            !str_eq(name, STR("p"))) {
+        if ((is & hp_is_special) != 0 && (is & hp_is_past_item) == 0) {
             return;
         }
     }
 }
 
-// The open element at place i that set names, if it is inside the nearest open table.
-static size_t hp_in_table(const struct hp *p, const char *const *set, size_t n) {
-    size_t table = hp_find_open(p, hp_table, 1, nullptr, 0);
-    size_t at = hp_find_open(p, set, n, nullptr, 0);
+// The place of the open element that is one of want, if it is inside the nearest open table.
+static size_t hp_in_table(const struct hp *p, uint32_t want) {
+    size_t table = hp_find_open(p, hp_is_table, 0);
+    size_t at = hp_find_open(p, want, 0);
     return at > table ? at : 0;
 }
 
@@ -534,12 +603,16 @@ static size_t hp_element(struct hp *p, str name, size_t parent, size_t before) {
     return node;
 }
 
-static void hp_push(struct hp *p, size_t node) {
+// False when it was one too many and stays closed.
+static bool hp_push(struct hp *p, size_t node) {
     if (p->open.len >= TMAIL_HTML_MAX_OPEN) {
-        return;
+        return false;
     }
+    str name = hp_name(p, node);
     *DECL_PUSH(p->open, p->t->a) = node;
+    *DECL_PUSH(p->opened, p->t->a) = (struct hp_opened){.is = hp_is(name), .hash = hp_hash(name)};
     hp_set_open(p, node, true);
+    return true;
 }
 
 // The place in the formatting list of the last element called name after the last marker, or
@@ -564,6 +637,7 @@ static void hp_formatting_remove(struct hp *p, size_t at) {
     p->formatting.len = tmail_size_sub(p->formatting.len, 1);
 }
 
+// The same name and attributes, in the same order.
 static bool hp_same_element(const struct hp *p, size_t a, size_t b) {
     const struct tmail_html_tree *t = p->t;
     if (!str_eq(hp_name(p, a), hp_name(p, b)) || t->items[a].nattrs != t->items[b].nattrs) {
@@ -572,9 +646,9 @@ static bool hp_same_element(const struct hp *p, size_t a, size_t b) {
     str all = buf_str(&t->strings);
     for (size_t i = 0; i < t->items[a].nattrs; i++) {
         const struct tmail_hattr *x = &t->attrs.items[tmail_size_add(t->items[a].attrs, i)];
-        str value = {0};
-        if (!tmail_hnode_attr(t, b, str_slice(all, x->name_at, x->name_len), &value) ||
-            !str_eq(value, str_slice(all, x->value_at, x->value_len))) {
+        const struct tmail_hattr *y = &t->attrs.items[tmail_size_add(t->items[b].attrs, i)];
+        if (!str_eq(str_slice(all, x->name_at, x->name_len), str_slice(all, y->name_at, y->name_len)) ||
+            !str_eq(str_slice(all, x->value_at, x->value_len), str_slice(all, y->value_at, y->value_len))) {
             return false;
         }
     }
@@ -582,15 +656,17 @@ static bool hp_same_element(const struct hp *p, size_t a, size_t b) {
 }
 
 // A formatting element opened: listed, no more than three alike after the last marker (HTML's
-// Noah's Ark clause).
+// Noah's Ark clause), and no more than HP_MAX_FORMATTING in all.
 static void hp_formatting_add(struct hp *p, size_t node) {
     size_t alike = 0;
+    size_t listed = 0;
     size_t earliest = TMAIL_HTML_NONE;
     for (size_t i = p->formatting.len; i > 0; i--) {
         size_t other = p->formatting.items[tmail_size_sub(i, 1)];
         if (other == TMAIL_HTML_NONE) {
             break;
         }
+        listed++;
         if (hp_same_element(p, other, node)) {
             alike++;
             earliest = tmail_size_sub(i, 1);
@@ -598,6 +674,8 @@ static void hp_formatting_add(struct hp *p, size_t node) {
     }
     if (alike >= 3) {
         hp_formatting_remove(p, earliest);
+    } else if (listed >= HP_MAX_FORMATTING) {
+        hp_formatting_remove(p, tmail_size_sub(p->formatting.len, listed));
     }
     *DECL_PUSH(p->formatting, p->t->a) = node;
 }
@@ -617,7 +695,8 @@ static const char *const hp_no_reconstruct[] = {
     "meta",     "link",    "base",   "template"};
 
 // HTML's reconstruction of the active formatting elements: those a block closed are opened again,
-// the same, where text or an inline element goes next.
+// the same, where text or an inline element goes next. A message can have them all closed and opened again at every
+// few letters, so past HP_LEAST_REOPENED and a fourth of its length they stay closed.
 static void hp_reconstruct(struct hp *p) {
     size_t n = p->formatting.len;
     if (n == 0 || p->open.len >= TMAIL_HTML_MAX_OPEN) {
@@ -637,7 +716,11 @@ static void hp_reconstruct(struct hp *p) {
     }
     struct buf name;
     buf_init(&name, alloc_heap());
-    for (; i < n; i++) {
+    for (; i < n && p->open.len < TMAIL_HTML_MAX_OPEN; i++) {
+        if (p->reopened >= tmail_size_add(HP_LEAST_REOPENED, p->s.len / 4)) {
+            break;
+        }
+        p->reopened++;
         size_t old = p->formatting.items[i];
         buf_clear(&name);
         buf_put(&name, hp_name(p, old));
@@ -647,7 +730,7 @@ static void hp_reconstruct(struct hp *p) {
         size_t node = hp_element(p, buf_str(&name), parent, before);
         p->t->items[node].attrs = p->t->items[old].attrs;
         p->t->items[node].nattrs = p->t->items[old].nattrs;
-        hp_push(p, node);
+        (void)hp_push(p, node);
         p->formatting.items[i] = node;
     }
     buf_drop(&name);
@@ -669,7 +752,7 @@ static bool hp_end_formatting(struct hp *p, str name) {
                 hp_pop_to(p, i);
                 break;
             }
-            if (HP_IN(hp_name(p, open), hp_special)) {
+            if ((hp_open_is(p, i) & hp_is_special) != 0) {
                 // A block opened inside it stays open, as the adoption agency keeps it.
                 break;
             }
@@ -680,45 +763,45 @@ static bool hp_end_formatting(struct hp *p, str name) {
 
 static size_t hp_start(struct hp *p, str name, bool self_closing, const struct tmail_hattrs *attrs) {
     if (str_eq(name, STR("body"))) {
-        size_t head = hp_find_open(p, (const char *const[]){"head"}, 1, nullptr, 0);
+        size_t head = hp_find_open(p, hp_is_head, 0);
         if (head > 0) {
             hp_pop_to(p, head);
         }
     }
     if ((str_eq(name, STR("html")) || str_eq(name, STR("body"))) &&
-        hp_find_open(p, (const char *const[]){str_eq(name, STR("html")) ? "html" : "body"}, 1, nullptr, 0) > 0) {
+        hp_find_open(p, str_eq(name, STR("html")) ? hp_is_html : hp_is_body, 0) > 0) {
         return TMAIL_HTML_NONE;
     }
     if (HP_IN(name, hp_closes_p)) {
         hp_close_p(p);
     }
     if (str_eq(name, STR("li"))) {
-        hp_close_item(p, hp_li, 1);
+        hp_close_item(p, hp_is_li);
     } else if (str_eq(name, STR("dd")) || str_eq(name, STR("dt"))) {
-        hp_close_item(p, hp_dd_dt, 2);
+        hp_close_item(p, hp_is_dd_dt);
     } else if (HP_IN(name, hp_headings)) {
-        if (HP_IN(hp_name(p, hp_current(p)), hp_headings)) {
+        if ((hp_open_is(p, p->open.len) & hp_is_heading) != 0) {
             hp_pop(p);
         }
     } else if (str_eq(name, STR("tr"))) {
-        size_t at = hp_in_table(p, (const char *const[]){"tr", "td", "th"}, 3);
+        size_t at = hp_in_table(p, hp_is_row | hp_is_cell);
         if (at > 0) {
-            size_t row = hp_find_open(p, hp_row, 1, nullptr, 0);
+            size_t row = hp_find_open(p, hp_is_row, 0);
             hp_pop_to(p, row > 0 && row < at ? row : at);
         }
     } else if (str_eq(name, STR("td")) || str_eq(name, STR("th"))) {
-        size_t at = hp_in_table(p, hp_cells, 2);
+        size_t at = hp_in_table(p, hp_is_cell);
         if (at > 0) {
             hp_pop_to(p, at);
         }
     } else if (HP_IN(name, hp_table_sections)) {
-        size_t at = hp_in_table(p, (const char *const[]){"tbody", "thead", "tfoot", "tr", "td", "th"}, 6);
+        size_t at = hp_in_table(p, hp_is_section | hp_is_row | hp_is_cell);
         if (at > 0) {
-            size_t table = hp_find_open(p, hp_table, 1, nullptr, 0);
+            size_t table = hp_find_open(p, hp_is_table, 0);
             hp_pop_to(p, tmail_size_add(table, 1));
         }
     } else if (str_eq(name, STR("option"))) {
-        if (hp_find_open(p, hp_option, 1, nullptr, 0) == p->open.len) {
+        if (hp_find_open(p, hp_is_option, 0) == p->open.len) {
             hp_pop(p);
         }
     }
@@ -726,9 +809,9 @@ static size_t hp_start(struct hp *p, str name, bool self_closing, const struct t
     bool cell = str_eq(name, STR("td")) || str_eq(name, STR("th"));
     if (cell) {
         size_t cur = hp_current(p);
-        if (tmail_hnode_is(p->t, cur, STR("table")) || HP_IN(hp_name(p, cur), hp_table_sections)) {
+        if ((hp_open_is(p, p->open.len) & (hp_is_table | hp_is_section)) != 0) {
             size_t row = hp_element(p, STR("tr"), cur, TMAIL_HTML_NONE);
-            hp_push(p, row);
+            (void)hp_push(p, row);
         }
     }
     size_t parent = 0;
@@ -750,9 +833,8 @@ static size_t hp_start(struct hp *p, str name, bool self_closing, const struct t
         *DECL_PUSH(t->attrs, t->a) = attrs->items[k];
     }
     bool is_void = HP_IN(name, hp_void) || (self_closing && p->foreign > 0);
-    if (!is_void) {
-        hp_push(p, node);
-        if (str_eq(name, STR("svg")) || str_eq(name, STR("math"))) {
+    if (!is_void && hp_push(p, node)) {
+        if (HP_IN(name, hp_foreign)) {
             p->foreign++;
         }
         if (formatting) {
@@ -776,20 +858,22 @@ static void hp_end(struct hp *p, str name) {
     if (formatting && hp_end_formatting(p, name)) {
         return;
     }
+    uint32_t hash = hp_hash(name);
+    uint32_t stop = formatting ? hp_is_table_part | hp_is_cell : hp_is_special;
     for (size_t i = p->open.len; i > 1; i--) {
-        str open = hp_name(p, p->open.items[tmail_size_sub(i, 1)]);
-        if (str_eq(open, name)) {
+        const struct hp_opened *open = &p->opened.items[tmail_size_sub(i, 1)];
+        if (open->hash == hash && str_eq(hp_name(p, p->open.items[tmail_size_sub(i, 1)]), name)) {
             hp_pop_to(p, i);
             return;
         }
-        if (formatting ? HP_IN(open, hp_table_parts) || HP_IN(open, hp_cells) : HP_IN(open, hp_special)) {
+        if ((open->is & stop) != 0) {
             return;
         }
     }
 }
 
 // The attributes of the tag whose name ends at p->at, up to its >. Gives false at the end of the
-// text before the tag ends (a browser drops such a tag). node takes them when it is given.
+// text before the tag ends (a browser drops such a tag). Past HP_MAX_ATTRS the rest are left out.
 static bool hp_attributes(struct hp *p, bool *self_closing, struct tmail_hattrs *out) {
     str s = p->s;
     size_t i = p->at;
@@ -853,10 +937,10 @@ static bool hp_attributes(struct hp *p, bool *self_closing, struct tmail_hattrs 
         size_t lower_at = strings->len;
         tmail_to_lower(name, strings);
         str lower = str_slice(buf_str(strings), lower_at, tmail_size_sub(strings->len, lower_at));
-        bool repeated = false;
-        for (size_t k = 0; k < out->len; k++) {
+        bool repeated = out->len >= HP_MAX_ATTRS;
+        for (size_t k = 0; k < out->len && !repeated; k++) {
             str had = str_slice(buf_str(strings), out->items[k].name_at, out->items[k].name_len);
-            repeated = repeated || str_eq(had, lower);
+            repeated = str_eq(had, lower);
         }
         if (repeated) {
             strings->len = lower_at;
@@ -1005,6 +1089,7 @@ void tmail_html_parse(str html, struct tmail_html_tree *out, struct allocator *a
     struct hp p = {.s = html, .t = out, .raw = TMAIL_HTML_NONE};
     size_t doc = hp_new(out, tmail_hkind_document);
     *DECL_PUSH(p.open, a) = doc;
+    *DECL_PUSH(p.opened, a) = (struct hp_opened){0};
     while (p.at < html.len) {
         if (p.raw != TMAIL_HTML_NONE) {
             hp_raw_text(&p);
@@ -1021,6 +1106,9 @@ void tmail_html_parse(str html, struct tmail_html_tree *out, struct allocator *a
     }
     if (p.open.a != nullptr) {
         ALLOC_DROP(p.open.a, p.open.items, p.open.cap);
+    }
+    if (p.opened.a != nullptr) {
+        ALLOC_DROP(p.opened.a, p.opened.items, p.opened.cap);
     }
     if (p.formatting.a != nullptr) {
         ALLOC_DROP(p.formatting.a, p.formatting.items, p.formatting.cap);

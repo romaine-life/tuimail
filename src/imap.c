@@ -21,6 +21,10 @@
 // The longest line of a response, and the most a response other than a FETCH's holds in literals.
 #define IMAP_MAX_LINE ((size_t)16 << 20U)
 #define IMAP_MAX_LITERALS ((size_t)16 << 20U)
+// The most a command's responses hold together: a server can send small ones, or one of many lines, with no end.
+#define IMAP_MAX_ANSWER ((size_t)64 << 20U)
+// The most words kept of one parenthesized list.
+#define IMAP_MAX_WORDS ((size_t)1000)
 // How long LOGOUT is waited on.
 #define IMAP_LOGOUT_MS 5'000u
 
@@ -87,16 +91,20 @@ static void imap_quote(str s, struct buf *out) {
 // --- Commands and their time limits ------------------------------------------------------------------
 
 // A command under way: its name for errors, when its time is up, its tag, and how much more a
-// response may hold in literals.
+// response may hold in literals, and all its responses together in all.
 struct imap_cmd {
     const char *what;
     uint64_t deadline;
     char tag[8];
     size_t literal_cap;
+    size_t left;
 };
 
 static struct imap_cmd imap_cmd_new(const char *what, uint64_t ms) {
-    return (struct imap_cmd){.what = what, .deadline = platform_timer_ms() + ms, .literal_cap = IMAP_MAX_LITERALS};
+    return (struct imap_cmd){.what = what,
+                             .deadline = platform_timer_ms() + ms,
+                             .literal_cap = IMAP_MAX_LITERALS,
+                             .left = IMAP_MAX_ANSWER};
 }
 
 // What's left of the command's time, at least 1 ms; *over once it's passed.
@@ -228,8 +236,9 @@ static bool imap_literal_at_end(str line, size_t *n) {
 }
 
 // The next response, as the server sent it (lines ending in CRLF, literals inline), into raw
-// (emptied first). Literals together may hold at most cmd->literal_cap bytes: past it, the server
-// sent more than was asked for. *partial says whether anything of it was read when it failed.
+// (emptied first). Literals together may hold at most cmd->literal_cap bytes, and what's read
+// cmd->left: past either, the server sent more than was asked for. *partial says whether anything
+// of it was read when it failed.
 STATUS static enum status imap_next_partial(struct tmail_imap *im, struct imap_cmd *cmd, struct buf *raw,
                                             bool *partial, struct tmail_err *err) {
     buf_clear(raw);
@@ -249,21 +258,25 @@ STATUS static enum status imap_next_partial(struct tmail_imap *im, struct imap_c
             imap_read_failed(cmd, why, err);
             return status_failed;
         }
-        str line = str_slice(buf_str(raw), start, raw->len - start);
-        buf_put(raw, STR("\r\n"));
+        buf_put(raw, STR("\r\n")); // raw may move: line is taken after
+        str line = str_slice(buf_str(raw), start, raw->len - start - 2);
+        size_t read = raw->len - start;
+        bool more = read > cmd->left;
+        cmd->left -= more ? cmd->left : read;
         size_t n = 0;
-        if (start == 0 ? imap_text_line(line) : false) {
+        if (!more && start == 0 && imap_text_line(line)) {
             return status_ok;
         }
-        if (!imap_literal_at_end(line, &n)) {
+        if (!more && !imap_literal_at_end(line, &n)) {
             return status_ok;
         }
-        if (n > cmd->literal_cap - literals) {
+        if (more || n > cmd->literal_cap - literals || n > cmd->left) {
             *partial = true;
             tmail_fail(err, TMAIL_CLASS(other), "the server sent more than was asked for");
             return status_failed;
         }
         literals += n;
+        cmd->left -= n;
         over = false;
         left = imap_left(cmd, &over);
         if (over || tmail_read_exact(&im->reader, n, left, raw, &why, err) != status_ok) {
@@ -459,7 +472,8 @@ static bool imap_lex_skip(struct imap_lex *lx, size_t depth) {
     return imap_lex_string(lx, &s, &nil);
 }
 
-// A parenthesized list of words (flags, attributes), each appended to out; false when it isn't one.
+// A parenthesized list of words (flags, attributes), each appended to out, IMAP_MAX_WORDS at most; false when it
+// isn't one.
 static bool imap_lex_words(struct imap_lex *lx, struct tmail_strs *out) {
     if (!imap_lex_take(lx, '(')) {
         return false;
@@ -472,7 +486,9 @@ static bool imap_lex_words(struct imap_lex *lx, struct tmail_strs *out) {
         if (!imap_lex_word(lx, &word)) {
             return false;
         }
-        *DECL_PUSH(*out, alloc_heap()) = word;
+        if (out->len < IMAP_MAX_WORDS) {
+            *DECL_PUSH(*out, alloc_heap()) = word;
+        }
     }
 }
 
@@ -1276,12 +1292,31 @@ static int imap_u32_order(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-// Sorts a list and drops repeats.
+// Sorts a list and drops repeats. The numbers are the server's, and it can order them so that qsort takes time by
+// their square, so they go by their bytes, last byte first.
 static void imap_sort_unique(struct tmail_u32s *list) {
     if (list->len == 0) {
         return;
     }
-    qsort(list->items, list->len, sizeof list->items[0], imap_u32_order);
+    uint32_t *from = list->items;
+    uint32_t *other = ALLOC(alloc_heap(), uint32_t, list->len);
+    uint32_t *to = other;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        size_t at[257] = {0};
+        for (size_t i = 0; i < list->len; i++) {
+            at[((from[i] >> shift) & 0xFFU) + 1]++;
+        }
+        for (size_t b = 1; b < 256; b++) {
+            at[b] += at[b - 1];
+        }
+        for (size_t i = 0; i < list->len; i++) {
+            to[at[(from[i] >> shift) & 0xFFU]++] = from[i];
+        }
+        uint32_t *sorted = to;
+        to = from;
+        from = sorted;
+    }
+    ALLOC_DROP(alloc_heap(), other, list->len);
     size_t kept = 1;
     for (size_t i = 1; i < list->len; i++) {
         if (list->items[i] != list->items[kept - 1]) {
@@ -1557,6 +1592,7 @@ STATUS static enum status imap_collect(struct tmail_imap *im, const char *what, 
                                        size_t max_bytes, struct imap_fetches *out, struct tmail_err *err) {
     struct imap_cmd cmd = imap_cmd_new(what, ms);
     cmd.literal_cap = max_bytes + 1;
+    cmd.left = max_bytes + max * 1024 + IMAP_MAX_LINE;
     if (imap_send(im, &cmd, command, err) != status_ok) {
         return status_failed;
     }

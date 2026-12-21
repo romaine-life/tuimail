@@ -90,6 +90,10 @@ struct ht_sub {
 
 struct ht {
     const struct tmail_html_tree *t;
+    size_t widest; // no block is laid out wider
+    size_t left;   // the columns of work that may still be done
+    size_t blocks; // how many blocks with a margin are being laid out
+    bool cut;      // left ran out: what came after isn't laid out
     bool plain;
     enum ht_kind *kinds;
     bool *exists;
@@ -97,8 +101,35 @@ struct ht {
     struct ht_est *est;
     struct tmail_html_tags tags;
     struct tmail_bufs urls;  // each link's, by its tag
+    str last_href;           // the last of urls, in the tree's strings
     struct tmail_bufs links; // plain: every link in turn, for the footnotes
 };
+
+// A block inside another is laid out, then copied into it, so a message nested deep costs its lines times its depth:
+// what a line copied, a padded row and an address cost is taken from what's left, and past it the message is cut.
+#define HT_MOST_WORK ((size_t)128 << 20)
+// Lines a block keeps after that, so the message's start still shows.
+#define HT_KEPT_LINES ((size_t)500)
+// What a line moved costs besides its columns, and an address each of its bytes, written again below the text.
+#define HT_LINE_WORK ((size_t)256)
+#define HT_NOTE_WORK ((size_t)64)
+// Blocks with their own margin (quotes, lists, tables) laid out in one another; those deeper take the margin of the one
+// they are in, their text in its place.
+#define HT_MOST_BLOCKS ((size_t)100)
+// No block is wider than this, or than the message when that's wider (tmail_render's is 400 at most).
+#define HT_WIDEST ((size_t)500)
+// The most columns a table's colspans make.
+#define HT_MOST_COLUMNS ((size_t)1000)
+
+static bool ht_spend(struct ht *h, size_t work) {
+    if (work >= h->left) {
+        h->left = 0;
+        h->cut = true;
+        return false;
+    }
+    h->left -= work;
+    return true;
+}
 
 static enum ht_kind ht_kind_of(const struct tmail_html_tree *t, size_t node) {
     const struct tmail_hnode *n = &t->items[node];
@@ -351,7 +382,11 @@ static size_t ht_ol_prefix_size(int64_t start, size_t items) {
     return a > b ? a : b;
 }
 
-static size_t ht_colspan(const struct ht *h, size_t cell) {
+// The columns a cell takes when col are before it.
+static size_t ht_colspan(const struct ht *h, size_t cell, size_t col) {
+    if (col >= HT_MOST_COLUMNS) {
+        return 1;
+    }
     str s = ht_attr(h, cell, "colspan");
     size_t v = 0;
     for (size_t i = 0; i < s.len; i++) {
@@ -359,8 +394,8 @@ static size_t ht_colspan(const struct ht *h, size_t cell) {
             return 1;
         }
         v = v * 10 + (size_t)(s.ptr[i] - '0');
-        if (v > 1000) {
-            return 1000;
+        if (v > HT_MOST_COLUMNS) {
+            return HT_MOST_COLUMNS;
         }
     }
     return v == 0 ? 1 : v;
@@ -421,7 +456,7 @@ static size_t ht_columns(const struct ht *h, const struct ht_nodes *rows) {
         size_t cols = 0;
         for (size_t c = h->t->items[rows->items[r]].first; c != TMAIL_HTML_NONE; c = h->t->items[c].next) {
             if (ht_is_cell(h, c)) {
-                cols += ht_colspan(h, c);
+                cols += ht_colspan(h, c, cols);
             }
         }
         n = cols > n ? cols : n;
@@ -442,7 +477,7 @@ static struct ht_est ht_table_est(const struct ht *h, size_t table) {
                 if (!ht_is_cell(h, c)) {
                     continue;
                 }
-                size_t span = ht_colspan(h, c);
+                size_t span = ht_colspan(h, c, col);
                 struct ht_est cell = ht_children_est(h, c);
                 for (size_t k = 0; k < span; k++) {
                     sizes[col + k].size += cell.size / span;
@@ -635,8 +670,11 @@ static void ht_push_char(struct ht_line *l, uint32_t c, size_t tag, bool pre) {
 }
 
 static void ht_push_spaces(struct ht_line *l, size_t n, size_t tag, bool pre) {
-    for (size_t i = 0; i < n; i++) {
-        ht_push(l, STR(" "), tag, pre);
+    static const str spaces = STR("                                                                ");
+    while (n > 0) {
+        size_t some = n < spaces.len ? n : spaces.len;
+        ht_push(l, str_slice(spaces, 0, some), tag, pre);
+        n -= some;
     }
 }
 
@@ -644,9 +682,16 @@ static void ht_push_spaces(struct ht_line *l, size_t n, size_t tag, bool pre) {
 static void ht_consume(struct ht_line *to, struct ht_line *from) {
     for (size_t i = 0; i < from->len; i++) {
         struct ht_piece *p = &from->items[i];
-        ht_push(to, buf_str(&p->s), p->tag, p->pre);
-        buf_drop(&p->s);
+        struct ht_piece *last = to->len > 0 ? &to->items[to->len - 1] : nullptr;
+        if (last != nullptr && last->tag == p->tag && last->pre == p->pre) {
+            buf_put(&last->s, buf_str(&p->s));
+            buf_drop(&p->s);
+        } else {
+            struct ht_piece moved = *p;
+            *DECL_PUSH(*to, alloc_heap()) = moved;
+        }
     }
+    to->width += from->width;
     from->len = 0;
     from->width = 0;
 }
@@ -917,9 +962,9 @@ static void ht_add_inline_text(struct ht *h, struct ht_sub *s, str text) {
         ht_start_block(s);
     }
     struct buf struck[2] = {0};
-    for (size_t k = 0; k < s->strike; k++) {
+    for (size_t k = 0; k < s->strike && k < 2; k++) {
         // use_unicode_strikeout: a combining long stroke after each character that takes a
-        // column, once for each strikeout it is in.
+        // column, once for each strikeout it is in; two at most, as more only grow the text.
         struct buf *into = &struck[k % 2];
         buf_init(into, alloc_heap());
         size_t at = 0;
@@ -949,10 +994,14 @@ static void ht_add_inline_text(struct ht *h, struct ht_sub *s, str text) {
 }
 
 // other's lines into s, each after its prefix: first before the first line, rest before the others.
-static void ht_append(struct ht_sub *s, struct ht_sub *other, str first, str rest) {
+static void ht_append(struct ht *h, struct ht_sub *s, struct ht_sub *other, str first, str rest) {
     ht_flush_wrapping(s);
     ht_flush_wrapping(other);
     for (size_t i = 0; i < other->lines.len; i++) {
+        size_t work = HT_LINE_WORK + rest.len + other->lines.items[i].width + other->lines.items[i].len;
+        if (!ht_spend(h, work) && i >= HT_KEPT_LINES) {
+            break;
+        }
         str prefix = i == 0 ? first : rest;
         struct ht_line line = other->lines.items[i];
         other->lines.items[i] = (struct ht_line){0};
@@ -967,8 +1016,9 @@ static void ht_append(struct ht_sub *s, struct ht_sub *other, str first, str res
     }
 }
 
-static size_t ht_width_minus(const struct ht_sub *s, size_t prefix, size_t min_width) {
+static size_t ht_width_minus(const struct ht *h, const struct ht_sub *s, size_t prefix, size_t min_width) {
     size_t w = s->width > prefix ? s->width - prefix : 0;
+    min_width = min_width < h->widest ? min_width : h->widest;
     return w > min_width ? w : min_width;
 }
 
@@ -1001,9 +1051,16 @@ static void ht_pop_mark(struct ht *h, struct ht_sub *s) {
 
 static void ht_render_link(struct ht *h, struct ht_sub *s, size_t node) {
     str href = ht_attr(h, node, "href");
-    tmail_bufs_push(&h->urls, href, alloc_heap());
+    // An a that a block closed is opened again with the same address, which is kept once.
+    if (h->urls.len == 0 || h->last_href.ptr != href.ptr || h->last_href.len != href.len) {
+        tmail_bufs_push(&h->urls, href, alloc_heap());
+        h->last_href = href;
+    }
     size_t url = h->urls.len - 1;
     if (h->plain) {
+        if (!ht_spend(h, href.len * HT_NOTE_WORK)) {
+            return;
+        }
         tmail_bufs_push(&h->links, href, alloc_heap());
     }
     s->tag = ht_tag(h, s->tag, tmail_html_mark_link, url);
@@ -1063,12 +1120,12 @@ static void ht_render_prefixed(struct ht *h, struct ht_sub *s, size_t node, str 
                                                  bool block) {
     struct ht_est est = h->est[node];
     struct ht_sub inner;
-    ht_sub_init(&inner, ht_width_minus(s, prefix.len, ht_sat_sub(est.min_width, prefix.len)), s->tag);
+    ht_sub_init(&inner, ht_width_minus(h, s, prefix.len, ht_sat_sub(est.min_width, prefix.len)), s->tag);
     ht_children(h, &inner, node);
     if (block) {
         ht_start_block(s);
     }
-    ht_append(s, &inner, prefix, prefix);
+    ht_append(h, s, &inner, prefix, prefix);
     if (block) {
         s->at_block_end = true;
     }
@@ -1105,7 +1162,7 @@ static void ht_render_list(struct ht *h, struct ht_sub *s, size_t node, bool ord
         }
         struct ht_sub inner;
         size_t inner_min = ordered ? ht_sat_sub(est.min_width, est.prefix_size) : ht_sat_sub(est.min_width, 2);
-        ht_sub_init(&inner, ht_width_minus(s, prefix_width, inner_min), s->tag);
+        ht_sub_init(&inner, ht_width_minus(h, s, prefix_width, inner_min), s->tag);
         ht_render(h, &inner, c);
         struct buf first;
         buf_init(&first, alloc_heap());
@@ -1118,7 +1175,7 @@ static void ht_render_list(struct ht *h, struct ht_sub *s, size_t node, bool ord
         } else {
             buf_put(&first, STR("* "));
         }
-        ht_append(s, &inner, buf_str(&first), buf_str(&rest));
+        ht_append(h, s, &inner, buf_str(&first), buf_str(&rest));
         buf_drop(&first);
         ht_sub_drop(&inner);
     }
@@ -1138,7 +1195,7 @@ static void ht_render_table(struct ht *h, struct ht_sub *s, size_t table) {
             if (!ht_is_cell(h, c)) {
                 continue;
             }
-            size_t span = ht_colspan(h, c);
+            size_t span = ht_colspan(h, c, col);
             struct ht_est e = ht_children_est(h, c);
             e.size /= span;
             e.min_width /= span;
@@ -1204,7 +1261,7 @@ static void ht_render_table(struct ht *h, struct ht_sub *s, size_t table) {
             if (!ht_is_cell(h, c)) {
                 continue;
             }
-            size_t span = ht_colspan(h, c);
+            size_t span = ht_colspan(h, c, col);
             size_t w = 0;
             if (vert) {
                 w = widths[col];
@@ -1217,24 +1274,30 @@ static void ht_render_table(struct ht *h, struct ht_sub *s, size_t table) {
             if (w == 0) {
                 continue;
             }
-            ht_sub_init(&cells[count], w + span - 1, s->tag);
+            size_t most = width > h->widest ? width : h->widest;
+            ht_sub_init(&cells[count], w + span - 1 < most ? w + span - 1 : most, s->tag);
             ht_children(h, &cells[count], c);
             ht_flush_wrapping(&cells[count]);
             count++;
         }
         if (vert) {
             for (size_t i = 0; i < count; i++) {
-                ht_append(s, &cells[i], (str){0}, (str){0});
+                ht_append(h, s, &cells[i], (str){0}, (str){0});
             }
         } else {
             size_t height = 0;
+            size_t across = HT_LINE_WORK;
             for (size_t i = 0; i < count; i++) {
                 height = cells[i].lines.len > height ? cells[i].lines.len : height;
+                across += cells[i].width + 1;
             }
             if (height > 0) {
                 ht_flush_wrapping(s);
             }
             for (size_t y = 0; y < height; y++) {
+                if (!ht_spend(h, across) && y >= HT_KEPT_LINES) {
+                    break;
+                }
                 struct ht_line line = {0};
                 for (size_t i = 0; i < count; i++) {
                     if (y < cells[i].lines.len) {
@@ -1262,8 +1325,28 @@ static void ht_render_table(struct ht *h, struct ht_sub *s, size_t table) {
     ht_nodes_drop(&rows);
 }
 
+static void ht_render_kind(struct ht *h, struct ht_sub *s, size_t node, enum ht_kind kind);
+
+static bool ht_has_margin(enum ht_kind kind) {
+    return kind == ht_header || kind == ht_table || kind == ht_quote || kind == ht_ul || kind == ht_ol || kind == ht_dd;
+}
+
 static void ht_render(struct ht *h, struct ht_sub *s, size_t node) {
+    if (h->cut) {
+        return;
+    }
     enum ht_kind kind = h->kinds[node];
+    bool margin = ht_has_margin(kind);
+    if (margin && h->blocks >= HT_MOST_BLOCKS) {
+        kind = ht_block;
+        margin = false;
+    }
+    h->blocks += margin ? 1 : 0;
+    ht_render_kind(h, s, node, kind);
+    h->blocks -= margin ? 1 : 0;
+}
+
+static void ht_render_kind(struct ht *h, struct ht_sub *s, size_t node, enum ht_kind kind) {
     switch (kind) {
     case ht_text:
         ht_add_inline_text(h, s, ht_text_of(h, node));
@@ -1359,7 +1442,8 @@ static void ht_render(struct ht *h, struct ht_sub *s, size_t node) {
 static void ht_lay_out(str html, size_t width, bool plain, struct ht *h, struct ht_lines *lines) {
     struct tmail_html_tree tree;
     tmail_html_parse(html, &tree, alloc_heap());
-    *h = (struct ht){.t = &tree, .plain = plain};
+    *h = (struct ht){
+        .t = &tree, .widest = width > HT_WIDEST ? width : HT_WIDEST, .left = HT_MOST_WORK, .plain = plain};
     h->kinds = ALLOC(alloc_heap(), enum ht_kind, tree.len);
     h->exists = ALLOC(alloc_heap(), bool, tree.len);
     h->empty = ALLOC(alloc_heap(), bool, tree.len);
@@ -1479,6 +1563,7 @@ void tmail_html_rich(str html, size_t width, struct tmail_html_text *out, struct
     for (size_t i = 0; i < h.urls.len; i++) {
         tmail_bufs_push(&out->urls, buf_str(&h.urls.items[i]), a);
     }
+    out->cut = h.cut;
     ht_lines_drop(&lines);
     if (h.tags.a != nullptr) {
         ALLOC_DROP(h.tags.a, h.tags.items, h.tags.cap);

@@ -890,16 +890,20 @@ void tmail_forward(const struct tmail_parsed *parsed, str raw, const struct tmai
     tmail_plain_text(parsed, &plain);
     buf_put(&rest, compose_trim_end(buf_str(&plain)));
 
-    for (size_t i = 0; i < parsed->attachments.len; i++) {
-        const struct tmail_attachment *at = &parsed->attachments.items[i];
-        struct tmail_draft_file f;
-        tmail_draft_file_init(&f, a);
-        if (tmail_attachment(raw, at->index, &f.name, &f.bytes)) {
-            buf_put(&f.mime, buf_str(&at->mime));
-            *DECL_PUSH(out->files, a) = f;
-        } else {
-            tmail_draft_file_drop(&f);
+    struct tmail_mime m;
+    if (parsed->attachments.len > 0 && tmail_mime_parse(raw, false, &m, h)) {
+        for (size_t i = 0; i < parsed->attachments.len; i++) {
+            const struct tmail_attachment *at = &parsed->attachments.items[i];
+            struct tmail_draft_file f;
+            tmail_draft_file_init(&f, a);
+            if (tmail_attachment_in(&m, at->index, &f.name, &f.bytes)) {
+                buf_put(&f.mime, buf_str(&at->mime));
+                *DECL_PUSH(out->files, a) = f;
+            } else {
+                tmail_draft_file_drop(&f);
+            }
         }
+        tmail_mime_drop(&m);
     }
     tmail_forward_subject(buf_str(&s->subject), &out->subject);
     start_with(account, buf_str(&rest), &out->body);
