@@ -7,6 +7,17 @@
 
 #include "decl.h"
 
+// The longest boundary a part is looked for by (RFC 2046 allows 70 characters).
+#define MIME_MAX_BOUNDARY ((size_t)998)
+// The most of a content type's attributes kept, and of their numbered pieces.
+#define MIME_MAX_ATTRS ((size_t)256)
+// The most parts a message is split into, and headers listed, its parts' own counted: a part is a few bytes to send and
+// hundreds to hold.
+#define MIME_MAX_PARTS ((size_t)10'000)
+#define MIME_MAX_HEADERS ((size_t)100'000)
+// What may be read again in a short header or message (struct ms).
+#define MIME_LEAST_SPARE ((size_t)65'536)
+
 // ---- sizes and lists ----------------------------------------------------------------------------
 
 static size_t up(size_t a, size_t b) {
@@ -159,11 +170,20 @@ void tmail_mime_charset(str charset, bool has_charset, str bytes, struct buf *ou
 
 // ---- the stream (parsers/mod.rs) ---------------------------------------------------------------
 
+// spare: the bytes that may still be read again. A look ahead for an end that isn't there goes back and reads on, and
+// a sender can ask for one at every step; once it's spent nothing is looked for, and the text is as written.
 struct ms {
     str d;
     size_t at;
     size_t restore;
+    size_t spare;
 };
+
+// Four times what's read.
+static size_t spare_for(size_t len) {
+    size_t twice = up(len, len);
+    return up(up(twice, twice), MIME_LEAST_SPARE);
+}
 
 static int ms_next(struct ms *m) {
     if (m->at >= m->d.len) {
@@ -181,6 +201,7 @@ static void ms_checkpoint(struct ms *m) {
 }
 
 static void ms_restore(struct ms *m) {
+    m->spare = down_to_zero(m->spare, down_to_zero(m->at, m->restore));
     m->at = m->restore;
     m->restore = 0;
 }
@@ -375,6 +396,9 @@ static bool decode_rfc2047(struct ms *m, struct buf *out) {
     size_t charset_start = 0;
     size_t charset_end = 0;
     int encoding = 0;
+    if (m->spare == 0) {
+        return false;
+    }
     for (;;) {
         int c = ms_next(m);
         if (c < 0) {
@@ -589,7 +613,7 @@ static size_t decode_quoted_printable_mime(struct ms *m, str boundary, struct bu
 }
 
 static bool seek_next_part(struct ms *m, str boundary) {
-    if (boundary.len > 0) {
+    if (boundary.len > 0 && boundary.len <= MIME_MAX_BOUNDARY && m->spare > 0) {
         int last = 0;
         ms_checkpoint(m);
         for (;;) {
@@ -699,7 +723,8 @@ static bool is_multipart_end(struct ms *m) {
 // ---- header values (parsers/fields/) -------------------------------------------------------------
 
 static struct ms value_stream(const struct tmail_mime_header *h, str raw) {
-    return (struct ms){raw, h->value_at, 0};
+    size_t len = down_to_zero(h->end, h->value_at);
+    return (struct ms){.d = raw, .at = h->value_at, .spare = spare_for(len)};
 }
 
 // Tokens joined into one text.
@@ -1139,8 +1164,8 @@ static void ap_address(struct addr_parser *p) {
         bool spaced = false;
         str ns = buf_str(&n);
         size_t at = 0;
-        while (at < ns.len) {
-            spaced = spaced || tmail_is_whitespace(utf8_next(ns, &at));
+        while (at < ns.len && !spaced) {
+            spaced = tmail_is_whitespace(utf8_next(ns, &at));
         }
         addr->has_name = true;
         if (!spaced) {
@@ -1476,6 +1501,9 @@ static struct tmail_mime_attr *ct_find(struct tmail_mime_attrs *attrs, str name)
 }
 
 static void ct_push_attr(struct ct_parser *p, str name, str value) {
+    if (p->out->attrs.len >= MIME_MAX_ATTRS) {
+        return;
+    }
     struct tmail_mime_attr *attr = DECL_PUSH(p->out->attrs, p->a);
     buf_init(&attr->name, p->a);
     buf_init(&attr->value, p->a);
@@ -1606,12 +1634,14 @@ static void ct_add_value(struct ct_parser *p) {
             p->encoded = false;
         }
         if (p->position > 0) {
-            struct ct_continuation *c = DECL_PUSH(p->continuations, alloc_heap());
-            buf_init(&c->name, alloc_heap());
-            buf_init(&c->value, alloc_heap());
-            buf_put(&c->name, buf_str(&p->attr_name));
-            buf_put(&c->value, buf_str(&whole));
-            c->position = p->position;
+            if (p->continuations.len < MIME_MAX_ATTRS) {
+                struct ct_continuation *c = DECL_PUSH(p->continuations, alloc_heap());
+                buf_init(&c->name, alloc_heap());
+                buf_init(&c->value, alloc_heap());
+                buf_put(&c->name, buf_str(&p->attr_name));
+                buf_put(&c->value, buf_str(&whole));
+                c->position = p->position;
+            }
             p->position = 0;
         } else {
             ct_push_attr(p, buf_str(&p->attr_name), buf_str(&whole));
@@ -2063,7 +2093,7 @@ str tmail_mime_header_raw(const struct tmail_mime_header *h, str raw) {
 }
 
 // The headers up to the empty line (parse_headers); false when the bytes end first.
-static bool parse_headers(struct ms *m, struct tmail_mime_headers *out, struct allocator *a) {
+static bool parse_headers(struct ms *m, struct tmail_mime *doc, struct tmail_mime_headers *out) {
     for (;;) {
         for (;;) {
             int c = ms_peek(m);
@@ -2109,8 +2139,13 @@ static bool parse_headers(struct ms *m, struct tmail_mime_headers *out, struct a
                     break;
                 }
             }
-            *DECL_PUSH(*out, a) = (struct tmail_mime_header){
-                .name_at = down(start, 1), .name_len = down(end, down(start, 1)), .value_at = value_at, .end = m->at};
+            if (doc->headers < MIME_MAX_HEADERS) {
+                doc->headers++;
+                *DECL_PUSH(*out, doc->a) = (struct tmail_mime_header){.name_at = down(start, 1),
+                                                                      .name_len = down(end, down(start, 1)),
+                                                                      .value_at = value_at,
+                                                                      .end = m->at};
+            }
         } else if (ms_peek(m) < 0) {
             return false;
         }
@@ -2167,6 +2202,13 @@ static void state_init(struct mp_state *s) {
     buf_init(&s->boundary, alloc_heap());
 }
 
+// The boundary from from to to: a message in a message ends where the outer one does, however many deep.
+static void boundary_move(struct mp_state *to, struct mp_state *from) {
+    buf_drop(&to->boundary);
+    to->boundary = from->boundary;
+    buf_init(&from->boundary, alloc_heap());
+}
+
 static void state_drop(struct mp_state *s) {
     buf_drop(&s->boundary);
     sizes_drop(&s->sub_part_ids);
@@ -2206,6 +2248,7 @@ static struct tmail_mime_message *msg_at(struct tmail_mime *doc, size_t i) {
 
 static struct tmail_mime_part *push_part(struct tmail_mime *doc, size_t msg, struct tmail_mime_headers *headers) {
     struct tmail_mime_part *part = DECL_PUSH(msg_at(doc, msg)->parts, doc->a);
+    doc->parts++;
     part->headers = *headers;
     *headers = (struct tmail_mime_headers){0};
     buf_init(&part->data, doc->a);
@@ -2332,7 +2375,7 @@ static size_t nested_end(const struct ms *m, const struct mp_state *state) {
 // A message that is a part of another (message.rs's parse_), into doc; its place in doc's
 // messages, or SIZE_MAX when it isn't a message at all.
 static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool skip_body) {
-    struct ms m = {raw, 0, 0};
+    struct ms m = {.d = raw, .spare = spare_for(raw.len)};
     size_t first = doc->messages.len;
     size_t msg = new_message(doc, raw);
     struct mp_state state;
@@ -2346,7 +2389,11 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
     buf_init(&bytes, alloc_heap());
     for (;;) {
         state.offset_header = m.at;
-        if (!parse_headers(&m, &part_headers, doc->a)) {
+        if (!parse_headers(&m, doc, &part_headers)) {
+            break;
+        }
+        if (doc->parts >= MIME_MAX_PARTS) {
+            m.at = raw.len; // the parts still open run to the end
             break;
         }
         state.offset_body = m.at;
@@ -2392,9 +2439,8 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
             state_init(&next);
             next.mime_type = mt_message;
             next.has_boundary = state.has_boundary;
-            buf_put(&next.boundary, buf_str(&state.boundary));
+            boundary_move(&next, &state);
             state.has_boundary = false;
-            buf_clear(&state.boundary);
             next.need_html = true;
             next.need_text = true;
             next.part_id = msg_at(doc, msg)->parts.len;
@@ -2532,8 +2578,7 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
                 }
                 msg = frame.message;
                 frame.state.has_boundary = state.has_boundary;
-                buf_clear(&frame.state.boundary);
-                buf_put(&frame.state.boundary, buf_str(&state.boundary));
+                boundary_move(&frame.state, &state);
                 state_drop(&state);
                 state = frame.state;
             }

@@ -608,22 +608,27 @@ void tmail_unsubscribe_of(str raw, struct tmail_unsubscribe *out, struct allocat
     tmail_mime_drop(&m);
 }
 
+bool tmail_attachment_in(const struct tmail_mime *m, uint32_t index, struct buf *name, struct buf *data) {
+    const struct tmail_mime_message *msg = &m->messages.items[m->top];
+    if (index >= msg->attachments.len) {
+        return false;
+    }
+    const struct tmail_mime_part *part = &msg->parts.items[msg->attachments.items[index]];
+    struct buf mime;
+    buf_init(&mime, alloc_heap());
+    mime_of(msg->raw, part, &mime);
+    part_name(msg->raw, part, buf_str(&mime), name);
+    buf_drop(&mime);
+    buf_put(data, tmail_mime_contents(m, part));
+    return true;
+}
+
 bool tmail_attachment(str raw, uint32_t index, struct buf *name, struct buf *data) {
     struct tmail_mime m;
     if (!tmail_mime_parse(raw, false, &m, alloc_heap())) {
         return false;
     }
-    const struct tmail_mime_message *msg = &m.messages.items[m.top];
-    bool got = index < msg->attachments.len;
-    if (got) {
-        const struct tmail_mime_part *part = &msg->parts.items[msg->attachments.items[index]];
-        struct buf mime;
-        buf_init(&mime, alloc_heap());
-        mime_of(msg->raw, part, &mime);
-        part_name(msg->raw, part, buf_str(&mime), name);
-        buf_drop(&mime);
-        buf_put(data, tmail_mime_contents(&m, part));
-    }
+    bool got = tmail_attachment_in(&m, index, name, data);
     tmail_mime_drop(&m);
     return got;
 }
@@ -705,7 +710,11 @@ void tmail_safe_file_name(str name, struct buf *out) {
                 break;
             }
         }
-        buf_put(out, utf8_prefix(s, 120 - char_count(ext)));
+        str head = utf8_prefix(s, 120 - char_count(ext));
+        while (ext.len == 0 && head.len > 0 && contains_byte(STR(". "), head.ptr[head.len - 1])) {
+            head.len--;
+        }
+        buf_put(out, head);
         buf_put(out, ext);
     } else {
         buf_put(out, s);
@@ -797,9 +806,10 @@ static bool body_link(struct tmail_body *b, str url, size_t *n) {
 void tmail_body_link_text(const struct tmail_body *b, size_t n, struct buf *out) {
     struct tmail_strs pieces = {0};
     struct tmail_role link = {.kind = tmail_role_link, .n = n};
-    for (size_t i = 0; i < b->lines.len; i++) {
+    size_t bytes = 0; // 60 columns are said, so a link over a whole message isn't read to its end
+    for (size_t i = 0; i < b->lines.len && bytes < TMAIL_MAX_LINK; i++) {
         const struct tmail_segs *line = &b->lines.items[i];
-        for (size_t k = 0; k < line->len; k++) {
+        for (size_t k = 0; k < line->len && bytes < TMAIL_MAX_LINK; k++) {
             if (!tmail_role_eq(line->items[k].role, link)) {
                 continue;
             }
@@ -816,6 +826,7 @@ void tmail_body_link_text(const struct tmail_body *b, size_t n, struct buf *out)
             }
             if (piece.len > 0 && !seen) {
                 *DECL_PUSH(pieces, alloc_heap()) = piece;
+                bytes += piece.len;
             }
         }
     }
@@ -1410,25 +1421,47 @@ static void strip_tags(str html, struct buf *out) {
     }
 }
 
-// A piece's role: its marks from the outermost in, each the one it shows as.
+// What a mark shows as, once it's known.
+struct html_shown {
+    struct tmail_role role;
+    bool known;
+};
+
+// The marks' roles, filled in as pieces ask for them, and the last link looked up.
+struct html_roles {
+    struct html_shown *shown; // by tag
+    struct deep_open chain;
+    size_t url;
+    size_t n;
+    bool has_url;
+    bool usable;
+};
+
+// A piece's role: its marks from the outermost in, each the one it shows as. A mark inside a thousand others is asked
+// for by every piece in it, so each is worked out once.
 static struct tmail_role html_role(struct tmail_body *b, const struct tmail_html_text *t, size_t tag,
-                                   struct deep_open *chain) {
-    chain->len = 0;
-    for (size_t at = tag; at != TMAIL_HTML_NONE; at = t->tags.items[at].parent) {
-        *DECL_PUSH(*chain, alloc_heap()) = at;
+                                   struct html_roles *roles) {
+    roles->chain.len = 0;
+    size_t top = tag;
+    for (; top != TMAIL_HTML_NONE && !roles->shown[top].known; top = t->tags.items[top].parent) {
+        *DECL_PUSH(roles->chain, alloc_heap()) = top;
     }
-    struct tmail_role role = role_of(tmail_role_text);
-    for (size_t k = chain->len; k > 0; k--) {
-        const struct tmail_html_tag *mark = &t->tags.items[chain->items[k - 1]];
+    struct tmail_role role = top != TMAIL_HTML_NONE ? roles->shown[top].role : role_of(tmail_role_text);
+    for (size_t k = roles->chain.len; k > 0; k--) {
+        size_t at = roles->chain.items[k - 1];
+        const struct tmail_html_tag *mark = &t->tags.items[at];
         switch (mark->mark) {
-        case tmail_html_mark_link: {
-            str url = buf_str(&t->urls.items[mark->url]);
-            size_t n = 0;
-            if (tmail_usable_link(url) && body_link(b, url, &n)) {
-                role = (struct tmail_role){.kind = tmail_role_link, .n = n};
+        case tmail_html_mark_link:
+            if (!roles->has_url || roles->url != mark->url) {
+                str url = buf_str(&t->urls.items[mark->url]);
+                roles->usable = tmail_usable_link(url) && body_link(b, url, &roles->n);
+                roles->url = mark->url;
+                roles->has_url = true;
+            }
+            if (roles->usable) {
+                role = (struct tmail_role){.kind = tmail_role_link, .n = roles->n};
             }
             break;
-        }
         case tmail_html_mark_image:
             role = role_of(tmail_role_note);
             break;
@@ -1445,6 +1478,7 @@ static struct tmail_role html_role(struct tmail_body *b, const struct tmail_html
         case tmail_html_mark_strikeout:
             break;
         }
+        roles->shown[at] = (struct html_shown){.role = role, .known = true};
     }
     return role;
 }
@@ -1473,7 +1507,8 @@ void tmail_render_html(str html, size_t width, struct tmail_body *out, struct al
     out->from_html = true;
     struct tmail_html_text laid;
     tmail_html_rich(kept, width, &laid, alloc_heap());
-    struct deep_open chain = {0};
+    size_t tags = laid.tags.len > 0 ? laid.tags.len : 1;
+    struct html_roles roles = {.shown = ALLOC_ZEROED(alloc_heap(), struct html_shown, tags)};
     struct buf cleaned;
     buf_init(&cleaned, alloc_heap());
     struct buf text;
@@ -1499,7 +1534,7 @@ void tmail_render_html(str html, size_t width, struct tmail_body *out, struct al
             if (text.len == 0) {
                 continue;
             }
-            struct tmail_role role = html_role(out, &laid, line->items[k].tag, &chain);
+            struct tmail_role role = html_role(out, &laid, line->items[k].tag, &roles);
             if (segs.len > 0 && tmail_role_eq(segs.items[segs.len - 1].role, role)) {
                 buf_put(&segs.items[segs.len - 1].text, buf_str(&text));
             } else {
@@ -1522,9 +1557,11 @@ void tmail_render_html(str html, size_t width, struct tmail_body *out, struct al
     }
     buf_drop(&text);
     buf_drop(&cleaned);
-    if (chain.a != nullptr) {
-        ALLOC_DROP(chain.a, chain.items, chain.cap);
+    ALLOC_DROP(alloc_heap(), roles.shown, tags);
+    if (roles.chain.a != nullptr) {
+        ALLOC_DROP(roles.chain.a, roles.chain.items, roles.chain.cap);
     }
+    cut = cut || laid.cut;
     tmail_html_text_drop(&laid);
     if (cut) {
         note_line(out, STR(too_long));

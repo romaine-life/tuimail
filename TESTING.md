@@ -20,6 +20,10 @@ and `app_files_test.c`'s app on the tests' made-up mail (`src/demo.c`) with no n
 focused test there when what the screen shows changes. The servers are scripted (`test/script.h`)
 and the session is a stand-in (`relay_link_test.c`), so nothing reaches the internet.
 
+What a stranger writes is fuzzed by `fuzz/`: libFuzzer's targets for a message, its HTML, a server's
+answers and the small pieces (addresses, links, file names), as ix/builder keeps its own (`fuzz` on
+Linux). `test/hostile_test.c` holds one small case for each fault they found.
+
 `test/live_test.c` runs against GreenMail. The suite's `check-services` job runs it on every pull
 request, through tuimail's `service-greenmail` topic, with GreenMail on the job's own network and
 its alice and bob accounts set by pipeline-templates' `services.mjs`. nelsonpc has no Docker, so

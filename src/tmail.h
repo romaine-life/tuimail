@@ -45,9 +45,9 @@ enum tmail_hkind : uint8_t {
 };
 
 struct tmail_hnode {
-    size_t parent, first, last, next; // TMAIL_HTML_NONE for none
-    size_t at, len;                   // an element's name (lower case) or a text's text, in strings
-    size_t attrs, nattrs;             // its attributes, in attrs
+    size_t parent, first, last, next, prev; // TMAIL_HTML_NONE for none
+    size_t at, len;                         // an element's name (lower case) or a text's text, in strings
+    size_t attrs, nattrs;                   // its attributes, in attrs
     enum tmail_hkind kind;
 };
 
@@ -138,6 +138,7 @@ struct tmail_html_text {
     struct tmail_html_lines lines;
     struct tmail_html_tags tags;
     struct tmail_bufs urls;
+    bool cut; // more work than any mail needs: the rest isn't laid out
 };
 void tmail_html_text_drop(struct tmail_html_text *t);
 // html laid out width columns wide, marked (rich(), with no footnotes). out must own nothing.
@@ -220,6 +221,8 @@ struct tmail_mime {
     size_t top; // the message read, by its place in messages
     struct tmail_mime_messages messages;
     struct tmail_bufs owned; // the bytes of messages that were encoded inside another
+    size_t parts;            // how many parts and headers it has in all
+    size_t headers;
 };
 
 // Reads raw (which must outlive out) as mail-parser's parse, or parse_headers when headers_only;
@@ -399,6 +402,8 @@ void tmail_unsubscribe_drop(struct tmail_unsubscribe *u);
 
 // The bytes of attachment index and its safe file name, appended; false when there's none.
 bool tmail_attachment(str raw, uint32_t index, struct buf *name, struct buf *data);
+// The same of a message already read: a forward takes them all, and reading it again for each takes minutes.
+bool tmail_attachment_in(const struct tmail_mime *m, uint32_t index, struct buf *name, struct buf *data);
 // A file name from a sender made safe to save under: no folders, no control or bidi characters, no
 // leading dot or trailing dot and space, nothing Windows reserves, at most 120 characters with the
 // extension kept. Appended.
