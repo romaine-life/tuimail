@@ -720,7 +720,7 @@ static void agents_changes(struct tmail_app *app, const struct tmail_agent_chang
 
 // --- Reading a message, and the archive --------------------------------------------------------------
 
-// The archive's message an id names, read from this PC's member of the house into raw; false, with why said in raw,
+// The archive's message an id names, read from the database into raw; false, with why said in raw,
 // when it isn't one.
 static bool agents_archived(struct tmail_app *app, str id, struct buf *raw) {
     struct buf account;
@@ -1335,7 +1335,7 @@ void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_even
     buf_drop(&shown);
 }
 
-// search_archive (agent_search_archive): the archive searched in this PC's member of the house, answered at once.
+// search_archive (agent_search_archive): the archive searched in the database, answered at once.
 static void agents_search_archive(struct tmail_app *app, const struct tmail_agent_archive_search_args *args,
                                   struct tmail_agent_reply *reply) {
     struct allocator *a = alloc_heap();

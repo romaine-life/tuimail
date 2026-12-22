@@ -1,0 +1,2 @@
+# Seconds a test may take, past the builder's 600: a gigabyte and more of letters put on two disks (size_test).
+size_test 3600
