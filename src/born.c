@@ -1,6 +1,5 @@
 // The mail archive as it is brought in, with its words: a birth's or a release's files (<house>\born\, ix/wad's
-// wad_born.h) and the bodies on the house's log from before (brought.c). A message's words, and what its record lacks,
-// are made here from its body on its way in, so what is in the database is searched from then on; the parts of a big one
+// wad_born.h). A message's words, and what its record lacks, are made here from its body on its way in, so what is in the database is searched from then on; the parts of a big one
 // are in before it. A load cut off anywhere is run again from the start, and makes and puts what is missing alone.
 #include <platform.h>
 #include <wad_born.h>
@@ -48,25 +47,6 @@ enum status tmail_bring_there(const struct lang_line *line, str type, const stru
         }
     }
     alloc_arena_finish(&arena);
-    return st;
-}
-
-// The counter whose record says that what lay on the house's log is in.
-#define BORN_LOG_BROUGHT STR("log:brought")
-
-enum status tmail_brought_done(const struct lang_line *line, bool *done, struct error *err) {
-    const struct tmail_rec_keyed mark = {.key = BORN_LOG_BROUGHT};
-    return tmail_bring_there(line, STR("tuimail.counter"), &mark, 1, done, err);
-}
-
-enum status tmail_brought_say(const struct lang_line *line, struct error *err) {
-    struct buf one;
-    buf_init(&one, alloc_heap());
-    lang_encode(&tmail_rec_counter_desc, &(struct tmail_rec_counter){.last = 1}, &one);
-    const struct tmail_rec_keyed mark = {.key = BORN_LOG_BROUGHT, .bytes = buf_str(&one)};
-    size_t put = 0;
-    enum status st = tmail_bring(line, STR("tuimail.counter"), &mark, 1, &put, err);
-    buf_drop(&one);
     return st;
 }
 

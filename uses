@@ -11,7 +11,7 @@ ix/save
 # The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55);
 # and its database, with the calls it is asked by (gen/tuimail.c, src/backend.c, src/store.c).
 ix/language
-# The house the database is kept by the backend of, the records on its log from before, and the tests' PCs.
+# The house the database is kept by the backend of, and the tests' PCs.
 ix/house
 # The tests' own database's end (sqlite3_shutdown).
 ix/sqlite

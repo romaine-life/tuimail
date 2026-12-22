@@ -123,8 +123,8 @@ service Mail {
   rpc Spend(SpendAsk) returns (SpendAnswer) {
     option (changes) = true;
   }
-  // Records from outside the database, each put where there is none of its key and a counter raised to the higher: what
-  // lay on the house's log before it (src/brought.c), the cache from before that (src/import.c), a birth's (src/born.c).
+  // Records from outside the database, each put where there is none of its key and a counter raised to the higher: the
+  // cache from before it (src/import.c), a birth's (src/born.c).
   rpc Bring(BringAsk) returns (BringAnswer) {
     option (changes) = true;
   }

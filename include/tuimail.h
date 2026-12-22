@@ -602,9 +602,6 @@ void tmail_line_set(struct lang_line line);
 // The one job that asks the mail servers for the whole house (src/fetch.h), told to ix/house's backend as ix starts: it
 // runs on one PC at a time, while the backend gives it to that one. IT IS OFF: src/here.c gives it no servers.
 STATUS enum status tmail_job_here(struct error *err);
-// What lies on the house's log from before the database, put in it once for all PCs, and left where it is: on every PC,
-// once its member has what the PCs share. One that fails is run again later. Not on the member's thread.
-STATUS enum status tmail_bring_before(struct error *err);
 // The mail archive a birth or a release brought, from its files in born (<house>\\born, ix/wad's wad_born.h), put in the
 // database with its words where it isn't in it yet: *brought how many records. A file goes once all of it is in; one
 // that fails, or was cut off, is run again. Lays out HTML: not on a small stack.

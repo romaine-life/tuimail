@@ -1,7 +1,6 @@
 // The mail from another PC with the first one off (backend plan 5.7): two PCs that hold tuimail's database and the PC
-// that only votes, a backend of three in this process under ix/house's simulation. On the first PC, which leads, what
-// lay on the house's log from before is brought in, once for both, and a birth's archive is loaded, cut off half-way and
-// run again. Then the first PC is off, as a power cut leaves it. The second, over its own line, lists, reads and searches
+// that only votes, a backend of three in this process under ix/house's simulation. On the first PC, which leads,
+// some mail is put in and a birth's archive is loaded, cut off half-way and run again. Then the first PC is off, as a power cut leaves it. The second, over its own line, lists, reads and searches
 // all of it, and changes it. The backend's members are ix/language's, for tests (language/test_backend.h).
 #include <house.h>
 #include <platform.h>
@@ -12,12 +11,11 @@
 #include <wad.h>
 #include <wad_born.h>
 
-#include "../src/brought.h"
+#include "../src/bring.h"
 #include "archived.h"
 #include "pcs.h"
 
 #include "tuimail/records.h"
-#include "tuimail_old/records.h"
 
 #define PCS_ACCOUNT "you@example.org"
 
@@ -89,6 +87,19 @@ static size_t pcs_finds(struct tmail_store *s, const char *words) {
     return n;
 }
 
+// One record, where there is none of its key.
+static void pcs_put(struct tmail_store *s, struct allocator *a, const char *type, str key, const struct lang_desc *desc,
+                    const void *record) {
+    struct buf bytes;
+    buf_init(&bytes, a);
+    lang_encode(desc, record, &bytes);
+    const struct tmail_rec_keyed one = {.key = key, .bytes = buf_str(&bytes)};
+    size_t put = 0;
+    struct error err;
+    pcs_must(tmail_bring(&s->line, str_from(type), &one, 1, &put, &err), &err);
+    CHECK(put == 1);
+}
+
 TEST(the_mail_is_there_from_another_pc_with_the_first_off) {
     (void)tmail_is_alphanumeric(0xE9); // Unicode's patterns, compiled once and kept
     struct lang_trio *b = lang_trio_new(71, &tmail_rec_records_tables, true);
@@ -100,49 +111,31 @@ TEST(the_mail_is_there_from_another_pc_with_the_first_off) {
     struct tmail_err terr;
     struct tmail_store first = pcs_store(&pcs[0]);
 
-    // On the log of before: a message with its body and the folder it is in, and one of the archive.
-    struct house_host *log = pcs[0].host;
-    pcs_must(tmail_old_records_declare(log, &err), &err);
-    uint64_t version = 0;
-    str old_raw = STR("From: a@example.org\r\nSubject: Before\r\n\r\nkept from before\r\n");
-    pcs_must(tmail_old_folder_put(log, STR("15:" PCS_ACCOUNT "5:INBOX"),
-                                  &(struct tmail_old_folder){.account = STR(PCS_ACCOUNT), .name = STR("INBOX"),
-                                                             .role = STR("inbox"), .selectable = true, .high = 9},
-                                  &version, nullptr, &err),
-             &err);
+    // A message with its body and the folder it is in, and one that is removed.
+    str kept_raw = STR("From: a@example.org\r\nSubject: Before\r\n\r\nkept from before\r\n");
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    pcs_put(&first, &arena.allocator, "tuimail.folder", STR("15:" PCS_ACCOUNT "5:INBOX"), &tmail_rec_folder_desc,
+            &(struct tmail_rec_folder){.account = STR(PCS_ACCOUNT), .name = STR("INBOX"), .role = STR("inbox"),
+                                       .selectable = true, .high = 9});
     for (uint32_t uid = 1; uid <= 2; uid++) {
         struct buf key, place, order;
-        buf_init(&key, alloc_heap());
-        buf_init(&place, alloc_heap());
-        buf_init(&order, alloc_heap());
+        buf_init(&key, &arena.allocator);
+        buf_init(&place, &arena.allocator);
+        buf_init(&order, &arena.allocator);
         str inbox = STR("INBOX");
         tmail_key(&key, STR(PCS_ACCOUNT), &inbox, &uid);
         tmail_orders(STR(PCS_ACCOUNT), inbox, 0, uid, &place, &order);
-        version = 0;
-        pcs_must(tmail_old_message_put(log, buf_str(&key),
-                                       &(struct tmail_old_message){.account = STR(PCS_ACCOUNT), .folder = inbox,
-                                                                   .uid = uid, .subject = STR("Before"),
-                                                                   .place = buf_str(&place),
-                                                                   .account_order = buf_str(&order)},
-                                       &version, nullptr, &err),
-                 &err);
-        version = 0;
-        pcs_must(tmail_old_body_put(log, buf_str(&key),
-                                    &(struct tmail_old_body){.raw = old_raw, .size = old_raw.len}, &version, nullptr,
-                                    &err),
-                 &err);
-        buf_drop(&order);
-        buf_drop(&place);
-        buf_drop(&key);
+        pcs_put(&first, &arena.allocator, "tuimail.message", buf_str(&key), &tmail_rec_message_desc,
+                &(struct tmail_rec_message){.account = STR(PCS_ACCOUNT), .folder = inbox, .uid = uid,
+                                            .subject = STR("Before"), .place = buf_str(&place),
+                                            .account_order = buf_str(&order)});
+        pcs_put(&first, &arena.allocator, "tuimail.body", buf_str(&key), &tmail_rec_body_desc,
+                &(struct tmail_rec_body){.raw = kept_raw, .size = kept_raw.len});
     }
-    struct tmail_log_brought what;
-    pcs_must(tmail_bring_log(log, &first.line, &what, &err), &err);
-    CHECK(!what.done && what.on == 5 && what.put == 5);
-    // Removed since, it isn't brought back: by this PC again, or by the other.
+    alloc_arena_finish(&arena);
     const uint32_t two = 2;
     pcs_well(tmail_store_remove(&first, STR(PCS_ACCOUNT), STR("INBOX"), &two, 1, &terr), &terr);
-    pcs_must(tmail_bring_log(log, &first.line, &what, &err), &err);
-    CHECK(what.done && what.on == 0);
 
     // A birth's archive: the load cut off after some asks, then run again from the start, each message put once.
     struct buf born;
@@ -201,7 +194,7 @@ TEST(the_mail_is_there_from_another_pc_with_the_first_off) {
     buf_drop(&raw);
     const struct tmail_flags none = {};
     uint32_t uid = 0;
-    pcs_well(tmail_store_add_local(&second, STR(PCS_ACCOUNT), STR("Drafts"), old_raw, &none, &uid, &terr), &terr);
+    pcs_well(tmail_store_add_local(&second, STR(PCS_ACCOUNT), STR("Drafts"), kept_raw, &none, &uid, &terr), &terr);
     CHECK(uid == 1);
 
     for (uint32_t i = 0; i < LANG_TRIO_COPIES; i++) {
