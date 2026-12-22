@@ -609,6 +609,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     buf_init(&app->list_why, a);
     buf_init(&app->status.text, a);
     tmail_change_init(&app->change, a);
+    tmail_change_init(&app->unkept, a);
     app->confirm_at = platform_timer_ms();
     tmail_notifier_init(&app->notifier, a);
     tmail_release_init(&app->release);
@@ -719,6 +720,11 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_app_prompt_close(app);
     tmail_groups_drop(&app->tagging);
     tmail_change_drop(&app->change);
+    tmail_change_drop(&app->unkept);
+    if (app->undoing.a != nullptr) {
+        ALLOC_DROP(app->undoing.a, app->undoing.items, app->undoing.cap);
+    }
+    confirms_drop(&app->deletes_unsure);
     tmail_app_picker_close(app);
     tmail_app_palette_close(app);
     tmail_app_confirm_close(app);

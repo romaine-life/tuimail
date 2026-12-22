@@ -12,6 +12,8 @@
 
 #include "alone.h"
 
+#include "tuimail/calls.h"
+
 #include <language/line.h>
 #include <retry.h>
 #include <stdatomic.h>
@@ -560,6 +562,171 @@ static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
     tmail_app_drop(&app);
 }
 
+// The mail's PC makes what is asked and its answer to one call never comes.
+STATUS static enum status late_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer, struct error *err) {
+    (void)stop;
+    const struct lang_call *const *lost = ctx;
+    struct lang_line_asked asked;
+    struct buf why;
+    buf_init(&why, alloc_heap());
+    CHECK(lang_line_asked_of(ask, alloc_heap(), &asked, err) == status_ok);
+    bool late = *lost != nullptr && str_eq(asked.call, (*lost)->name);
+    lang_line_asked_drop(alloc_heap(), &asked);
+    CHECK(lang_answer(alone.host, ask, answer, &why) == lang_answer_given);
+    buf_drop(&why);
+    if (!late) {
+        return status_ok;
+    }
+    buf_clear(answer);
+    error_set(err, "nobody answered");
+    return status_failed;
+}
+
+static size_t deletes_kept(struct tmail_app *app) {
+    struct tmail_pending_deletes kept = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_pending_deletes(&app->store, buf_str(&app->accounts.items[0].id), &kept, app->a, &err) ==
+          status_ok);
+    size_t n = 0;
+    for (size_t k = 0; k < kept.len; k++) {
+        n += kept.items[k].uids.len;
+    }
+    tmail_pending_deletes_drop(&kept);
+    return n;
+}
+
+// Those an earlier test asked for are done.
+static void deletes_done(struct tmail_app *app) {
+    struct tmail_pending_deletes kept = {0};
+    struct tmail_err err;
+    str id = buf_str(&app->accounts.items[0].id);
+    CHECK(tmail_store_pending_deletes(&app->store, id, &kept, app->a, &err) == status_ok);
+    for (size_t k = 0; k < kept.len; k++) {
+        const struct tmail_pending_delete *p = &kept.items[k];
+        CHECK(tmail_store_done_deletes(&app->store, id, buf_str(&p->folder), p->uids.items, p->uids.len, &err) ==
+              status_ok);
+    }
+    tmail_pending_deletes_drop(&kept);
+}
+
+// Said as not done and made all the same: z undoes that very change, never the one before it, and a delete for ever is
+// taken back before another is asked for, or as the next window starts.
+static void what_was_made_though_nobody_answered_is_found_so(void) {
+    const struct lang_call *lost = nullptr;
+    struct tmail_app app;
+    app_new(&app);
+    struct asked_of of = {0};
+    app.sent = (struct tmail_app_sent){.self = &of, .sent = on_asked};
+    app.demo = false;
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = late_carry, .ctx = &lost})};
+    open_folder(&app, "INBOX");
+    app.focus = tmail_focus_list;
+    CHECK(app.items.len >= 3);
+    const bool first = app.items.items[0].message.flags.flagged, second = app.items.items[1].message.flags.flagged;
+    app.selected = 0;
+    press(&app, 's');
+    app.selected = 1;
+    press(&app, 's');
+    CHECK(app.items.items[0].message.flags.flagged != first && app.items.items[1].message.flags.flagged != second);
+    lost = &tmail_rec_edit_changes_call;
+    press(&app, 'z');
+    CHECK(says(&app, "Not undone") && app.items.items[1].message.flags.flagged != second);
+    lost = nullptr;
+    press(&app, 'z');
+    CHECK(app.items.items[1].message.flags.flagged == second && app.items.items[0].message.flags.flagged != first);
+    lost = &tmail_rec_add_change_call;
+    press(&app, 's');
+    CHECK(says(&app, "z may not undo it") && app.items.items[1].message.flags.flagged != second);
+    lost = nullptr;
+    press(&app, 'z');
+    CHECK(app.items.items[1].message.flags.flagged == second && app.items.items[0].message.flags.flagged != first);
+
+    const uint32_t kept = app.items.items[0].message.uid, goes = app.items.items[1].message.uid;
+    deletes_done(&app);
+    lost = &tmail_rec_set_deletes_call;
+    CHECK(!tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &kept, 1));
+    CHECK(says(&app, "Not deleted"));
+    lost = nullptr;
+    CHECK(deletes_kept(&app) == 1);
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &goes, 1));
+    CHECK(deletes_kept(&app) == 1);
+    lost = &tmail_rec_set_deletes_call;
+    CHECK(!tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &kept, 1));
+    lost = nullptr;
+    tmail_app_drop(&app);
+    // The next window: only what he was told is deleted is.
+    app_new(&app);
+    struct tmail_pending_deletes meant = {0};
+    CHECK(deletes_kept(&app) == 2 && tmail_app_deletes_meant(&app, 0, &meant));
+    CHECK(meant.len == 1 && meant.items[0].uids.len == 1 && meant.items[0].uids.items[0] == goes);
+    CHECK(deletes_kept(&app) == 1);
+    tmail_pending_deletes_drop(&meant);
+    tmail_app_drop(&app);
+}
+
+// Puts a made-up draft, asked for before as tried (0: not); its id, and in ok whether it was put.
+static uint32_t puts_draft(struct tmail_app *app, uint32_t tried, bool *ok) {
+    struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_draft, 0);
+    buf_put(&p->raw, STR("Subject: made up\r\n\r\nHello\r\n"));
+    buf_put(&p->folder, STR("Drafts"));
+    buf_put(&p->message_id, STR("made-up@example.org"));
+    if (tried != 0) {
+        tmail_kept_set(&p->tried, 0, STR(""), 0, tried, alloc_heap());
+    }
+    CHECK(tmail_app_put_start(app, p));
+    struct tmail_app_event *e = nullptr;
+    CHECK(platform_queue_recv_ms(app->events, (void *)&e, 30'000) == platform_recv_got);
+    CHECK(e != nullptr && e->kind == tmail_app_put);
+    *ok = e->ok;
+    uint32_t id = e->put->id;
+    tmail_app_on_event(app, e);
+    return id;
+}
+
+static size_t still_asked(struct tmail_app *app) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct tmail_rec_asks_answer got = {};
+    struct error err;
+    CHECK(tmail_line_ask(&app->store.line, &tmail_rec_asks_call, &arena.allocator,
+                         &(struct tmail_rec_asks_ask){.account = buf_str(&app->accounts.items[0].id)}, &got,
+                         &err) == status_ok);
+    size_t n = got.asked.len;
+    alloc_arena_finish(&arena);
+    return n;
+}
+
+// A message whose asking had no answer, asked for again: there is one, and none once the first is made.
+static void a_message_asked_for_twice_goes_once(void) {
+    const struct lang_call *lost = &tmail_rec_ask_call;
+    struct tmail_app app;
+    app_new(&app);
+    app.demo = false;
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = late_carry, .ctx = &lost})};
+    bool ok = true;
+    lost = nullptr;
+    const size_t before = still_asked(&app);
+    lost = &tmail_rec_ask_call;
+    const uint32_t first = puts_draft(&app, 0, &ok);
+    CHECK(!ok && first != 0 && still_asked(&app) == before + 1 && says(&app, "Not known whether it was saved"));
+    lost = nullptr;
+    const uint32_t second = puts_draft(&app, first, &ok);
+    CHECK(ok && second != first && still_asked(&app) == before + 1);
+    struct error err;
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    CHECK(tmail_line_ask(&app.store.line, &tmail_rec_set_asked_call, &arena.allocator,
+                         &(struct tmail_rec_set_asked_ask){
+                             .account = buf_str(&app.accounts.items[0].id), .id = second, .at = 1},
+                         &(struct tmail_rec_set_asked_answer){}, &err) == status_ok);
+    alloc_arena_finish(&arena);
+    (void)puts_draft(&app, second, &ok);
+    CHECK(!ok && still_asked(&app) == before && says(&app, "done the first time"));
+    tmail_app_drop(&app);
+}
+
 // A PC that is connected and answers nothing: an ask lasts until it is stopped, as long as one of ix's does at most.
 struct silent {
     struct retry_stop *never;
@@ -650,6 +817,8 @@ int main(void) {
     the_mail_away_is_said_and_comes_back();
     a_silent_home_holds_up_no_key();
     with_the_mail_away_nothing_is_done_that_cant_be_undone();
+    what_was_made_though_nobody_answered_is_found_so();
+    a_message_asked_for_twice_goes_once();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");

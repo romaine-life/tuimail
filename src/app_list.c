@@ -774,7 +774,10 @@ bool tmail_app_keep_change(struct tmail_app *app, int64_t *id) {
     bool kept = tmail_store_add_change(&app->store, &app->change, unix_now(), id, &err) == status_ok;
     app->change_unkept = !kept;
     if (!kept) {
-        tmail_app_error(app, STR("Done, but z can't undo it: the mail can't be reached now, so it wasn't kept"));
+        tmail_app_error(app, STR("Done, but z may not undo it: the mail stopped answering as it was to be kept"));
+        struct tmail_change before = app->unkept;
+        app->unkept = app->change; // moved
+        app->change = before;
     }
     tmail_change_drop(&app->change);
     tmail_change_init(&app->change, app->a);
@@ -1269,9 +1272,29 @@ struct undo_group {
     struct tmail_changed_list messages; // shallow copies, sharing the change's strings
 };
 
+// Whether change was being undone as the mail stopped answering: its mark then says nothing.
+static bool undo_unsure(const struct tmail_app *app, const struct tmail_change *change) {
+    for (size_t k = 0; k < app->undoing.len; k++) {
+        if (app->undoing.items[k] == change->id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void undo_known(struct tmail_app *app, int64_t id) {
+    for (size_t k = 0; k < app->undoing.len; k++) {
+        if (app->undoing.items[k] == id) {
+            app->undoing.items[k] = app->undoing.items[--app->undoing.len];
+            return;
+        }
+    }
+}
+
 bool tmail_app_undo(struct tmail_app *app, const struct tmail_change *change) {
     struct allocator *a = app->a;
-    if (change->undone) {
+    const bool unsure = undo_unsure(app, change);
+    if (change->undone && !unsure) {
         tmail_app_info(app, STR("That was undone already"));
         return false;
     }
@@ -1321,10 +1344,17 @@ bool tmail_app_undo(struct tmail_app *app, const struct tmail_change *change) {
     if (unplaced) {
         tmail_app_error(app, STR("That move hasn't reached the server yet, or where it put the mail isn't known: "
                                  "undo it once it has, or move them back by hand"));
-    } else if (!read || tmail_store_set_undone(&app->store, change->id, &err) != status_ok) {
+    } else if (!read) {
+        tmail_app_unreached(app, "Not undone");
+    } else if (tmail_store_set_undone(&app->store, change->id, &err) != status_ok) {
+        // It may be marked undone all the same, and isn't.
+        if (!unsure) {
+            *DECL_PUSH(app->undoing, a) = change->id;
+        }
         tmail_app_unreached(app, "Not undone");
     } else {
         ok = true;
+        undo_known(app, change->id);
         tmail_app_infof(app, "Undone: %.*s", (int)what.len, what.ptr);
         for (size_t j = 0; j < n_groups; j++) {
             struct undo_group *g = &groups[j];
@@ -1392,23 +1422,42 @@ static bool load_changes(struct tmail_app *app, size_t limit, struct tmail_chang
     return true;
 }
 
+// Whether x is y, but its id.
+static bool same_change(const struct tmail_change *x, const struct tmail_change *y) {
+    bool same = x->at == y->at && x->what == y->what && (x->what == tmail_what_move || x->on == y->on) &&
+                str_eq(buf_str(&x->who), buf_str(&y->who)) && x->messages.len == y->messages.len &&
+                (x->what != tmail_what_tag || str_eq(buf_str(&x->tag), buf_str(&y->tag)));
+    for (size_t k = 0; k < x->messages.len && same; k++) {
+        const struct tmail_changed *m = &x->messages.items[k];
+        const struct tmail_changed *n = &y->messages.items[k];
+        same = m->uid == n->uid && str_eq(buf_str(&m->folder), buf_str(&n->folder)) &&
+               str_eq(buf_str(&m->account), buf_str(&n->account));
+    }
+    return same;
+}
+
 void tmail_app_undo_last(struct tmail_app *app) {
     struct tmail_changes changes = {0};
-    bool read = load_changes(app, 50, &changes);
-    if (app->change_unkept) {
-        app->change_unkept = false; // said once: z again undoes the one before
-        tmail_app_error(app, STR("The last change can't be undone: the mail couldn't be reached to keep it. z again "
-                                 "undoes the one before it"));
-        tmail_changes_drop(&changes);
-        return;
-    }
-    if (!read) {
+    if (!load_changes(app, 50, &changes)) {
         tmail_app_unreached(app, "Not undone");
         return;
     }
+    if (app->change_unkept) {
+        app->change_unkept = false; // said once: z again undoes the one before
+        bool kept = false;
+        for (size_t k = 0; k < changes.len && !kept; k++) {
+            kept = same_change(&changes.items[k], &app->unkept);
+        }
+        if (!kept) {
+            tmail_app_error(app, STR("The last change can't be undone: the mail couldn't be reached to keep it. z "
+                                     "again undoes the one before it"));
+            tmail_changes_drop(&changes);
+            return;
+        }
+    }
     const struct tmail_change *last = nullptr;
     for (size_t k = 0; k < changes.len && last == nullptr; k++) {
-        if (!changes.items[k].undone) {
+        if (!changes.items[k].undone || undo_unsure(app, &changes.items[k])) {
             last = &changes.items[k];
         }
     }
@@ -1687,6 +1736,57 @@ void tmail_app_delete(struct tmail_app *app) {
     tmail_app_ask_next_delete(app);
 }
 
+// The deletes said as not done that may have been kept all the same: none stays, or false.
+static bool take_back_deletes(struct tmail_app *app) {
+    while (app->deletes_unsure.len > 0) {
+        struct tmail_confirm *c = &app->deletes_unsure.items[app->deletes_unsure.len - 1];
+        struct tmail_err err;
+        if (tmail_store_done_deletes(&app->store, buf_str(&app->accounts.items[c->account].id), buf_str(&c->folder),
+                                     c->uids.items, c->uids.len, &err) != status_ok) {
+            return false;
+        }
+        tmail_confirm_drop(c);
+        app->deletes_unsure.len--;
+    }
+    return true;
+}
+
+bool tmail_app_deletes_meant(struct tmail_app *app, size_t i, struct tmail_pending_deletes *out) {
+    struct allocator *a = app->a;
+    str id = buf_str(&app->accounts.items[i].id);
+    struct tmail_err err;
+    bool known = take_back_deletes(app) && tmail_store_pending_deletes(&app->store, id, out, a, &err) == status_ok;
+    for (size_t k = 0; k < out->len && known; k++) {
+        struct tmail_pending_delete *p = &out->items[k];
+        uint32_t low = UINT32_MAX, high = 0;
+        for (size_t u = 0; u < p->uids.len; u++) {
+            low = p->uids.items[u] < low ? p->uids.items[u] : low;
+            high = p->uids.items[u] > high ? p->uids.items[u] : high;
+        }
+        struct tmail_u32s listed = {0};
+        struct tmail_u32s not_meant = {0};
+        known = tmail_store_uids(&app->store, id, buf_str(&p->folder), low, high, &listed, a, &err) == status_ok;
+        size_t meant = 0;
+        for (size_t u = 0; u < p->uids.len && known; u++) {
+            if (tmail_u32s_has(&listed, p->uids.items[u])) {
+                tmail_u32s_push(&not_meant, p->uids.items[u], a);
+            } else {
+                p->uids.items[meant++] = p->uids.items[u];
+            }
+        }
+        p->uids.len = meant;
+        known = known && (not_meant.len == 0 ||
+                          tmail_store_done_deletes(&app->store, id, buf_str(&p->folder), not_meant.items,
+                                                   not_meant.len, &err) == status_ok);
+        tmail_u32s_drop(&listed);
+        tmail_u32s_drop(&not_meant);
+    }
+    if (!known) {
+        tmail_pending_deletes_drop(out);
+    }
+    return known;
+}
+
 bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity,
                               const uint32_t *uids, size_t n) {
     struct allocator *a = app->a;
@@ -1696,7 +1796,21 @@ bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
     str id = buf_str(&idb);
     struct tmail_err err;
     // First: the server is asked for it until it is made there, though this window or this PC is gone.
+    if (!take_back_deletes(app)) {
+        tmail_app_unreached(app, "Not deleted");
+        buf_drop(&idb);
+        return false;
+    }
     if (tmail_store_add_pending_deletes(&app->store, id, folder, uidvalidity, uids, n, &err) != status_ok) {
+        // It may have been kept: it is taken back before another is asked for, and none makes it before that, as the
+        // messages are still listed.
+        struct tmail_confirm *c = DECL_PUSH(app->deletes_unsure, a);
+        *c = (struct tmail_confirm){.kind = tmail_confirm_delete_forever, .account = account};
+        buf_init(&c->folder, a);
+        buf_put(&c->folder, folder);
+        for (size_t k = 0; k < n; k++) {
+            tmail_u32s_push(&c->uids, uids[k], a);
+        }
         tmail_app_unreached(app, "Not deleted");
         buf_drop(&idb);
         return false;
@@ -1706,13 +1820,18 @@ bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
     uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
     // Gone for good: the changes kept about them keep nothing of them.
     tmail_app_stored(STR("forget_changed"), tmail_store_forget_changed(&app->store, id, folder, uids, n, &err), &err);
-    tmail_app_stored(STR("remove"), tmail_store_remove(&app->store, id, folder, uids, n, &err), &err);
+    const bool removed = tmail_store_remove(&app->store, id, folder, uids, n, &err) == status_ok;
     tmail_app_note_removed(app, account, folder, n, unread);
     tmail_app_take_off_list(app, keys.items, keys.len);
     struct buf said;
     buf_init(&said, a);
     tmail_plural(n, STR("message"), &said);
-    tmail_app_infof(app, "%.*s deleted", (int)said.len, said.ptr);
+    if (removed) {
+        tmail_app_infof(app, "%.*s deleted", (int)said.len, said.ptr);
+    } else {
+        tmail_app_errorf(app, "The mail stopped answering as %.*s went: look again in a moment, any still listed isn't "
+                              "deleted", (int)said.len, said.ptr);
+    }
     buf_drop(&said);
     tmail_keys_drop(&keys);
     buf_drop(&idb);
