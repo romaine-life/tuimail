@@ -86,7 +86,7 @@ The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, s
 | `/` | The command palette; `/` `search` `Enter` searches, and `Esc` ends the search |
 | `J` / `K` (or `n` / `p`) | Reading: the next / previous message |
 | `Space` / `b` | Reading: a page down / up |
-| `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save) |
+| `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save, `S` save all) |
 | `H` | Reading: HTML or plain text |
 | `U` | Unsubscribe from a mailing list |
 | `R` | Check for mail now |

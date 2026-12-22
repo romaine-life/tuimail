@@ -647,7 +647,8 @@ static void on_picker_key(struct tmail_app *app, struct tui_key_event key) {
         p->selected = 0;
     } else if (is_char(key, 'G') || k == tui_key_end) {
         p->selected = last;
-    } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y')) {
+    } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y') ||
+               (is_char(key, 'S') && p->kind == tmail_picker_attachments)) {
         app->picker = nullptr; // taken: what it does may open another
         if (p->kind == tmail_picker_links || p->kind == tmail_picker_attachments) {
             tmail_app_picked(app, p, key);

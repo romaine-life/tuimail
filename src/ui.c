@@ -800,7 +800,7 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `Enter` open · `y` copy · `Esc` close ");
         break;
     case tmail_picker_attachments:
-        hint = STR(" `Enter` open · `s` save to Downloads · `Esc` close ");
+        hint = STR(" `Enter` open · `s` save to Downloads · `S` save all · `Esc` close ");
         break;
     }
     // Links in columns: the site (from the whole URL, never from what the link says), what it says,

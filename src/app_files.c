@@ -1,5 +1,5 @@
 // The reader's links and attachments (app.rs's pick_link, pick_attachment, extract and copy): o
-// lists the links to open or copy, A and w the attachments to open or save.
+// lists the links to open or copy, A and w the attachments to open or save, one or all.
 //
 // Not as the Rust (ORD-362): copying is ix/platform's clipboard alone, with no OSC 52 for a
 // terminal over SSH (escape codes are ix/tui's), and the clipboard on Linux isn't there yet.
@@ -113,6 +113,10 @@ void tmail_app_picked(struct tmail_app *app, const struct tmail_picker *p, struc
         buf_drop(&link);
         return;
     }
+    if (key.code.key == tui_key_char && key.code.ch == 'S') {
+        tmail_app_extract_all(app);
+        return;
+    }
     if (!r->has_parsed || n >= r->parsed.attachments.len) {
         return;
     }
@@ -134,12 +138,23 @@ void tmail_app_picked(struct tmail_app *app, const struct tmail_picker *p, struc
 
 // --- Saving, on a job ---------------------------------------------------------------------------------
 
+// A file as it was listed.
+struct files_one {
+    uint32_t index;
+    struct buf listed;
+};
+
 struct files_job {
     struct platform_queue *q;
     uint64_t job;
     struct buf raw;
-    uint32_t index;
-    struct buf listed;
+    struct {
+        struct allocator *a;
+        struct files_one *items;
+        size_t len;
+        size_t cap;
+    } files;
+    bool all; // every one of the message's, said together
     struct buf dir;
     bool open;
     bool confirmed;
@@ -148,9 +163,74 @@ struct files_job {
 static void files_job_free(struct files_job *j) {
     platform_queue_unref(j->q);
     buf_drop(&j->raw);
-    buf_drop(&j->listed);
+    for (size_t i = 0; i < j->files.len; i++) {
+        buf_drop(&j->files.items[i].listed);
+    }
+    if (j->files.a != nullptr) {
+        ALLOC_DROP(j->files.a, j->files.items, j->files.cap);
+    }
     buf_drop(&j->dir);
     ALLOC_DROP(alloc_heap(), j, 1);
+}
+
+// Saves one file of m into the job's folder: its path in saved, or why not.
+static bool files_save(const struct files_job *j, const struct tmail_mime *m, const struct files_one *f,
+                       struct buf *saved, struct buf *why) {
+    struct buf name;
+    struct buf bytes;
+    buf_init(&name, alloc_heap());
+    buf_init(&bytes, alloc_heap());
+    bool ok = false;
+    if (!tmail_attachment_in(m, f->index, &name, &bytes)) {
+        buf_put(why, STR("That attachment can't be read"));
+    } else if (!str_eq(buf_str(&name), buf_str(&f->listed))) {
+        // The message under the reader may have been fetched again since its files were listed: the
+        // file is the one shown, or nothing.
+        buf_put(why, STR("The message changed since its files were listed: open it again"));
+    } else {
+        struct error err;
+        ok = tmail_save_new(buf_str(&j->dir), buf_str(&name), buf_str(&bytes), saved, &err) == status_ok;
+        if (!ok) {
+            buf_put(why, error_text(&err));
+        }
+    }
+    buf_drop(&bytes);
+    buf_drop(&name);
+    return ok;
+}
+
+// Every file, one that can't be saved holding up no other: how many, where, and the first one's why.
+static void files_save_all(const struct files_job *j, const struct tmail_mime *m, struct tmail_app_event *e) {
+    size_t done = 0;
+    for (size_t i = 0; i < j->files.len; i++) {
+        struct buf saved;
+        struct buf why;
+        buf_init(&saved, alloc_heap());
+        buf_init(&why, alloc_heap());
+        if (files_save(j, m, &j->files.items[i], &saved, &why)) {
+            done++;
+        } else if (e->error.len == 0) {
+            buf_format(&e->error, ". Not %.*s: %.*s", (int)j->files.items[i].listed.len, j->files.items[i].listed.ptr,
+                       (int)why.len, why.ptr);
+        }
+        buf_drop(&why);
+        buf_drop(&saved);
+    }
+    struct buf said;
+    buf_init(&said, alloc_heap());
+    if (done == j->files.len) {
+        buf_put(&said, STR("Saved "));
+        tmail_plural(done, STR("file"), &said);
+    } else {
+        buf_format(&said, "Saved %zu of %zu files", done, j->files.len);
+    }
+    buf_put(&said, STR(" in "));
+    tmail_shown(buf_str(&j->dir), &said);
+    e->ok = done == j->files.len;
+    buf_put(&said, buf_str(&e->error));
+    buf_clear(&e->error);
+    buf_put(&e->error, buf_str(&said));
+    buf_drop(&said);
 }
 
 static void files_run(void *arg) {
@@ -161,32 +241,28 @@ static void files_run(void *arg) {
     e->job = j->job;
     e->open = j->open;
     e->confirmed = j->confirmed;
-    struct buf name;
-    struct buf bytes;
-    buf_init(&name, a);
-    buf_init(&bytes, a);
-    if (!tmail_attachment(buf_str(&j->raw), j->index, &name, &bytes)) {
+    e->all = j->all;
+    // Read once: of a message with many files, reading it again for each takes minutes.
+    struct tmail_mime m;
+    if (!tmail_mime_parse(buf_str(&j->raw), false, &m, a)) {
         buf_put(&e->error, STR("That attachment can't be read"));
-    } else if (!str_eq(buf_str(&name), buf_str(&j->listed))) {
-        // The message under the reader may have been fetched again since its files were listed: the
-        // file is the one shown, or nothing.
-        buf_put(&e->error, STR("The message changed since its files were listed: open it again"));
     } else {
-        struct error err;
-        e->ok = tmail_save_new(buf_str(&j->dir), buf_str(&name), buf_str(&bytes), &e->raw, &err) == status_ok;
-        if (!e->ok) {
-            buf_put(&e->error, error_text(&err));
+        if (j->all) {
+            files_save_all(j, &m, e);
+        } else {
+            e->ok = files_save(j, &m, &j->files.items[0], &e->raw, &e->error);
         }
+        tmail_mime_drop(&m);
     }
-    buf_drop(&bytes);
-    buf_drop(&name);
     struct platform_queue *q = platform_queue_ref(j->q);
     files_job_free(j);
     tmail_app_post(q, e);
     platform_queue_unref(q);
 }
 
-void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool open, bool confirmed) {
+// Saves the n files, on a job.
+static void files_start(struct tmail_app *app, const struct tmail_attachment *files, size_t n, bool all, bool open,
+                        bool confirmed) {
     const struct tmail_app_reader *r = app->reader;
     if (r == nullptr || !r->has_raw) {
         return;
@@ -217,9 +293,13 @@ void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool o
     j->job = tmail_app_job_id(app);
     buf_init(&j->raw, a);
     buf_put(&j->raw, buf_str(&r->raw));
-    j->index = index;
-    buf_init(&j->listed, a);
-    buf_put(&j->listed, listed);
+    for (size_t i = 0; i < n; i++) {
+        struct files_one *f = DECL_PUSH(j->files, a);
+        f->index = files[i].index;
+        buf_init(&f->listed, a);
+        buf_put(&f->listed, buf_str(&files[i].name));
+    }
+    j->all = all;
     j->dir = dir;
     j->open = open;
     j->confirmed = confirmed;
@@ -229,7 +309,26 @@ void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool o
     }
 }
 
+void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool open, bool confirmed) {
+    struct tmail_attachment f = {.index = index};
+    buf_init(&f.name, app->a);
+    buf_put(&f.name, listed);
+    files_start(app, &f, 1, false, open, confirmed);
+    buf_drop(&f.name);
+}
+
+void tmail_app_extract_all(struct tmail_app *app) {
+    const struct tmail_app_reader *r = app->reader;
+    if (r != nullptr && r->has_parsed && r->parsed.attachments.len > 0) {
+        files_start(app, r->parsed.attachments.items, r->parsed.attachments.len, true, false, false);
+    }
+}
+
 void tmail_app_on_extracted(struct tmail_app *app, const struct tmail_app_event *e) {
+    if (e->all && e->ok) {
+        tmail_app_info(app, buf_str(&e->error));
+        return;
+    }
     if (!e->ok) {
         tmail_app_error(app, buf_str(&e->error));
         return;
