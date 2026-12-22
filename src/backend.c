@@ -1703,20 +1703,53 @@ STATUS static enum status be_archive_new(struct house_node *node, struct lang_wr
     return be_archived(node, w, a, &body, &put, err);
 }
 
+// The archive's record r, and what tuimail's session kept of the same message: its places, first seen first, then ix's
+// own, those that are the same once.
+static void be_session_kept(struct allocator *a, struct tmail_rec_message *r, const struct tmail_rec_keep_archived_ask *in) {
+    const struct tmail_rec_message was = *r;
+    r->archived = (struct tmail_rec_archived_place_list){};
+    for (size_t i = 0; i < in->places.len + was.archived.len; i++) {
+        const struct tmail_rec_archived_place *p =
+            i < in->places.len ? &in->places.items[i] : &was.archived.items[i - in->places.len];
+        struct tmail_rec_archived_place *same = nullptr;
+        for (size_t k = 0; k < r->archived.len; k++) {
+            struct tmail_rec_archived_place *q = &r->archived.items[k];
+            same = q->uid == p->uid && q->uidvalidity == p->uidvalidity && str_eq(q->folder, p->folder) ? q : same;
+        }
+        if (same == nullptr) {
+            *(struct tmail_rec_archived_place *)lang_list_push(a, &tmail_rec_archived_place_desc, &r->archived) = *p;
+        } else {
+            same->gone_at = p->gone_at; // ix's, which looked last
+        }
+    }
+    r->kept_at = in->at != 0 && in->at < r->kept_at ? in->at : r->kept_at;
+}
+
 enum status tmail_rec_keep_archived_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                        const struct tmail_rec_keep_archived_ask *in,
                                        struct tmail_rec_keep_archived_answer *out, struct error *err) {
     (void)out;
     const struct tmail_rec_message *m = in->message;
-    if (m == nullptr || in->number == 0) {
+    if ((m == nullptr && in->places.len == 0) || in->number == 0) {
         error_set(err, "a message is given to be archived, and its number");
         return status_failed;
     }
     str folder = STR(TMAIL_ARCHIVE_FOLDER);
     str key = be_key(a, in->account, &folder, &in->number);
-    str live_key = be_key(a, in->account, &m->folder, &m->uid);
     struct tmail_rec_message kept, live;
     uint64_t version = 0, was = 0;
+    if (m == nullptr) {
+        if (tmail_rec_message_get_on(node, a, key, &kept, &version, err) != status_ok) {
+            return status_failed;
+        }
+        if (version == 0) {
+            error_set(err, "the archive has no message %u", (unsigned)in->number);
+            return status_failed;
+        }
+        be_session_kept(a, &kept, in);
+        return tmail_rec_message_put_in(w, key, &kept, &version, err);
+    }
+    str live_key = be_key(a, in->account, &m->folder, &m->uid);
     if (tmail_rec_message_get_on(node, a, key, &kept, &version, err) != status_ok ||
         tmail_rec_message_get_on(node, a, live_key, &live, &was, err) != status_ok ||
         (version == 0 && be_archive_new(node, w, a, in, key, &kept, err) != status_ok)) {

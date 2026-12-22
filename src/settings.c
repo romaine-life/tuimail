@@ -27,15 +27,6 @@ bool tmail_settings_eq(const struct tmail_settings *x, const struct tmail_settin
     return same;
 }
 
-uint64_t tmail_settings_check_every(const struct tmail_settings *s) {
-    uint32_t minutes = s->check_minutes < 1 ? 1 : s->check_minutes > 24 * 60 ? 24 * 60 : s->check_minutes;
-    return (uint64_t)minutes * 60;
-}
-
-uint32_t tmail_settings_fetch_count(const struct tmail_settings *s) {
-    return s->fetch_count < 20 ? 20 : s->fetch_count > 5000 ? 5000 : s->fetch_count;
-}
-
 size_t tmail_settings_agent_changes_per_hour(const struct tmail_settings *s) {
     size_t n = s->agent_changes_per_hour;
     return n < 1 ? 1 : n > 100000 ? 100000 : n;

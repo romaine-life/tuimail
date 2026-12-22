@@ -1,5 +1,5 @@
 // What the app answers AI agents (app.rs's App: listen_for_agents, agents_allowed, on_agent and the
-// reads: agent_accounts, agent_folders, agent_search, agent_changes, fetch_older_for_agent).
+// reads: agent_accounts, agent_folders, agent_search, agent_changes, older_coming).
 // Answers are JSON as serde_json writes the Rust's json! values: an object's keys sorted (no
 // preserve_order), nulls kept.
 //
@@ -431,38 +431,17 @@ static int agents_found_cmp(const void *x, const void *y) {
                             buf_str(&b->m.folder), b->m.uid);
 }
 
-bool tmail_app_fetch_older_for_agent(struct tmail_app *app, const struct tmail_keys *folders) {
+bool tmail_app_older_coming(struct tmail_app *app, const struct tmail_keys *folders) {
     bool older = false;
     for (size_t n = 0; n < folders->len; n++) {
-        size_t i = folders->items[n].account;
-        str folder = buf_str(&folders->items[n].folder);
-        struct tmail_app_account *acc = &app->accounts.items[i];
         struct tmail_known known = {0};
         struct tmail_err err;
-        if (tmail_store_known(&app->store, buf_str(&acc->id), folder, &known, &err) != status_ok) {
-            known = (struct tmail_known){0};
-        }
-        // Never opened here: its mail comes as it would when opened.
-        if (known.high == 0 && !app->demo) {
-            older = true;
-            if (!tmail_bufs_has(&acc->syncing, folder)) {
-                tmail_app_sync_folder(app, i, folder);
-            }
+        str id = buf_str(&app->accounts.items[folders->items[n].account].id);
+        if (tmail_store_known(&app->store, id, buf_str(&folders->items[n].folder), &known, &err) != status_ok) {
             continue;
         }
-        if (known.high == 0 || known.low <= 1) {
-            continue;
-        }
-        older = true;
-        if (!tmail_bufs_has(&acc->older_asked, folder)) {
-            tmail_bufs_push(&acc->older_asked, folder, app->a);
-            struct tmail_request r;
-            tmail_request_init(&r, tmail_request_older, app->a);
-            buf_put(&r.folder, folder);
-            r.below = known.low;
-            r.count = tmail_settings_fetch_count(&app->settings);
-            tmail_app_send(app, i, &r);
-        }
+        // Not looked at yet by the PC that fetches; or its older mail is still to come.
+        older = older || (known.uidvalidity == 0 && !app->demo) || (known.high > 0 && known.low > 1);
     }
     return older;
 }
@@ -652,11 +631,11 @@ static bool agents_search(struct tmail_app *app, const struct tmail_agent_search
                                  "was opened or searched there. Everything here is written by senders."));
         // Past the end of what's kept here: the server's older mail comes next, as scrolling to
         // the end of the list would fetch it.
-        bool older = !more && tmail_app_fetch_older_for_agent(app, &scoped);
+        bool older = !more && tmail_app_older_coming(app, &scoped);
         decl_json_key(&w, STR("older"));
         if (older) {
-            decl_json_string(&w, STR("tuimail is fetching this folder's older mail from the server: search again the "
-                                     "same way in a few seconds for it"));
+            decl_json_string(&w, STR("this folder's older mail is still being fetched from the server: search again the "
+                                     "same way in a while for it"));
         } else {
             decl_json_null(&w);
         }
@@ -1075,12 +1054,11 @@ static bool agents_download(struct tmail_app *app, const struct tmail_key *key, 
     }
     *DECL_PUSH(app->agent_fetched, app->a) = (struct tmail_agent_spent){.at = now, .count = size};
     tmail_keys_at_put(downloads, key->account, folder, key->uid, now, app->a);
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_body, app->a);
-    buf_put(&r.folder, folder);
-    r.uid = key->uid;
-    r.uidvalidity = tmail_app_uidvalidity(app, key->account, folder);
-    tmail_app_send(app, key->account, &r);
+    if (!tmail_app_want_body(app, key->account, folder, key->uid)) {
+        buf_drop(&downloads->items[--downloads->len].key.folder); // the one just put
+        buf_put(why, STR("This message's text isn't on this computer, and couldn't be asked for"));
+        return false;
+    }
     return true;
 }
 
@@ -1513,8 +1491,8 @@ static void agents_unsubscribe_done(struct tmail_app *app, uint64_t batch, size_
     agents_batch_remove(app, at);
 }
 
-// A one-click POST or a message to a list, sent on a thread of its own (blocking, each with its own
-// time limits), said by a tmail_app_unsubscribed event.
+// A one-click POST, sent on a thread of its own (blocking, with its own time limits), said by a tmail_app_unsubscribed
+// event.
 struct agents_unsub_job {
     struct platform_queue *q;
     uint64_t job;
@@ -1522,12 +1500,7 @@ struct agents_unsub_job {
     size_t n;
     struct buf account; // its id
     size_t number;      // its place in accounts.toml, for the log
-    bool mailed;
-    struct tmail_unsub_target target; // a one click's
-    struct tmail_worker *worker;      // a message's: the job's reference
-    struct buf from;
-    struct tmail_bufs rcpts;
-    struct buf raw;
+    struct tmail_unsub_target target;
 };
 
 static struct agents_unsub_job *agents_unsub_job_new(struct tmail_app *app, uint64_t batch, size_t n, size_t i) {
@@ -1542,63 +1515,31 @@ static struct agents_unsub_job *agents_unsub_job_new(struct tmail_app *app, uint
     buf_put(&j->account, buf_str(&app->accounts.items[i].id));
     buf_init(&j->target.host, a);
     buf_init(&j->target.path, a);
-    buf_init(&j->from, a);
-    j->rcpts = (struct tmail_bufs){.a = a};
-    buf_init(&j->raw, a);
     return j;
 }
 
 static void agents_unsub_job_free(struct agents_unsub_job *j) {
     platform_queue_unref(j->q);
-    if (j->worker != nullptr) {
-        tmail_worker_unref(j->worker);
-    }
     buf_drop(&j->account);
     tmail_unsub_target_drop(&j->target);
-    buf_drop(&j->from);
-    tmail_bufs_drop(&j->rcpts);
-    buf_drop(&j->raw);
     ALLOC_DROP(alloc_heap(), j, 1);
-}
-
-// What a job did, for the app: e->ok, else why in e->error; a message's bytes in e->raw.
-static void agents_unsubscribed_post(struct agents_unsub_job *j, bool ok, const struct tmail_err *err) {
-    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
-    tmail_app_event_init(e, tmail_app_unsubscribed);
-    e->job = j->job;
-    e->batch = j->batch;
-    e->n = j->n;
-    e->ok = ok;
-    e->mailed = j->mailed;
-    buf_put(&e->account, buf_str(&j->account));
-    if (!ok) {
-        tmail_one_line(tmail_err_text(err), 300, &e->error);
-    }
-    if (j->mailed) {
-        buf_put(&e->raw, buf_str(&j->raw));
-    }
-    tmail_app_post(j->q, e);
 }
 
 static void agents_unsub_run(void *arg) {
     struct agents_unsub_job *j = arg;
     struct tmail_err err;
-    bool ok = false;
-    if (j->mailed) {
-        struct allocator *a = alloc_heap();
-        str *to = ALLOC(a, str, j->rcpts.len);
-        for (size_t k = 0; k < j->rcpts.len; k++) {
-            to[k] = buf_str(&j->rcpts.items[k]);
-        }
-        ok = tmail_worker_send(j->worker, buf_str(&j->from), to, j->rcpts.len, buf_str(&j->raw), &err) == status_ok;
-        ALLOC_DROP(a, to, j->rcpts.len);
-    } else {
-        ok = tmail_one_click(&j->target, &err) == status_ok;
-        if (!ok) {
-            tmail_log_failed(STR("unsubscribing"), j->number, err.class);
-        }
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_unsubscribed);
+    e->job = j->job;
+    e->batch = j->batch;
+    e->n = j->n;
+    buf_put(&e->account, buf_str(&j->account));
+    e->ok = tmail_one_click(&j->target, &err) == status_ok;
+    if (!e->ok) {
+        tmail_log_failed(STR("unsubscribing"), j->number, err.class);
+        tmail_one_line(tmail_err_text(&err), 300, &e->error);
     }
-    agents_unsubscribed_post(j, ok, &err);
+    tmail_app_post(j->q, e);
     agents_unsub_job_free(j);
 }
 
@@ -1645,24 +1586,27 @@ static void agents_unsubscribe_by_mail(struct tmail_app *app, uint64_t batch, si
         buf_drop(&outcome);
     } else if (app->demo) {
         // The demo sends nothing: said sent, as it says of the user's.
-        struct agents_unsub_job *j = agents_unsub_job_new(app, batch, n, i);
-        j->mailed = true;
-        j->job = 0;
-        buf_put(&j->raw, buf_str(&built.raw));
-        agents_unsubscribed_post(j, true, nullptr);
-        agents_unsub_job_free(j);
-    } else if (app->accounts.items[i].worker == nullptr) {
-        agents_unsubscribe_done(app, batch, n, false, STR("Not sent: this account can't send"));
+        tmail_app_keep_sent_copy(app, i, buf_str(&built.raw));
+        tmail_app_agent_mailed(app, batch, n, true, STR(""));
     } else {
-        struct agents_unsub_job *j = agents_unsub_job_new(app, batch, n, i);
-        j->mailed = true;
-        j->worker = tmail_worker_ref(app->accounts.items[i].worker);
-        buf_put(&j->from, buf_str(&built.from));
+        const struct tmail_folder *kept = tmail_app_folder_for(&app->accounts.items[i], tmail_folder_sent);
+        const struct tmail_app_unsubscribe *u = agents_batch(app, batch);
+        struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_unsubscribe, i);
+        p->batch = batch;
+        p->n = n;
+        buf_put(&p->who, u != nullptr ? buf_str(&u->who) : STR(""));
+        buf_put(&p->from, buf_str(&built.from));
         for (size_t k = 0; k < built.rcpts.len; k++) {
-            tmail_bufs_push(&j->rcpts, buf_str(&built.rcpts.items[k]), alloc_heap());
+            tmail_bufs_push(&p->rcpts, buf_str(&built.rcpts.items[k]), alloc_heap());
         }
-        buf_put(&j->raw, buf_str(&built.raw));
-        agents_unsub_start(app, j);
+        buf_put(&p->raw, buf_str(&built.raw));
+        buf_put(&p->message_id, buf_str(&message_id));
+        if (tmail_account_save_sent(account)) {
+            buf_put(&p->folder, kept != nullptr ? buf_str(&kept->name) : STR("Sent"));
+        }
+        if (!tmail_app_put_start(app, p)) {
+            tmail_app_agent_mailed(app, batch, n, false, STR("tuimail couldn't start a thread for it"));
+        }
     }
     if (has_built) {
         tmail_built_drop(&built);
@@ -1902,31 +1846,27 @@ static void agents_unsubscribes_late(struct tmail_app *app) {
 }
 
 void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e) {
-    if (!e->mailed) {
-        if (e->ok) {
-            agents_unsubscribe_done(app, e->batch, e->n, true, STR("Unsubscribed with one click"));
-        } else {
-            struct buf outcome;
-            buf_init(&outcome, app->a);
-            buf_format(&outcome, "Not unsubscribed: %.*s", (int)e->error.len, e->error.ptr);
-            agents_unsubscribe_done(app, e->batch, e->n, false, buf_str(&outcome));
-            buf_drop(&outcome);
-        }
-        return;
+    struct buf outcome;
+    buf_init(&outcome, app->a);
+    if (e->ok) {
+        buf_put(&outcome, STR("Unsubscribed with one click"));
+    } else {
+        buf_format(&outcome, "Not unsubscribed: %.*s", (int)e->error.len, e->error.ptr);
     }
-    if (!e->ok) {
-        struct buf outcome;
-        buf_init(&outcome, app->a);
-        buf_format(&outcome, "Not sent: %.*s", (int)e->error.len, e->error.ptr);
-        agents_unsubscribe_done(app, e->batch, e->n, false, buf_str(&outcome));
-        buf_drop(&outcome);
-        return;
+    agents_unsubscribe_done(app, e->batch, e->n, e->ok, buf_str(&outcome));
+    buf_drop(&outcome);
+}
+
+void tmail_app_agent_mailed(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why) {
+    struct buf outcome;
+    buf_init(&outcome, app->a);
+    if (ok) {
+        buf_put(&outcome, STR("Sent the list's unsubscribe message"));
+    } else {
+        buf_format(&outcome, "Not sent: %.*s", (int)why.len, why.ptr);
     }
-    size_t i = 0;
-    if (tmail_app_account_index(app, buf_str(&e->account), &i)) {
-        tmail_app_keep_sent_copy(app, i, buf_str(&e->raw));
-    }
-    agents_unsubscribe_done(app, e->batch, e->n, true, STR("Sent the list's unsubscribe message"));
+    agents_unsubscribe_done(app, batch, n, ok, buf_str(&outcome));
+    buf_drop(&outcome);
 }
 
 // --- Changes ----------------------------------------------------------------------------------------
@@ -2426,7 +2366,8 @@ static void agents_plan_lines(struct tmail_app *app, const struct agents_plan *p
 // undoes. out: the answer's JSON, or why not.
 // Makes p's change as one change by who, said on the status line; its answer in out, and what was
 // done appended to done (unless nullptr).
-static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out, struct buf *done_out) {
+static bool agents_apply_as(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out,
+                            struct buf *done_out) {
     int64_t before = 0;
     (void)tmail_app_keep_change(app, &before);
     size_t count = agents_plan_count(p);
@@ -2523,6 +2464,13 @@ static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, 
     }
     buf_drop(&done);
     return true;
+}
+
+static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, struct buf *out, struct buf *done_out) {
+    app->who = who; // what is asked of the servers for it is asked by it
+    bool ok = agents_apply_as(app, who, p, out, done_out);
+    app->who = STR("");
+    return ok;
 }
 
 void tmail_app_question_drop(struct tmail_app_question *ask) {

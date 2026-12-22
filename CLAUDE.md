@@ -28,7 +28,7 @@ Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`
 
 ## Releasing
 
-tuimail ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then the installed `tuimail.exe` (`C:\Program Files\at-home\tuimail\current`) and the `mail` window run the last Rust release, and nothing merged here reaches them. Every account talks to its mail provider itself: tuimail has no session or relay between them (kb absorbed-systems-during-genesis).
+tuimail ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then the installed `tuimail.exe` (`C:\Program Files\at-home\tuimail\current`) and the `mail` window run the last Rust release, and nothing merged here reaches them. One PC at a time fetches every account's mail for the house and makes what was asked on any of them: tuimail has no session or relay outside ix (kb absorbed-systems-during-genesis).
 
 ## The world's rules
 
@@ -58,8 +58,8 @@ Everything in a message is from its sender, and everything a server says is untr
 
 ## Architecture
 
-- **The app** (`src/app.h`, `src/app*.c`): all state is in `struct tmail_app` on the UI thread, which alone writes the store. Workers, jobs and the agents' socket post events to its queue (`tmail_app_on_event`). `src/run.c` takes over the terminal and runs the loop.
-- **Workers** (`src/worker.c`): one thread per account, holding its connection and running requests in order, batched; it never touches the store. While the connection is down, reads fail at once and changes are held, in order, and made once it's back.
+- **The app** (`src/app.h`, `src/app*.c`): all state is in `struct tmail_app` on the UI thread, which writes what its window alone knows of (addresses, the changes `Z` lists). Follows of the database, jobs and the agents' socket post events to its queue (`tmail_app_on_event`). `src/run.c` takes over the terminal and runs the loop.
+- **The mail servers** are asked by one PC of the house (`src/fetch.h`, `src/fetch*.c`; `src/request.c` is one change on one server), a job of ix's backend's. A window speaks to none (`src/asked.c`): what is done in it is a `tuimail.asked` record, or a `tuimail.pending-delete`, and what changes is heard by following the database's calls. A send cut off as the server took it is never sent again by itself.
 - **Sync and the store** (`src/store.c`, records on the house's log declared in `gen/records/records.proto`): per folder, UIDVALIDITY and a UID range of which every message is cached. Every request by UID carries the UIDVALIDITY it was made under and is refused under another. Deletes for good are kept until the server has made them. The archive (`TMAIL_ARCHIVE_FOLDER`, in `src/store.c`'s "the archive") is each account's folder no server has, seeded by the wad from the session's store but bulk mail, never synced, kept when an account is forgotten, searched by the house's word indexes on `Body`'s `text` (its words as the session's index held them, made by `src/app_archive.c` in the background once it's in) and on `Message`, and only read (`src/app_archive.c`). The SQLite cache tuimail kept before (`tuimail.db`) is imported at a start while it's there, read by `src/old_db.c` without SQLite, then renamed `tuimail.db.imported`.
 - **Changes and undo:** each key's or agent's change to mail is one row in `changes`, 30 days, at most 1000. `z` undoes the newest, `Z` lists them; undoing sets back only what the change changed, and moves back exactly what it moved.
 - **Reading and writing:** `src/mime.c` reads messages, `src/mail.c` sums them up and lays them out, `src/compose.c` and `src/mimewrite.c` write them, `src/composer.c` is the fields being typed.

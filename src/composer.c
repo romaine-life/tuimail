@@ -174,6 +174,7 @@ void tmail_composer_drop(struct tmail_composer *c) {
     buf_drop(&c->references);
     tmail_kept_drop(&c->replying);
     tmail_kept_drop(&c->draft_of);
+    tmail_kept_drop(&c->again);
     tmail_addrs_drop(&c->suggestions);
     *c = (struct tmail_composer){0};
 }

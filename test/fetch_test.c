@@ -2,12 +2,14 @@
 // mail servers on 127.0.0.1 (servers.h), with the backend of three of pcs.h. Each message comes once, whichever PC runs
 // the job; the archive's numbers hold with what the cluster's session kept loaded before the job and after; what is
 // asked on the PC that doesn't run it is made on the servers by the one that does; a refusal says why; a message that
-// may have been sent is never sent again; and the job ends within its second whatever it waits for. As ix has it, it is
-// off.
+// may have been sent is never sent again; and the job ends within its second whatever it waits for. The windows of two
+// PCs (app.h) show the same mail, and each what is done on the other. Given no servers, it does nothing.
 #include <house_backend_pc.h>
 #include <sqlite3.h>
 #include <test_harness.h>
 
+#include "../src/app.h"
+#include "../src/bring.h"
 #include "../src/fetch.h"
 #include "archived.h"
 #include "pcs.h"
@@ -178,15 +180,36 @@ static str letter(uint32_t n, const char *more) {
     return buf_str(&raw);
 }
 
-// raw as the cluster's session kept it, under its number, brought in as a birth's load does.
-static bool session_kept(uint32_t pc, uint32_t number, uint32_t n) {
-    struct tmail_store s = pcs_store(&pcs[pc]);
+#define SESSION_KEPT ((int64_t)1546509999)
+
+// Letter n as the cluster's session kept it, under its number, seen in folder.
+static struct archived_letter session_kept(uint32_t number, uint32_t n, const char *folder) {
     struct buf id;
     buf_init(&id, A);
     buf_format(&id, "letter-%u@example.org", n);
-    const struct tmail_rec_message m = {
-        .account = STR(ME), .uid = number, .date = 1546509600, .message_id = buf_str(&id), .subject = STR("Letter")};
-    return archived_bring(&s, m, letter(n, ""));
+    struct tmail_rec_message m = {.account = STR(ME),
+                                  .uid = number,
+                                  .date = 1546509600,
+                                  .message_id = buf_str(&id),
+                                  .subject = STR("Letter"),
+                                  .kept_at = SESSION_KEPT};
+    *(struct tmail_rec_archived_place *)lang_list_push(A, &tmail_rec_archived_place_desc, &m.archived) =
+        (struct tmail_rec_archived_place){
+            .folder = str_from(folder), .uidvalidity = 100, .uid = n, .seen_at = SESSION_KEPT};
+    return (struct archived_letter){.m = m, .raw = letter(n, "")};
+}
+
+// What it kept brought in as a birth's load does; how many records were put.
+static size_t session_loaded(uint32_t pc, const struct archived_letter *letters, size_t n) {
+    struct buf born;
+    buf_init(&born, A);
+    platform_path_join(&born, buf_str(&pcs[pc].dir), STR("born"));
+    archived_files(buf_str(&born), letters, n);
+    struct tmail_store s = pcs_store(&pcs[pc]);
+    size_t put = 0;
+    struct error err;
+    pcs_must(tmail_born_over(&s.line, buf_str(&born), &put, &err), &err);
+    return put;
 }
 
 static struct lang_trio *pcs_begin(uint64_t seed) {
@@ -223,7 +246,7 @@ TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold)
     }
     (void)servers_deliver(s, "INBOX", letter(4, "List-Unsubscribe: <https://example.org/off>\r\n"));
     // The session kept the first, and that much was loaded before the job began.
-    CHECK(session_kept(0, 7, 1));
+    CHECK_EQ(session_loaded(0, (struct archived_letter[]){session_kept(7, 1, "INBOX")}, 1), 2U);
 
     job_begins(&jobs[0], &lines[0], &servers);
     COMES(row(1, "INBOX", 1).kept_as == 7);
@@ -261,8 +284,20 @@ TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold)
     CHECK_EQ(atomic_load(&s->bodies), 4);
     CHECK_EQ(archive_len(0), 5U);
 
-    // The rest of what the session kept, loaded with the job running: its own numbers, and ix's as they were.
-    CHECK(session_kept(0, 8, 9) && session_kept(1, 9, 2));
+    // All the session kept, loaded with the job running: what is new under its own numbers, and what ix has by then
+    // once, under ix's, with where the session saw it.
+    const struct archived_letter all[] = {
+        session_kept(7, 1, "INBOX"), session_kept(8, 9, "Old"), session_kept(9, 2, "Old"), session_kept(10, 3, "INBOX")};
+    CHECK_EQ(session_loaded(1, all, 4), 2U);
+    CHECK_EQ(archive_len(0), 6U);
+    CHECK(row(0, TMAIL_ARCHIVE_FOLDER, 9).uid == 0 && row(0, TMAIL_ARCHIVE_FOLDER, 10).uid == 0);
+    const struct tmail_rec_message two = row(0, TMAIL_ARCHIVE_FOLDER, second);
+    CHECK(two.kept_at == SESSION_KEPT && two.archived.len == 2 && str_eq(two.archived.items[0].folder, STR("Old")) &&
+          str_eq(two.archived.items[1].folder, STR("INBOX")));
+    const struct tmail_rec_message three = row(0, TMAIL_ARCHIVE_FOLDER, third);
+    CHECK(three.archived.len == 1 && three.archived.items[0].seen_at == SESSION_KEPT &&
+          three.archived.items[0].gone_at != 0);
+    CHECK_EQ(session_loaded(0, all, 4), 0U); // again: nothing
     CHECK_EQ(row(0, "INBOX", 2).kept_as, second);
     CHECK(str_eq(whole(0, TMAIL_ARCHIVE_FOLDER, second), letter(2, "")) &&
           str_eq(whole(0, TMAIL_ARCHIVE_FOLDER, 8), letter(9, "")));
@@ -437,6 +472,146 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     pcs_end(t);
 }
 
+// ---- the windows
+
+// A PC's tuimail, with the made-up account, told of changes by the database.
+static void window_begins(struct tmail_app *w, uint32_t pc, struct made_up *ports) {
+    struct tmail_accounts accounts = {0};
+    struct error err;
+    pcs_must(made_up_accounts(ports, &accounts, &err), &err);
+    struct tmail_store store = pcs_store(&pcs[pc]);
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, alloc_heap());
+    tmail_app_init(w, alloc_heap(), &store, &settings, accounts.items, 1, false, nullptr, false);
+    tmail_accounts_drop(&accounts);
+    tmail_app_follow(w);
+}
+
+static void windows_turn(struct tmail_app w[2]) {
+    for (size_t i = 0; i < 2; i++) {
+        while (tmail_app_wait_event(&w[i], 5)) {
+        }
+    }
+}
+
+// Waits up to 30 s for x, the windows w at work.
+#define SHOWS(x)                                                                                                       \
+    do {                                                                                                               \
+        for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+            windows_turn(w);                                                                                           \
+            a_moment(10);                                                                                              \
+        }                                                                                                              \
+        CHECK(x);                                                                                                      \
+    } while (0)
+
+static const struct tmail_item *shown(const struct tmail_app *w, uint32_t uid) {
+    for (size_t i = 0; i < w->items.len; i++) {
+        if (w->items.items[i].message.uid == uid) {
+            return &w->items.items[i];
+        }
+    }
+    return nullptr;
+}
+
+static bool says(const struct tmail_app *w, const char *text) {
+    return w->has_status && servers_has(buf_str(&w->status.text), text);
+}
+
+static void press(struct tmail_app *w, struct tui_key_code key) { tmail_app_on_key(w, tui_key_new(key, 0)); }
+
+TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) {
+    struct lang_trio *t = pcs_begin(103);
+    struct servers *s = servers_new();
+    struct made_up ports = {s->imap_port, s->smtp_port};
+    const struct tmail_fetch_servers servers = {
+        .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
+    const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
+    for (uint32_t n = 1; n <= 4; n++) {
+        (void)servers_deliver(s, "INBOX", letter(n, ""));
+    }
+    struct tmail_app w[2];
+    window_begins(&w[0], 0, &ports);
+    window_begins(&w[1], 1, &ports);
+    job_begins(&jobs[0], &lines[0], &servers);
+    SHOWS(w[0].items.len == 4 && w[1].items.len == 4 && shown(&w[1], 1) != nullptr);
+    SHOWS(w[0].accounts.items[0].state.kind == tmail_state_online &&
+          w[1].accounts.items[0].state.kind == tmail_state_online);
+
+    // A star in the first, seen in the second and on the server.
+    const struct tmail_key one = {.account = 0, .folder = w[0].items.items[0].message.folder, .uid = 1};
+    CHECK(tmail_app_set_flag(&w[0], &one, 1, tmail_flag_flagged, true) && shown(&w[0], 1)->message.flags.flagged);
+    SHOWS(shown(&w[1], 1)->message.flags.flagged && servers_look(s, "INBOX", 1).flagged);
+    SHOWS(w[0].accounts.items[0].waiting == 0);
+    // New mail, in both.
+    (void)servers_deliver(s, "INBOX", letter(5, ""));
+    SHOWS(shown(&w[0], 5) != nullptr && shown(&w[1], 5) != nullptr);
+
+    // Deleted for good in the second while no PC fetches: gone from both, and from the server once one does.
+    CHECK(job_ends(&jobs[0]));
+    const uint32_t two = 2;
+    tmail_app_delete_forever(&w[1], 0, STR("INBOX"), &two, 1);
+    SHOWS(shown(&w[0], 2) == nullptr && shown(&w[1], 2) == nullptr);
+    SHOWS(w[1].accounts.items[0].waiting == 1);
+    CHECK_EQ(servers_look(s, "INBOX", 2).uid, 2U);
+    job_begins(&jobs[1], &lines[1], &servers);
+    SHOWS(servers_look(s, "INBOX", 2).uid == 0 && w[0].accounts.items[0].waiting == 0);
+
+    // Refused: both say why, and the message is back in the list.
+    atomic_store(&s->refuses, true);
+    const uint32_t three = 3;
+    tmail_app_move_messages(&w[0], 0, STR("INBOX"), &three, 1, STR("Boat"));
+    CHECK(shown(&w[0], 3) == nullptr);
+    SHOWS(tmail_app_not_done(&w[0]) == 1 && tmail_app_not_done(&w[1]) == 1);
+    CHECK(says(&w[0], "Not moved to Boat, 1 message in Inbox") && says(&w[0], "read-only today"));
+    CHECK(says(&w[1], "read-only today"));
+    SHOWS(shown(&w[0], 3) != nullptr && shown(&w[1], 3) != nullptr);
+    atomic_store(&s->refuses, false);
+    // Taken off the list in one, off in both.
+    tmail_app_pick_not_done(&w[1]);
+    CHECK(w[1].picker != nullptr && w[1].picker->items.len == 1);
+    press(&w[1], tui_char('d'));
+    SHOWS(tmail_app_not_done(&w[0]) == 0 && tmail_app_not_done(&w[1]) == 0);
+
+    // The connection lost as the server took a message: it may have gone, both say. Its text is opened in the second,
+    // and sent again by him alone.
+    str to[] = {STR("ann@example.org")};
+    atomic_store(&s->cuts, true);
+    (void)asks_with(0,
+                    (struct tmail_rec_asked){.at = (platform_unix_ms() / 1000) - 120, // it is looked for no longer
+                                             .kind = STR("send"),
+                                             .to = STR("Sent"),
+                                             .from = STR(ME),
+                                             .recipients = {to, 1},
+                                             .message_id = STR("letter-30@example.org")},
+                    STR("From: you@example.org\r\nTo: ann@example.org\r\nMessage-ID: <letter-30@example.org>\r\n"
+                        "Subject: The boat\r\n\r\nIt is at pier 30.\r\n"));
+    SHOWS(says(&w[0], "may have been sent") && says(&w[1], "may have been sent"));
+    atomic_store(&s->cuts, false);
+    CHECK_EQ(atomic_load(&s->taken), 1);
+    tmail_app_pick_not_done(&w[1]);
+    CHECK(w[1].picker != nullptr);
+    press(&w[1], tui_key_code(tui_key_enter));
+    SHOWS(w[1].composer != nullptr);
+    CHECK(w[1].composer->again.has);
+    tmail_app_send_message(&w[1], false, 0);
+    if (w[1].confirm != nullptr) {
+        w[1].confirm_at = 0;
+        press(&w[1], tui_char('y'));
+    }
+    SHOWS(w[1].composer == nullptr && atomic_load(&s->taken) == 2);
+    SHOWS(tmail_app_not_done(&w[0]) == 0 && tmail_app_not_done(&w[1]) == 0);
+    SHOWS(servers_count(s, "Sent") == 1);
+    platform_mutex_lock(&s->mu);
+    CHECK(servers_has(buf_str(&s->sent), "It is at pier 30."));
+    platform_mutex_unlock(&s->mu);
+
+    tmail_app_drop(&w[0]);
+    tmail_app_drop(&w[1]);
+    CHECK(job_ends(&jobs[1]));
+    servers_free(s);
+    pcs_end(t);
+}
+
 // ---- signed in again
 
 static struct tmail_credentials *signs_in; // the account's, for the test to give it its password
@@ -522,9 +697,9 @@ static const char src_here[] = {
 #embed "../src/here.c"
 };
 
-TEST(as_ix_runs_it_it_is_given_no_servers_and_does_nothing) {
+TEST(as_ix_runs_it_it_has_the_houses_servers_and_given_none_it_does_nothing) {
     const str here = {src_here, sizeof src_here};
-    EXPECT(str_find(here, STR(".servers = nullptr,")) < here.len);
+    EXPECT(str_find(here, STR(".servers = &tmail_house_servers,")) < here.len);
     atomic_int asked_of = 0;
     const struct lang_line away = lang_line_to((struct lang_carrier){.carry = carry_never, .ctx = &asked_of});
     job_begins(&jobs[0], &away, nullptr);

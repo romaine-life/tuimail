@@ -1,8 +1,7 @@
 // The job that fetches the mail, as ix runs it on this PC while the backend gives it to it (house_backend_pc.h's jobs).
 //
-// IT IS OFF: it is given no servers, so it signs in nowhere and reaches nobody. The mail is the cluster's session's and
-// each window's own. Turning it on is that one line, &tmail_house_servers in nullptr's place (README.md, "Fetched once
-// for the house").
+// IT IS ON: it signs in to the house's accounts, and no window does. With nullptr in &tmail_house_servers' place it
+// signs in nowhere and reaches nobody, and the windows show what is there (README.md, "Fetched once for the house").
 #include <house_backend_pc.h>
 
 #include "fetch.h"
@@ -14,7 +13,7 @@ static bool holds(void *ctx, uint64_t *until_ms) {
 
 enum status tmail_job_here(struct error *err) {
     const struct tmail_fetch_options options = {
-        .servers = nullptr,
+        .servers = &tmail_house_servers,
         .may = holds,
     };
     // The process's: it is never let go.

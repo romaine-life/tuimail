@@ -611,6 +611,14 @@ static str ui_hints(const struct tmail_app *app) {
 static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
     const struct tmail_app *app = u->app;
     const struct tmail_colors *c = &app->colors;
+    size_t not_done = tmail_app_not_done(app);
+    if (not_done > 0) {
+        struct buf text;
+        buf_init(&text, u->a);
+        buf_format(&text, " %zu not done · E ", not_done);
+        *out = tui_span_styled(tmail_ui_keep_buf(u, &text), tmail_ui_fg(c->red));
+        return true;
+    }
     size_t first = app->place.all_inboxes ? 0 : app->place.account;
     size_t end = app->place.all_inboxes ? app->accounts.len : app->place.account + 1;
     for (size_t i = first; i < end && i < app->accounts.len; i++) {
@@ -626,7 +634,7 @@ static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
         buf_init(&text, u->a);
         struct tui_color color = c->dim;
         if (a->state.kind == tmail_state_need_password) {
-            buf_format(&text, " %.*s: password needed · P ", (int)name.len, (const char *)name.ptr);
+            buf_format(&text, " %.*s: sign in · P ", (int)name.len, (const char *)name.ptr);
             color = c->warning;
         } else if (a->state.kind == tmail_state_offline) {
             buf_format(&text, " %.*s %.*s offline ", (int)app->icons.offline.len, app->icons.offline.ptr,
@@ -634,6 +642,10 @@ static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
             color = c->red;
         } else if (a->syncing.len > 0) {
             buf_format(&text, " %.*s checking ", (int)app->icons.loading.len, app->icons.loading.ptr);
+        } else if (a->waiting > 0) {
+            buf_put_byte(&text, ' ');
+            tmail_plural(a->waiting, STR("change"), &text);
+            buf_put(&text, a->waiting == 1 ? STR(" waits ") : STR(" wait "));
         }
         buf_drop(&name);
         if (text.len > 0) {
@@ -784,6 +796,9 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
     case tmail_picker_changes:
         hint = STR(" `Enter` undo · `Esc` close ");
         break;
+    case tmail_picker_not_done:
+        hint = STR(" `Enter` its text, or all of why · `d` take it off · `Esc` close ");
+        break;
     case tmail_picker_archive:
         hint = STR(" `Enter` read · `Esc` close ");
         break;
@@ -904,13 +919,6 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         tmail_plural(confirm->uids.len, STR("message"), &text);
         buf_put(&text, STR(" will go to Trash."));
         hint = STR(" `y` move · any other key keeps them ");
-        break;
-    case tmail_confirm_quit:
-        title = STR(" Quit? ");
-        tmail_plural(confirm->waiting, STR("change"), &text);
-        buf_put(&text, STR(" haven't reached the server yet (it's offline or busy). Quit anyway, and they're "
-                           "lost? Deletes for good are made at the next start."));
-        hint = STR(" `y` quit · any other key stays ");
         break;
     case tmail_confirm_agent: {
         const struct tmail_app_question *ask = nullptr;

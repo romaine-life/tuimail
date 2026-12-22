@@ -368,7 +368,6 @@ enum tmail_fetch_end tmail_fetch_check(struct tmail_fetch_account *a, struct tma
     struct tmail_err err;
     if (end == tmail_fetch_more && tmail_imap_search(&a->im, STR("UNSEEN"), &unseen, &err) != status_ok) {
         end = tmail_fetch_failed(&err);
-        unseen.len = f->unread;
     }
     if (end == tmail_fetch_more && ((uint32_t)unseen.len != f->unread || exists != f->total)) {
         f->unread = (uint32_t)unseen.len;

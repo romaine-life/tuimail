@@ -56,9 +56,7 @@ struct tmail_fetch_account {
     struct tmail_conn *conns[TMAIL_FETCH_CONNS];
     // The thread's own from here on.
     struct tmail_store store;
-    struct tmail_gate *gate; // what tmail_imap_handle says of a request, kept in got
-    struct tmail_event got;
-    bool has_got;
+    struct tmail_made got; // of what was asked last
     struct tmail_imap im;
     bool up;
     bool waits;   // the inbox's wait has its thread

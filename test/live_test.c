@@ -20,6 +20,8 @@
 #include "platform/text.h"
 #include "platform/thread.h"
 
+#include "retry.h"
+
 #define A alloc_heap()
 // How long one thing asked of the server may take (live.rs's next: 20 s).
 #define LIVE_WAIT_MS 20'000u
@@ -90,194 +92,50 @@ static void live_account(struct tmail_account *account, const char *user, str ce
     buf_drop(&text);
 }
 
-// --- A worker and what it says ------------------------------------------------------------------------
+// --- Signed in ------------------------------------------------------------------------------------------
 
 struct live {
     struct tmail_account account;
-    struct platform_queue *events; // struct tmail_event
-    struct tmail_worker *w;
+    struct tmail_credentials *creds;
+    struct netclient_tls_trust *trust;
+    struct tmail_endpoint incoming;
+    struct tmail_endpoint smtp;
 };
 
-static void live_to_events(void *self, struct tmail_event *e) {
-    struct platform_queue *q = self;
-    if (!platform_queue_send(q, e)) {
-        tmail_event_drop(e);
+// Says why something the test needs failed, if it did.
+static bool live_ok(enum status s, const char *what, const struct tmail_err *err) {
+    if (s != status_ok) {
+        fprintf(stderr, "%s: %s\n", what, err->e.text);
     }
+    return s == status_ok;
 }
 
-// Starts the account's worker (account filled first), signing in with secret.
-static bool live_start(struct live *l, str secret) {
-    l->events = platform_queue_new(A, sizeof(struct tmail_event));
-    l->w = nullptr;
+static bool live_start(struct live *l, const char *user, str cert, str secret) {
+    *l = (struct live){0};
+    live_account(&l->account, user, cert);
     struct tmail_err err;
-    struct netclient_tls_trust *trust = nullptr;
-    if (tmail_tls_trust(buf_str(&l->account.certificate.value), &trust, &err) != status_ok) {
-        fprintf(stderr, "GreenMail's certificate: %s\n", err.e.text);
+    if (!live_ok(tmail_tls_trust(cert, &l->trust, &err), "GreenMail's certificate", &err)) {
         return false;
     }
-    struct tmail_credentials *creds = tmail_credentials_new(&l->account, false);
-    tmail_credentials_set(creds, secret);
-    bool ok = tmail_worker_spawn(creds, trust, (struct tmail_sink){.self = l->events, .event = live_to_events}, &l->w,
-                                 &err) == status_ok;
-    if (!ok) {
-        fprintf(stderr, "starting the worker: %s\n", err.e.text);
-        l->w = nullptr;
-    }
-    tmail_credentials_unref(creds);
-    return ok;
+    l->creds = tmail_credentials_new(&l->account, false);
+    tmail_credentials_set(l->creds, secret);
+    l->incoming = (struct tmail_endpoint){.host = buf_str(&l->account.host),
+                                          .port = l->account.port.value,
+                                          .security = l->account.security,
+                                          .trust = l->trust};
+    l->smtp = (struct tmail_endpoint){.host = buf_str(&l->account.smtp_host),
+                                      .port = l->account.smtp_port.value,
+                                      .security = l->account.smtp_security,
+                                      .trust = l->trust};
+    return true;
 }
 
-static void live_stop(struct live *l) {
-    if (l->w != nullptr) {
-        tmail_worker_stop(l->w);
-        l->w = nullptr;
-    }
-}
-
-// Once every worker is stopped and their threads have ended.
 static void live_drop(struct live *l) {
-    struct tmail_event e;
-    while (platform_queue_try_recv(l->events, &e)) {
-        tmail_event_drop(&e);
+    if (l->creds != nullptr) {
+        tmail_credentials_unref(l->creds);
     }
-    platform_queue_unref(l->events);
+    netclient_tls_trust_free(l->trust);
     decl_drop(&tmail_account_decl, &l->account);
-}
-
-// The next event of kind (about folder, when one is named), skipping others, within ms; a failure
-// fails the test, as live.rs's next panics.
-static bool live_next_within(struct live *l, enum tmail_event_kind kind, const char *folder, uint64_t ms,
-                             struct tmail_event *out) {
-    uint64_t end = platform_timer_ms() + ms;
-    for (;;) {
-        uint64_t now = platform_timer_ms();
-        if (now >= end || platform_queue_recv_ms(l->events, out, end - now) != platform_recv_got) {
-            fprintf(stderr, "no event %d%s%s in time\n", (int)kind, folder != nullptr ? " about " : "",
-                    folder != nullptr ? folder : "");
-            return false;
-        }
-        if (out->kind == tmail_event_failed) {
-            fprintf(stderr, "%.*s: %.*s\n", (int)out->what.len, out->what.ptr, (int)out->error.len, out->error.ptr);
-            tmail_event_drop(out);
-            return false;
-        }
-        // A check says its folder with what it found.
-        str about = out->kind == tmail_event_synced ? buf_str(&out->synced.folder) : buf_str(&out->folder);
-        if (out->kind == kind && (folder == nullptr || str_eq(about, str_from(folder)))) {
-            return true;
-        }
-        tmail_event_drop(out);
-    }
-}
-
-static bool live_next(struct live *l, enum tmail_event_kind kind, const char *folder, struct tmail_event *out) {
-    return live_next_within(l, kind, folder, LIVE_WAIT_MS, out);
-}
-
-// The next state of kind, skipping everything else, within ms; a failure on the way fails the test
-// when failing says so (live.rs's wait for Offline panics on one; its wait for NeedPassword doesn't).
-static bool live_state_within(struct live *l, enum tmail_state_kind kind, uint64_t ms, bool failing, bool *refused) {
-    uint64_t end = platform_timer_ms() + ms;
-    for (;;) {
-        uint64_t now = platform_timer_ms();
-        struct tmail_event e;
-        if (now >= end || platform_queue_recv_ms(l->events, &e, end - now) != platform_recv_got) {
-            fprintf(stderr, "the worker wasn't %d in time\n", (int)kind);
-            return false;
-        }
-        if (failing && e.kind == tmail_event_failed) {
-            fprintf(stderr, "%.*s: %.*s\n", (int)e.what.len, e.what.ptr, (int)e.error.len, e.error.ptr);
-            tmail_event_drop(&e);
-            return false;
-        }
-        bool found = e.kind == tmail_event_state && e.state.kind == kind;
-        if (found && refused != nullptr) {
-            *refused = e.state.refused;
-        }
-        tmail_event_drop(&e);
-        if (found) {
-            return true;
-        }
-    }
-}
-
-// --- What's asked of it -------------------------------------------------------------------------------
-
-static void live_ask_folders(struct live *l) {
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_folders, A);
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_sync(struct live *l, const char *folder, struct tmail_known known, uint32_t count) {
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_sync, A);
-    buf_put(&r.folder, str_from(folder));
-    r.known = known;
-    r.count = count;
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_body(struct live *l, uint32_t uidvalidity, uint32_t uid) {
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_body, A);
-    buf_put(&r.folder, STR("INBOX"));
-    r.uidvalidity = uidvalidity;
-    r.uid = uid;
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_on(struct live *l, enum tmail_request_kind kind, const char *folder, uint32_t uidvalidity,
-                        const uint32_t *uids, size_t n, struct tmail_request *r) {
-    tmail_request_init(r, kind, A);
-    buf_put(&r->folder, str_from(folder));
-    r->uidvalidity = uidvalidity;
-    for (size_t i = 0; i < n; i++) {
-        *DECL_PUSH(r->uids, A) = uids[i];
-    }
-    (void)l;
-}
-
-static void live_ask_flag(struct live *l, uint32_t uidvalidity, uint32_t uid) {
-    struct tmail_request r;
-    live_ask_on(l, tmail_request_flag, "INBOX", uidvalidity, &uid, 1, &r);
-    r.flag = tmail_flag_flagged;
-    r.on = true;
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_tag(struct live *l, uint32_t uidvalidity, uint32_t uid, const char *tag, bool on) {
-    struct tmail_request r;
-    live_ask_on(l, tmail_request_tag, "INBOX", uidvalidity, &uid, 1, &r);
-    buf_put(&r.tag, str_from(tag));
-    r.on = on;
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_move(struct live *l, uint32_t uidvalidity, uint32_t uid, const char *to) {
-    struct tmail_request r;
-    live_ask_on(l, tmail_request_move, "INBOX", uidvalidity, &uid, 1, &r);
-    buf_put(&r.to, str_from(to));
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_search(struct live *l, str query) {
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_search, A);
-    buf_put(&r.folder, STR("INBOX"));
-    buf_put(&r.query, query);
-    tmail_worker_ask(l->w, &r);
-}
-
-static void live_ask_append(struct live *l, const char *folder, str raw, bool seen, uint64_t id) {
-    struct tmail_request r;
-    tmail_request_init(&r, tmail_request_append, A);
-    buf_put(&r.folder, str_from(folder));
-    buf_put(&r.raw, raw);
-    r.flags.seen = seen;
-    r.id = id;
-    r.retry = false;
-    tmail_worker_ask(l->w, &r);
 }
 
 // A message from from to to, its subject and a body naming it, sent as tuimail sends.
@@ -290,29 +148,25 @@ static bool live_send(struct live *from, const char *to, str subject) {
                (int)subject.len, subject.ptr);
     struct buf id;
     buf_init(&id, A);
-    struct error err;
-    struct tmail_built built;
-    bool ok = tmail_new_message_id(buf_str(&from->account.email), &id, &err) == status_ok;
-    if (ok) {
-        ok = tmail_build(&draft, &from->account, buf_str(&id), platform_unix_ms() / 1000, false, &built, A, &err) ==
-             status_ok;
-        if (ok) {
-            enum : size_t { MAX_RCPTS = 8 };
-            str rcpts[MAX_RCPTS];
-            size_t n = 0;
-            for (size_t i = 0; i < built.rcpts.len && n < MAX_RCPTS; i++) {
-                rcpts[n++] = buf_str(&built.rcpts.items[i]);
-            }
-            struct tmail_err terr;
-            ok = tmail_worker_send(from->w, buf_str(&built.from), rcpts, n, buf_str(&built.raw), &terr) == status_ok;
-            if (!ok) {
-                fprintf(stderr, "sending: %s\n", terr.e.text);
-            }
-        }
-        tmail_built_drop(&built);
+    struct error e;
+    struct tmail_err err;
+    struct tmail_built built = {0};
+    bool made = tmail_new_message_id(buf_str(&from->account.email), &id, &e) == status_ok &&
+                tmail_build(&draft, &from->account, buf_str(&id), platform_unix_ms() / 1000, false, &built, A, &e) ==
+                    status_ok;
+    bool ok = made && built.rcpts.len == 1;
+    struct tmail_smtp s;
+    if (ok && live_ok(tmail_smtp_login_with(from->creds, &from->smtp, &s, &err), "signing in to send", &err)) {
+        str rcpt = buf_str(&built.rcpts.items[0]);
+        ok = live_ok(tmail_smtp_send_mail(&s, buf_str(&built.from), &rcpt, 1, buf_str(&built.raw), &err), "sending",
+                     &err);
+        (void)tmail_smtp_quit(&s, &err);
+        tmail_smtp_drop(&s);
+    } else {
+        ok = false;
     }
-    if (!ok) {
-        fprintf(stderr, "building the message: %s\n", err.text);
+    if (made) {
+        tmail_built_drop(&built);
     }
     buf_drop(&id);
     tmail_draft_drop(&draft);
@@ -327,524 +181,253 @@ static void live_unique(const char *what, struct buf *out) {
     buf_format(out, "%s-%llx", what, (unsigned long long)n);
 }
 
-static const struct tmail_header *live_titled(const struct tmail_headers *list, str subject) {
-    for (size_t i = 0; i < list->len; i++) {
+// --- What a folder has ----------------------------------------------------------------------------------
+
+// The headers of everything in folder, which stays selected; its UIDVALIDITY.
+static uint32_t live_headers(struct tmail_imap *im, const char *folder, struct tmail_headers *out) {
+    struct tmail_err err;
+    struct tmail_imap_selected selected;
+    if (!live_ok(tmail_imap_select(im, str_from(folder), &selected, &err), "opening a folder", &err)) {
+        return 0;
+    }
+    uint32_t uidvalidity = selected.uidvalidity;
+    tmail_imap_selected_drop(&selected);
+    struct tmail_u32s uids = {0};
+    if (live_ok(tmail_imap_search(im, STR("ALL"), &uids, &err), "searching", &err) && uids.len > 0) {
+        (void)live_ok(tmail_imap_headers(im, uids.items, uids.len, out, &err), "headers", &err);
+    }
+    tmail_u32s_drop(&uids);
+    return uidvalidity;
+}
+
+static size_t live_titled(const struct tmail_headers *list, str subject, uint32_t *uids, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; i < list->len && n < cap; i++) {
         if (str_eq(buf_str(&list->items[i].summary.subject), subject)) {
-            return &list->items[i];
+            uids[n++] = list->items[i].uid;
         }
     }
-    return nullptr;
+    return n;
 }
 
-static const struct tmail_flags *live_flags_of(const struct tmail_synced *s, uint32_t uid) {
-    for (size_t i = 0; i < s->flags.len; i++) {
-        if (s->flags.items[i].uid == uid) {
-            return &s->flags.items[i].flags;
-        }
-    }
-    return nullptr;
-}
-
-// The tags uid has after a check of INBOX from known.
-static bool live_tags_are(struct live *bob, struct tmail_known known, uint32_t uid, const char *const *tags,
-                          size_t n) {
-    live_ask_sync(bob, "INBOX", known, 100);
-    struct tmail_event e;
-    if (!live_next(bob, tmail_event_synced, nullptr, &e)) {
-        return false;
-    }
-    const struct tmail_flags *flags = live_flags_of(&e.synced, uid);
-    bool same = flags != nullptr && flags->tags.len == n;
+// The flags of uid in the selected folder are flagged, not seen, and these tags.
+static bool live_flags_are(struct tmail_imap *im, uint32_t uid, const char *const *tags, size_t n) {
+    struct tmail_uid_flags_list list = {0};
+    struct tmail_err err;
+    bool same = live_ok(tmail_imap_flags(im, uid, uid, &list, &err), "flags", &err) && list.len == 1 &&
+                list.items[0].flags.flagged && !list.items[0].flags.seen && list.items[0].flags.tags.len == n;
     for (size_t i = 0; same && i < n; i++) {
-        same = str_eq(buf_str(&flags->tags.items[i]), str_from(tags[i]));
+        same = str_eq(buf_str(&list.items[0].flags.tags.items[i]), str_from(tags[i]));
     }
-    tmail_event_drop(&e);
+    tmail_uid_flags_list_drop(&list);
     return same;
 }
 
-// The UIDs a search of INBOX for query finds.
-static bool live_search(struct live *bob, str query, uint32_t *uids, size_t cap, size_t *n) {
-    live_ask_search(bob, query);
-    struct tmail_event e;
-    *n = 0;
-    if (!live_next(bob, tmail_event_searched, nullptr, &e)) {
-        return false;
-    }
-    for (size_t i = 0; i < e.headers.len && *n < cap; i++) {
-        uids[(*n)++] = e.headers.items[i].uid;
-    }
-    bool all = e.headers.len <= cap;
-    tmail_event_drop(&e);
-    return all;
-}
+// --- What is asked of it -------------------------------------------------------------------------------
 
-// --- live_imap_sync_read_flag_move_search_and_idle ----------------------------------------------------
-
-// What the first check of INBOX found of the message sent.
-struct live_sent {
-    struct tmail_known known;
-    uint32_t uid;
-    uint32_t size;
-    struct buf message_id;
-};
-
-static bool live_first_check(struct live *bob, str subject, struct live_sent *out) {
-    live_ask_sync(bob, "INBOX", (struct tmail_known){0}, 100);
-    struct tmail_event e;
-    if (!live_next(bob, tmail_event_synced, nullptr, &e)) {
-        return false;
-    }
-    const struct tmail_header *h = live_titled(&e.synced.new_headers, subject);
-    CHECK(h != nullptr);
-    if (h != nullptr) {
-        CHECK(str_eq(buf_str(&h->summary.from.addr), STR("alice@example.com")));
-        CHECK(str_eq(buf_str(&h->summary.from.name), STR("alice Tester")));
-        CHECK(!h->flags.seen);
-        CHECK(e.synced.uidvalidity > 0 && e.synced.high >= h->uid);
-        out->uid = h->uid;
-        out->size = h->size;
-        buf_put(&out->message_id, buf_str(&h->summary.message_id));
-    }
-    out->known = (struct tmail_known){.uidvalidity = e.synced.uidvalidity, .low = e.synced.low, .high = e.synced.high};
-    tmail_event_drop(&e);
-    return h != nullptr;
-}
-
-// Moved to Archive, found there by its Message-ID and size and moved back (one not there is said to
-// be missing), and a second time nothing's there; then to Archive again under its new UID.
-static void live_moves_and_undoes(struct live *bob, const struct live_sent *sent, str subject) {
-    live_ask_move(bob, sent->known.uidvalidity, sent->uid, "Archive");
-    struct tmail_event e;
-    uint32_t to_uidvalidity = 0;
-    uint32_t floor = 0;
-    if (live_next(bob, tmail_event_moved, nullptr, &e)) {
-        to_uidvalidity = e.to_uidvalidity;
-        floor = e.floor;
-        tmail_event_drop(&e);
-    }
-    CHECK(to_uidvalidity != 0 && floor != 0);
-    if (live_next(bob, tmail_event_done, "Archive", &e)) {
-        tmail_event_drop(&e);
-    }
-    CHECK(sent->message_id.len > 0);
-    const size_t expected[] = {1, 0};
-    for (size_t round = 0; round < 2; round++) {
-        struct tmail_request r;
-        tmail_request_init(&r, tmail_request_move_back, A);
-        buf_put(&r.folder, STR("Archive"));
-        r.uidvalidity = to_uidvalidity;
-        r.floor = floor;
-        buf_put(&r.to, STR("INBOX"));
-        struct tmail_moved_id *m = DECL_PUSH(r.moved, A);
-        buf_init(&m->id, A);
-        buf_put(&m->id, buf_str(&sent->message_id));
-        m->size = sent->size;
-        m = DECL_PUSH(r.moved, A);
-        buf_init(&m->id, A);
-        buf_put(&m->id, STR("nowhere@example.com"));
-        m->size = 0;
-        tmail_worker_ask(bob->w, &r);
-        if (live_next(bob, tmail_event_moved_back, nullptr, &e)) {
-            CHECK(e.uids.len == expected[round] && e.count == 2);
-            tmail_event_drop(&e);
-        } else {
-            CHECK(false);
-        }
-    }
-    uint32_t back[4];
-    size_t n = 0;
-    CHECK(live_search(bob, subject, back, 4, &n) && n == 1);
-    if (n == 1) {
-        live_ask_move(bob, sent->known.uidvalidity, back[0], "Archive");
-        if (live_next(bob, tmail_event_done, "Archive", &e)) {
-            tmail_event_drop(&e);
-        } else {
-            CHECK(false);
-        }
+static void live_request(struct tmail_request *r, enum tmail_request_kind kind, const char *folder,
+                         uint32_t uidvalidity, const uint32_t *uids, size_t n) {
+    tmail_request_init(r, kind, A);
+    buf_put(&r->folder, str_from(folder));
+    r->uidvalidity = uidvalidity;
+    for (size_t i = 0; i < n; i++) {
+        *DECL_PUSH(r->uids, A) = uids[i];
     }
 }
 
-// Appended to Archive (seen) and to a folder that isn't there, which is made for it; both copies in
-// Archive are then deleted for good.
-static void live_appends_and_deletes(struct live *bob, str raw, str subject) {
-    live_ask_append(bob, "Archive", raw, true, 7);
-    struct tmail_event e;
-    if (live_next(bob, tmail_event_appended, "Archive", &e)) {
-        CHECK(e.id == 7 && !e.failed);
-        tmail_event_drop(&e);
-    } else {
-        CHECK(false);
-    }
-    live_ask_append(bob, "Made by tuimail", raw, false, 8);
-    if (live_next(bob, tmail_event_appended, "Made by tuimail", &e)) {
-        CHECK(e.id == 8 && !e.failed); // the folder was made
-        tmail_event_drop(&e);
-    } else {
-        CHECK(false);
-    }
-    live_ask_sync(bob, "Archive", (struct tmail_known){0}, 100);
-    if (!live_next(bob, tmail_event_synced, "Archive", &e)) {
-        CHECK(false);
-        return;
-    }
-    uint32_t copies[4];
-    size_t n = 0;
-    bool any_seen = false;
-    for (size_t i = 0; i < e.synced.new_headers.len && n < 4; i++) {
-        const struct tmail_header *h = &e.synced.new_headers.items[i];
-        if (str_eq(buf_str(&h->summary.subject), subject)) {
-            copies[n++] = h->uid;
-            any_seen = any_seen || h->flags.seen;
-        }
-    }
-    CHECK(n == 2); // moved, and appended
-    CHECK(any_seen);
-    struct tmail_known known = {.uidvalidity = e.synced.uidvalidity, .low = e.synced.low, .high = e.synced.high};
-    tmail_event_drop(&e);
-    struct tmail_request r;
-    live_ask_on(bob, tmail_request_delete, "Archive", known.uidvalidity, copies, n, &r);
-    tmail_worker_ask(bob->w, &r);
-    live_ask_sync(bob, "Archive", known, 100);
-    if (live_next(bob, tmail_event_synced, "Archive", &e)) {
-        for (size_t i = 0; i < n; i++) {
-            CHECK(live_flags_of(&e.synced, copies[i]) == nullptr); // deleted for good
-        }
-        tmail_event_drop(&e);
-    } else {
-        CHECK(false);
-    }
-}
-
-static void live_imap_sync_read_flag_move_search_and_idle(str cert) {
-    struct live alice;
-    struct live bob;
-    live_account(&alice.account, "alice", cert);
-    live_account(&bob.account, "bob", cert);
-    bool started = live_start(&alice, STR("secret"));
-    started = live_start(&bob, STR("secret")) && started;
-    CHECK(started);
-
-    // A folder to move into, made directly.
-    struct tmail_imap im;
+// Asks r (dropped); out is the caller's when it's done.
+static bool live_do(struct tmail_imap *im, struct tmail_request *r, struct tmail_made *out) {
     struct tmail_err err;
-    if (started && tmail_imap_login_with(tmail_worker_credentials(bob.w), tmail_worker_incoming(bob.w), &im, &err) ==
-                       status_ok) {
-        (void)tmail_imap_create(&im, STR("Archive"), &err);
-        tmail_imap_logout(&im);
-    }
-
-    struct buf subject;
-    buf_init(&subject, A);
-    live_unique("hello", &subject);
-    struct live_sent sent = {0};
-    buf_init(&sent.message_id, A);
-    struct buf raw;
-    buf_init(&raw, A);
-    struct tmail_event e;
-    bool going = started && live_send(&alice, "bob@example.com", buf_str(&subject));
-    CHECK(going);
-
-    if (going) {
-        live_ask_folders(&bob);
-        going = live_next(&bob, tmail_event_folders, nullptr, &e);
-        CHECK(going);
-    }
-    if (going) {
-        bool inbox = false;
-        bool archive = false;
-        for (size_t i = 0; i < e.folders.len; i++) {
-            const struct tmail_folder *f = &e.folders.items[i];
-            inbox = inbox || (f->role == tmail_folder_inbox && f->total >= 1);
-            archive = archive || str_eq(buf_str(&f->name), STR("Archive"));
-        }
-        CHECK(inbox && archive);
-        tmail_event_drop(&e);
-        going = live_first_check(&bob, buf_str(&subject), &sent);
-    }
-
-    if (going) {
-        live_ask_body(&bob, sent.known.uidvalidity, sent.uid);
-        going = live_next(&bob, tmail_event_body, "INBOX", &e);
-        CHECK(going && e.uid == sent.uid && e.answer == tmail_answer_found);
-    }
-    if (going) {
-        buf_put(&raw, buf_str(&e.bytes));
-        tmail_event_drop(&e);
-        struct tmail_parsed parsed;
-        CHECK(tmail_parse(buf_str(&raw), &parsed, A));
-        struct buf said;
-        buf_init(&said, A);
-        buf_format(&said, "Body of %.*s.", (int)subject.len, subject.ptr);
-        CHECK(parsed.has_text && live_has(buf_str(&parsed.text), buf_str(&said)));
-        buf_drop(&said);
-        tmail_parsed_drop(&parsed);
-
-        // Flags set, then seen by the next check.
-        live_ask_flag(&bob, sent.known.uidvalidity, sent.uid);
-        live_ask_sync(&bob, "INBOX", sent.known, 100);
-        going = live_next(&bob, tmail_event_synced, nullptr, &e);
-        CHECK(going);
-    }
-    if (going) {
-        const struct tmail_flags *flags = live_flags_of(&e.synced, sent.uid);
-        CHECK(flags != nullptr && flags->flagged && !flags->seen); // PEEK didn't mark it read
-        tmail_event_drop(&e);
-
-        // Tags go on as keywords (one spelled in UTF-7), are read back as tags, are found by tag:,
-        // and come off.
-        live_ask_tag(&bob, sent.known.uidvalidity, sent.uid, "work", true);
-        live_ask_tag(&bob, sent.known.uidvalidity, sent.uid, "công_việc", true);
-        const char *const both[] = {"công_việc", "work"};
-        CHECK(live_tags_are(&bob, sent.known, sent.uid, both, 2));
-        uint32_t found[4];
-        size_t n = 0;
-        CHECK(live_search(&bob, STR("tag:work"), found, 4, &n) && n == 1 && found[0] == sent.uid);
-        live_ask_tag(&bob, sent.known.uidvalidity, sent.uid, "work", false);
-        const char *const one[] = {"công_việc"};
-        CHECK(live_tags_are(&bob, sent.known, sent.uid, one, 1));
-        CHECK(live_search(&bob, buf_str(&subject), found, 4, &n) && n == 1);
-
-        // New mail shows through IDLE without asking.
-        struct buf pushed;
-        buf_init(&pushed, A);
-        live_unique("pushed", &pushed);
-        CHECK(live_send(&alice, "bob@example.com", buf_str(&pushed)));
-        buf_drop(&pushed);
-        if (live_next(&bob, tmail_event_changed, "INBOX", &e)) {
-            tmail_event_drop(&e);
-        } else {
-            CHECK(false);
-        }
-
-        live_moves_and_undoes(&bob, &sent, buf_str(&subject));
-        live_appends_and_deletes(&bob, buf_str(&raw), buf_str(&subject));
-    }
-
-    buf_drop(&raw);
-    buf_drop(&sent.message_id);
-    buf_drop(&subject);
-    live_stop(&alice);
-    live_stop(&bob);
-    CHECK(tmail_workers_wait(LIVE_WAIT_MS));
-    live_drop(&alice);
-    live_drop(&bob);
-}
-
-// --- live_a_wrong_password_asks_again -----------------------------------------------------------------
-
-static void live_a_wrong_password_asks_again(str cert) {
-    struct live bob;
-    live_account(&bob.account, "bob", cert);
-    bool started = live_start(&bob, STR("wrong"));
-    CHECK(started);
-    if (started) {
-        live_ask_folders(&bob);
-        bool refused = false;
-        CHECK(live_state_within(&bob, tmail_state_need_password, LIVE_WAIT_MS, false, &refused) && refused);
-    }
-    live_stop(&bob);
-    CHECK(tmail_workers_wait(LIVE_WAIT_MS));
-    live_drop(&bob);
-}
-
-// --- live_a_change_made_offline_reaches_the_server_once_back ------------------------------------------
-
-// A TCP proxy on this computer to GreenMail's IMAP port that can be cut (every connection closed,
-// new ones refused) and restored, as live.rs's Proxy.
-enum : size_t { LIVE_PROXY_MAX = 16 };
-
-struct live_pump {
-    struct platform_stream from;
-    struct platform_stream to;
-};
-
-struct live_proxy {
-    struct platform_tcp_listener listener;
-    uint16_t port;
-    struct buf ip; // GreenMail's address, as the dial takes it
-    uint16_t to_port;
-    struct platform_mutex lock;
-    bool up;
-    size_t n;
-    struct platform_stream inbound[LIVE_PROXY_MAX];
-    struct platform_stream outbound[LIVE_PROXY_MAX];
-    struct live_pump pumps[2 * LIVE_PROXY_MAX];
-    struct platform_thread *threads[2 * LIVE_PROXY_MAX];
-    struct platform_thread *acceptor;
-};
-
-// Copies from one end to the other until either ends, then ends the other.
-static void live_pump_run(void *arg) {
-    struct live_pump *p = arg;
-    char chunk[16'384];
-    for (;;) {
-        size_t got = 0;
-        struct error err;
-        if (platform_stream_read(p->from, chunk, sizeof chunk, &got, &err) != status_ok || got == 0) {
-            break;
-        }
-        if (platform_stream_write_all(p->to, (str){chunk, got}, &err) != status_ok) {
-            break;
-        }
-    }
-    platform_stream_shutdown(p->to);
-    platform_stream_shutdown(p->from);
-}
-
-static void live_proxy_accept(void *arg) {
-    struct live_proxy *x = arg;
-    for (;;) {
-        struct platform_stream in;
-        struct error err;
-        if (platform_tcp_accept(&x->listener, &in, &err) != status_ok) {
-            return;
-        }
-        platform_mutex_lock(&x->lock);
-        struct platform_stream out;
-        enum platform_stream_failure why;
-        bool keep = x->up && x->n < LIVE_PROXY_MAX &&
-                    platform_tcp_dial(buf_str(&x->ip), x->to_port, 5'000, 0, &out, &why, &err) == status_ok;
-        if (!keep) {
-            platform_stream_close(&in);
-            platform_mutex_unlock(&x->lock);
-            continue;
-        }
-        size_t i = x->n;
-        x->inbound[i] = in;
-        x->outbound[i] = out;
-        x->pumps[2 * i] = (struct live_pump){.from = in, .to = out};
-        x->pumps[2 * i + 1] = (struct live_pump){.from = out, .to = in};
-        bool started = platform_thread_start(live_pump_run, &x->pumps[2 * i], 0, "pump in", &x->threads[2 * i], &err) ==
-                       status_ok;
-        CHECK(started);
-        bool back = started && platform_thread_start(live_pump_run, &x->pumps[2 * i + 1], 0, "pump out",
-                                                     &x->threads[2 * i + 1], &err) == status_ok;
-        CHECK(!started || back);
-        if (!started) {
-            x->threads[2 * i] = nullptr;
-        }
-        if (!back) {
-            x->threads[2 * i + 1] = nullptr;
-        }
-        x->n++;
-        platform_mutex_unlock(&x->lock);
-    }
-}
-
-static bool live_proxy_start(struct live_proxy *x, str host, uint16_t to_port) {
-    *x = (struct live_proxy){.to_port = to_port, .up = true};
-    buf_init(&x->ip, A);
-    platform_mutex_init(&x->lock);
-    struct platform_buf_list addresses;
-    platform_buf_list_init(&addresses, A);
-    enum platform_lookup_failure lookup;
-    struct error err;
-    bool ok = platform_net_lookup(host, &addresses, &lookup, &err) == status_ok && addresses.len > 0;
-    if (ok) {
-        buf_put(&x->ip, buf_str(&addresses.items[0]));
-    } else {
-        fprintf(stderr, "GreenMail's address: %s\n", err.text);
-    }
-    platform_buf_list_drop(&addresses);
-    bool in_use = false;
-    ok = ok && platform_tcp_listen(0, &x->listener, &x->port, &in_use, &err) == status_ok;
-    ok = ok && platform_thread_start(live_proxy_accept, x, 0, "proxy", &x->acceptor, &err) == status_ok;
+    bool ok = live_ok(tmail_imap_handle(im, r, out, &err), "a change", &err);
+    tmail_request_drop(r);
     return ok;
 }
 
-static void live_proxy_cut(struct live_proxy *x) {
-    platform_mutex_lock(&x->lock);
-    x->up = false;
-    for (size_t i = 0; i < x->n; i++) {
-        platform_stream_shutdown(x->inbound[i]);
-        platform_stream_shutdown(x->outbound[i]);
-    }
-    platform_mutex_unlock(&x->lock);
+static bool live_tag(struct tmail_imap *im, uint32_t uidvalidity, uint32_t uid, const char *tag, bool on) {
+    struct tmail_request r;
+    struct tmail_made made;
+    live_request(&r, tmail_request_tag, "INBOX", uidvalidity, &uid, 1);
+    buf_put(&r.tag, str_from(tag));
+    r.on = on;
+    return live_do(im, &r, &made);
 }
 
-static void live_proxy_restore(struct live_proxy *x) {
-    platform_mutex_lock(&x->lock);
-    x->up = true;
-    platform_mutex_unlock(&x->lock);
+static bool live_append(struct tmail_imap *im, const char *folder, str raw, bool seen) {
+    struct tmail_request r;
+    struct tmail_made made;
+    live_request(&r, tmail_request_append, folder, 0, nullptr, 0);
+    buf_put(&r.raw, raw);
+    r.flags.seen = seen;
+    return live_do(im, &r, &made);
 }
 
-static void live_proxy_stop(struct live_proxy *x) {
-    live_proxy_cut(x);
-    platform_tcp_listener_stop(&x->listener);
-    if (x->acceptor != nullptr) {
-        platform_thread_join(x->acceptor);
+// Moved to Archive, found there by its Message-ID and size and moved back, and a second time nothing's there.
+static void live_moves_and_undoes(struct tmail_imap *im, uint32_t uidvalidity, const struct tmail_header *h) {
+    struct tmail_request r;
+    struct tmail_made moved = {0};
+    live_request(&r, tmail_request_move, "INBOX", uidvalidity, &h->uid, 1);
+    buf_put(&r.to, STR("Archive"));
+    CHECK(live_do(im, &r, &moved) && moved.to_uidvalidity != 0 && moved.floor != 0);
+    for (size_t round = 0; round < 2; round++) {
+        struct tmail_made back = {0};
+        live_request(&r, tmail_request_move_back, "Archive", moved.to_uidvalidity, nullptr, 0);
+        r.floor = moved.floor;
+        buf_put(&r.to, STR("INBOX"));
+        struct tmail_moved_id *m = DECL_PUSH(r.moved, A);
+        buf_init(&m->id, A);
+        buf_put(&m->id, buf_str(&h->summary.message_id));
+        m->size = h->size;
+        m = DECL_PUSH(r.moved, A);
+        buf_init(&m->id, A);
+        buf_put(&m->id, STR("nowhere@example.com"));
+        CHECK(live_do(im, &r, &back) && back.uids.len == 1 - round);
+        tmail_made_drop(&back);
     }
-    for (size_t i = 0; i < 2 * x->n; i++) {
-        if (x->threads[i] != nullptr) {
-            platform_thread_join(x->threads[i]);
-        }
-    }
-    for (size_t i = 0; i < x->n; i++) {
-        platform_stream_close(&x->inbound[i]);
-        platform_stream_close(&x->outbound[i]);
-    }
-    platform_tcp_listener_close(&x->listener);
-    platform_mutex_finish(&x->lock);
-    buf_drop(&x->ip);
 }
 
-static void live_a_change_made_offline_reaches_the_server_once_back(str cert) {
+// Put in Archive (seen), twice, and in a folder that isn't there, which is made for it; those in Archive are then
+// deleted for good.
+static void live_appends_and_deletes(struct tmail_imap *im, str raw, str subject) {
+    CHECK(live_append(im, "Archive", raw, true) && live_append(im, "Archive", raw, true) &&
+          live_append(im, "Made by tuimail", raw, false));
+    struct tmail_headers there = {0};
+    uint32_t uids[4];
+    uint32_t uidvalidity = live_headers(im, "Archive", &there);
+    size_t n = live_titled(&there, subject, uids, 4);
+    CHECK(n == 2);
+    tmail_headers_drop(&there);
+    struct tmail_request r;
+    struct tmail_made made = {0};
+    live_request(&r, tmail_request_delete, "Archive", uidvalidity, uids, n);
+    CHECK(live_do(im, &r, &made) && made.all);
+    (void)live_headers(im, "Archive", &there);
+    CHECK(live_titled(&there, subject, uids, 4) == 0);
+    tmail_headers_drop(&there);
+}
+
+// --- New mail told -------------------------------------------------------------------------------------
+
+struct live_wait {
+    struct live *l;
+    bool changed;
+};
+
+static void live_wait_run(void *arg) {
+    struct live_wait *w = arg;
+    struct tmail_imap im;
+    struct tmail_err err;
+    if (!live_ok(tmail_imap_login_with(w->l->creds, &w->l->incoming, &im, &err), "signing in to wait", &err)) {
+        return;
+    }
+    struct tmail_imap_selected selected;
+    if (live_ok(tmail_imap_examine(&im, STR("INBOX"), &selected, &err), "opening the inbox", &err)) {
+        tmail_imap_selected_drop(&selected);
+        (void)live_ok(tmail_imap_idle(&im, LIVE_WAIT_MS, &w->changed, &err), "waiting", &err);
+    }
+    tmail_imap_drop(&im);
+}
+
+static void live_new_mail_is_told(struct live *alice, struct live *bob) {
+    struct live_wait w = {.l = bob};
+    struct platform_thread *t = nullptr;
+    struct error e;
+    struct buf pushed;
+    buf_init(&pushed, A);
+    live_unique("pushed", &pushed);
+    CHECK(platform_thread_start(live_wait_run, &w, 0, "live-wait", &t, &e) == status_ok);
+    // Let it get to waiting first.
+    struct retry_stop *pause = retry_stop_new();
+    (void)retry_pause(pause, 2000);
+    retry_stop_free(pause);
+    CHECK(live_send(alice, "bob@example.com", buf_str(&pushed)));
+    platform_thread_join(t);
+    CHECK(w.changed);
+    buf_drop(&pushed);
+}
+
+// --- The tests ------------------------------------------------------------------------------------------
+
+static void live_mail_is_read_changed_moved_and_told_of(str cert) {
     struct live alice;
     struct live bob;
-    live_account(&alice.account, "alice", cert);
-    live_account(&bob.account, "bob", cert);
-    struct live_proxy proxy;
-    bool started = live_proxy_start(&proxy, buf_str(&bob.account.host), bob.account.port.value);
-    CHECK(started);
-    live_set(&bob.account.host, STR("127.0.0.1"));
-    bob.account.port.value = proxy.port;
-    started = live_start(&alice, STR("secret")) && started;
-    started = live_start(&bob, STR("secret")) && started;
-    CHECK(started);
+    bool started = live_start(&alice, "alice", cert, STR("secret"));
+    started = live_start(&bob, "bob", cert, STR("secret")) && started;
     struct buf subject;
     buf_init(&subject, A);
-    live_unique("offline", &subject);
-    bool going = started && live_send(&alice, "bob@example.com", buf_str(&subject));
+    live_unique("hello", &subject);
+    struct tmail_imap im;
+    struct tmail_err err;
+    bool going = started && live_send(&alice, "bob@example.com", buf_str(&subject)) &&
+                 live_ok(tmail_imap_login_with(bob.creds, &bob.incoming, &im, &err), "signing in", &err);
     CHECK(going);
-    struct tmail_event e;
-    uint32_t uid = 0;
-    struct tmail_known known = {0};
     if (going) {
-        live_ask_sync(&bob, "INBOX", (struct tmail_known){0}, 500);
-        going = live_next(&bob, tmail_event_synced, nullptr, &e);
-        CHECK(going);
-    }
-    if (going) {
-        const struct tmail_header *h = live_titled(&e.synced.new_headers, buf_str(&subject));
-        CHECK(h != nullptr);
-        uid = h != nullptr ? h->uid : 0;
-        known = (struct tmail_known){.uidvalidity = e.synced.uidvalidity, .low = e.synced.low, .high = e.synced.high};
-        tmail_event_drop(&e);
-        going = uid != 0;
-    }
-    if (going) {
-        live_proxy_cut(&proxy);
-        live_ask_flag(&bob, known.uidvalidity, uid);
-        // The connection is found gone; the change is held, not dropped.
-        CHECK(live_state_within(&bob, tmail_state_offline, LIVE_WAIT_MS, true, nullptr));
-        live_proxy_restore(&proxy);
-        // Back once the worker tries again (every 30 s), the held change first.
-        CHECK(live_state_within(&bob, tmail_state_online, 45'000, false, nullptr));
-        live_ask_sync(&bob, "INBOX", known, 500);
-        if (live_next_within(&bob, tmail_event_synced, nullptr, 30'000, &e)) {
-            const struct tmail_flags *flags = live_flags_of(&e.synced, uid);
-            CHECK(flags != nullptr && flags->flagged); // the change made offline reached the server
-            tmail_event_drop(&e);
-        } else {
-            CHECK(false);
+        (void)tmail_imap_create(&im, STR("Archive"), &err); // there from a run before, maybe
+        struct tmail_folders folders = {0};
+        CHECK(live_ok(tmail_imap_folders(&im, &bob.account, &folders, &err), "folders", &err));
+        bool inbox = false;
+        bool archive = false;
+        for (size_t i = 0; i < folders.len; i++) {
+            inbox = inbox || folders.items[i].role == tmail_folder_inbox;
+            archive = archive || str_eq(buf_str(&folders.items[i].name), STR("Archive"));
         }
+        CHECK(inbox && archive);
+        tmail_folders_drop(&folders);
+
+        struct tmail_headers headers = {0};
+        uint32_t uidvalidity = live_headers(&im, "INBOX", &headers);
+        const struct tmail_header *h = nullptr;
+        for (size_t i = 0; i < headers.len; i++) {
+            h = str_eq(buf_str(&headers.items[i].summary.subject), buf_str(&subject)) ? &headers.items[i] : h;
+        }
+        CHECK(h != nullptr && uidvalidity > 0);
+        struct buf raw;
+        buf_init(&raw, A);
+        if (h != nullptr) {
+            CHECK(str_eq(buf_str(&h->summary.from.addr), STR("alice@example.com")) && !h->flags.seen);
+            bool found = false;
+            CHECK(live_ok(tmail_imap_body(&im, h->uid, &raw, &found, &err), "the text", &err) && found);
+            CHECK(live_has(buf_str(&raw), buf_str(&subject)));
+
+            struct tmail_request r;
+            struct tmail_made made;
+            live_request(&r, tmail_request_flag, "INBOX", uidvalidity, &h->uid, 1);
+            r.flag = tmail_flag_flagged;
+            r.on = true;
+            CHECK(live_do(&im, &r, &made));
+            // Tags go on as keywords (one spelled in UTF-7), are read back as tags, and come off.
+            CHECK(live_tag(&im, uidvalidity, h->uid, "work", true));
+            CHECK(live_tag(&im, uidvalidity, h->uid, "công_việc", true));
+            CHECK(live_flags_are(&im, h->uid, (const char *const[]){"công_việc", "work"}, 2));
+            CHECK(live_tag(&im, uidvalidity, h->uid, "work", false));
+            CHECK(live_flags_are(&im, h->uid, (const char *const[]){"công_việc"}, 1));
+
+            live_moves_and_undoes(&im, uidvalidity, h);
+            live_appends_and_deletes(&im, buf_str(&raw), buf_str(&subject));
+            live_new_mail_is_told(&alice, &bob);
+        }
+        buf_drop(&raw);
+        tmail_headers_drop(&headers);
+        tmail_imap_logout(&im);
     }
     buf_drop(&subject);
-    live_stop(&alice);
-    live_stop(&bob);
-    CHECK(tmail_workers_wait(LIVE_WAIT_MS));
-    live_proxy_stop(&proxy);
     live_drop(&alice);
+    live_drop(&bob);
+}
+
+static void live_a_wrong_password_asks_him_to_sign_in(str cert) {
+    struct live bob;
+    bool started = live_start(&bob, "bob", cert, STR("wrong"));
+    CHECK(started);
+    struct tmail_imap im;
+    struct tmail_err err;
+    if (started) {
+        CHECK(tmail_imap_login_with(bob.creds, &bob.incoming, &im, &err) != status_ok);
+        struct tmail_state state = {0};
+        buf_init(&state.why, A);
+        tmail_login_failed(&err, &state);
+        CHECK(state.kind == tmail_state_need_password && state.refused);
+        buf_drop(&state.why);
+    }
     live_drop(&bob);
 }
 
@@ -854,13 +437,9 @@ int main(void) {
     if (!platform_env(platform_env_greenmail_cert, &cert) || cert.len == 0) {
         printf("live_test: no GreenMail here (GREENMAIL_CERT names its certificate in the C suite's check-services)\n");
     } else {
-        live_imap_sync_read_flag_move_search_and_idle(buf_str(&cert));
-        live_a_wrong_password_asks_again(buf_str(&cert));
-        live_a_change_made_offline_reaches_the_server_once_back(buf_str(&cert));
+        live_mail_is_read_changed_moved_and_told_of(buf_str(&cert));
+        live_a_wrong_password_asks_him_to_sign_in(buf_str(&cert));
     }
     buf_drop(&cert);
-    // Each worker runs on a detached thread, whose record platform frees only after the worker has
-    // said it ended, so a count here could catch one on its way out (as worker_test says). Base's
-    // report at exit, which waits for platform's threads first, checks this test for leaks.
     return check_end("live_test");
 }

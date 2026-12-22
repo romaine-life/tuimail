@@ -1083,8 +1083,6 @@ enum status tmail_imap_folders(struct tmail_imap *im, const struct tmail_account
 // --- STATUS and SELECT ----------------------------------------------------------------------------
 
 struct imap_status {
-    uint32_t messages;
-    uint32_t unseen;
     uint32_t uidvalidity;
     uint32_t uidnext;
 };
@@ -1129,11 +1127,7 @@ STATUS static enum status imap_status(struct tmail_imap *im, str folder, str ite
         str item;
         uint32_t n = 0;
         while (imap_lex_word(&lx, &item) && imap_lex_u32(&lx, &n)) {
-            if (imap_eq_nocase(item, STR("MESSAGES"))) {
-                out->messages = n;
-            } else if (imap_eq_nocase(item, STR("UNSEEN"))) {
-                out->unseen = n;
-            } else if (imap_eq_nocase(item, STR("UIDVALIDITY"))) {
+            if (imap_eq_nocase(item, STR("UIDVALIDITY"))) {
                 out->uidvalidity = n;
             } else if (imap_eq_nocase(item, STR("UIDNEXT"))) {
                 out->uidnext = n;
@@ -1142,17 +1136,6 @@ STATUS static enum status imap_status(struct tmail_imap *im, str folder, str ite
     }
     buf_drop(&raw);
     return result;
-}
-
-enum status tmail_imap_status(struct tmail_imap *im, str folder, uint32_t *unread, uint32_t *total,
-                              struct tmail_err *err) {
-    struct imap_status s;
-    if (imap_status(im, folder, STR("(MESSAGES UNSEEN)"), &s, err) != status_ok) {
-        return status_failed;
-    }
-    *unread = s.unseen;
-    *total = s.messages;
-    return status_ok;
 }
 
 enum status tmail_imap_uid_next(struct tmail_imap *im, str folder, uint32_t *uidvalidity, uint32_t *uidnext,
@@ -2257,102 +2240,6 @@ enum status tmail_imap_create(struct tmail_imap *im, str folder, struct tmail_er
     enum status result = imap_simple(im, "CREATE", TMAIL_IMAP_TIMEOUT_MS, buf_str(&line), err);
     buf_drop(&line);
     return result;
-}
-
-// --- Searching ------------------------------------------------------------------------------------
-
-// The next word of s at *at, split by Unicode's whitespace (Rust's split_whitespace).
-static bool imap_next_word(str s, size_t *at, str *word) {
-    size_t start = *at;
-    while (start < s.len) {
-        size_t next = start;
-        if (!tmail_is_whitespace(utf8_next(s, &next))) {
-            break;
-        }
-        start = next;
-    }
-    size_t end = start;
-    while (end < s.len) {
-        size_t next = end;
-        if (tmail_is_whitespace(utf8_next(s, &next))) {
-            break;
-        }
-        end = next;
-    }
-    *at = end;
-    *word = str_slice(s, start, end - start);
-    return end > start;
-}
-
-bool tmail_imap_search_criteria(str query, struct buf *out) {
-    struct buf criteria;
-    buf_init(&criteria, alloc_heap());
-    struct buf word;
-    buf_init(&word, alloc_heap());
-    struct buf tag;
-    buf_init(&tag, alloc_heap());
-    struct tmail_bufs keywords = {0};
-    size_t at = 0;
-    str piece;
-    for (size_t taken = 0; taken < 8 && imap_next_word(query, &at, &piece); taken++) {
-        buf_clear(&word);
-        for (size_t i = 0; i < piece.len;) {
-            size_t from = i;
-            uint32_t c = utf8_next(piece, &i);
-            if (!tmail_is_control(c)) {
-                buf_put(&word, str_slice(piece, from, i - from));
-            }
-        }
-        if (word.len == 0) {
-            continue;
-        }
-        if (criteria.len > 0) {
-            buf_put_byte(&criteria, ' ');
-        }
-        buf_clear(&tag);
-        tmail_bufs_drop(&keywords);
-        if (tmail_tag_searched(buf_str(&word), &tag)) {
-            tmail_tag_keywords(buf_str(&tag), &keywords);
-        }
-        if (keywords.len > 0) {
-            // Any spelling of the tag (OR takes two at a time).
-            struct buf all;
-            buf_init(&all, alloc_heap());
-            buf_put(&all, STR("KEYWORD "));
-            buf_put(&all, buf_str(&keywords.items[0]));
-            for (size_t k = 1; k < keywords.len; k++) {
-                struct buf next;
-                buf_init(&next, alloc_heap());
-                buf_put(&next, STR("OR "));
-                buf_put(&next, buf_str(&all));
-                buf_put(&next, STR(" KEYWORD "));
-                buf_put(&next, buf_str(&keywords.items[k]));
-                buf_drop(&all);
-                all = next;
-            }
-            buf_put(&criteria, buf_str(&all));
-            buf_drop(&all);
-        } else {
-            buf_put(&criteria, STR("TEXT "));
-            imap_quote(buf_str(&word), &criteria);
-        }
-    }
-    bool any = criteria.len > 0;
-    if (any) {
-        bool ascii = true;
-        for (size_t i = 0; i < query.len; i++) {
-            ascii &= (unsigned char)query.ptr[i] < 0x80;
-        }
-        if (!ascii) {
-            buf_put(out, STR("CHARSET UTF-8 "));
-        }
-        buf_put(out, buf_str(&criteria));
-    }
-    tmail_bufs_drop(&keywords);
-    buf_drop(&tag);
-    buf_drop(&word);
-    buf_drop(&criteria);
-    return any;
 }
 
 // --- IDLE -----------------------------------------------------------------------------------------

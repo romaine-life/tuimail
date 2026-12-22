@@ -69,8 +69,6 @@ static void the_kit(void) {
                                                    .threads = false, .has_threads = true,
                                                    .confirm_delete = true, .has_confirm_delete = true,
                                                    .confirm_send = false, .has_confirm_send = true,
-                                                   .check_minutes = 15, .has_check_minutes = true,
-                                                   .fetch_count = 100, .has_fetch_count = true,
                                                    .sidebar_width = 30, .has_sidebar_width = true,
                                                    .downloads = STR("/home/sam/mail"), .has_downloads = true,
                                                    .agents = false, .has_agents = true,
@@ -131,7 +129,7 @@ static void mail_fill(str account) {
     }
     CHECK(tmail_store_add_headers(&mail, account, STR("INBOX"), headers, messages, &err) == status_ok);
     for (uint32_t i = 0; i < messages; i++) {
-        CHECK(tmail_store_save_body(&mail, account, STR("INBOX"), i + 1, buf_str(&raws[i]), &err) == status_ok);
+        CHECK(tmail_store_keep_body(&mail, account, STR("INBOX"), i + 1, buf_str(&raws[i]), &err) == status_ok);
         tmail_summary_drop(&headers[i].summary);
         buf_drop(&raws[i]);
     }
@@ -366,7 +364,7 @@ static void a_setting_changed_is_kept(void) {
     struct tmail_settings defaults;
     tmail_settings_init(&defaults, alloc_heap());
     CHECK(defaults.agents && defaults.threads && defaults.confirm_send && !defaults.confirm_delete);
-    CHECK(defaults.check_minutes == 5 && defaults.fetch_count == 300 && defaults.sidebar_width == 28);
+    CHECK(defaults.sidebar_width == 28);
     CHECK(str_eq(buf_str(&defaults.theme), STR(TMAIL_THEME_DEFAULT)));
     CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_auto);
     decl_drop(&tmail_settings_decl, &defaults);

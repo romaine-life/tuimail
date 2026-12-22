@@ -282,16 +282,9 @@ STATUS enum status tmail_store_open(struct tmail_store *out, struct tmail_err *e
 
 // ---- folders ------------------------------------------------------------------------------------
 
-STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struct tmail_folders *out,
-                                       struct allocator *a, struct tmail_err *err) {
-    tmail_folders_drop(out);
-    struct store_asking q;
-    store_begin(&q);
-    struct tmail_rec_folders_answer got = {};
-    enum status st =
-        store_ask(s, &q, &tmail_rec_folders_call, &(struct tmail_rec_folders_ask){.account = account}, &got, err);
-    for (size_t i = 0; st == status_ok && i < got.folders.len; i++) {
-        const struct tmail_rec_folder *r = &got.folders.items[i];
+void tmail_folders_of(const struct tmail_rec_folder *rows, size_t n, struct tmail_folders *out, struct allocator *a) {
+    for (size_t i = 0; i < n; i++) {
+        const struct tmail_rec_folder *r = &rows[i];
         struct tmail_folder *f = DECL_PUSH(*out, a);
         tmail_folder_init(f, out->a);
         buf_put(&f->name, r->name);
@@ -304,11 +297,23 @@ STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struc
         f->selectable = r->selectable;
         f->unread = r->unread;
         f->total = r->total;
+        f->known = (struct tmail_known){r->uidvalidity, r->low, r->high};
+    }
+    tmail_sort_folders(out->items, out->len);
+}
+
+STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struct tmail_folders *out,
+                                       struct allocator *a, struct tmail_err *err) {
+    tmail_folders_drop(out);
+    struct store_asking q;
+    store_begin(&q);
+    struct tmail_rec_folders_answer got = {};
+    enum status st =
+        store_ask(s, &q, &tmail_rec_folders_call, &(struct tmail_rec_folders_ask){.account = account}, &got, err);
+    if (st == status_ok) {
+        tmail_folders_of(got.folders.items, got.folders.len, out, a);
     }
     store_end(&q);
-    if (st == status_ok) {
-        tmail_sort_folders(out->items, out->len);
-    }
     return st;
 }
 
@@ -392,17 +397,6 @@ STATUS enum status tmail_store_known(struct tmail_store *s, str account, str fol
     return st;
 }
 
-STATUS enum status tmail_store_set_known(struct tmail_store *s, str account, str folder, struct tmail_known known,
-                                         struct tmail_err *err) {
-    return store_set_folder(s,
-                            &(struct tmail_rec_set_folder_ask){.account = account,
-                                                               .folder = folder,
-                                                               .uidvalidity = known.uidvalidity,
-                                                               .low = known.low,
-                                                               .high = known.high},
-                            err);
-}
-
 STATUS static enum status store_forget(struct tmail_store *s, const struct tmail_rec_forget_ask *ask,
                                        struct tmail_err *err) {
     struct tmail_rec_forget_answer got = {.more = true};
@@ -414,11 +408,6 @@ STATUS static enum status store_forget(struct tmail_store *s, const struct tmail
     return st;
 }
 
-STATUS enum status tmail_store_reset_folder(struct tmail_store *s, str account, str folder, struct tmail_err *err) {
-    return store_forget(
-        s, &(struct tmail_rec_forget_ask){.account = account, .in_folder = true, .folder = folder}, err);
-}
-
 STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account, struct tmail_err *err) {
     return store_forget(s, &(struct tmail_rec_forget_ask){.account = account}, err);
 }
@@ -427,7 +416,7 @@ STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account
 
 // A message from its record, cleaned: read back cleaned, since what's kept may not be what this
 // tuimail wrote. out is initialized here.
-static void store_message_of(const struct tmail_rec_message *r, struct tmail_message *out, struct allocator *a) {
+void tmail_message_of(const struct tmail_rec_message *r, struct tmail_message *out, struct allocator *a) {
     store_message_init(out, a);
     struct tmail_summary *m = &out->summary;
     buf_put(&out->folder, r->folder);
@@ -467,7 +456,7 @@ STATUS static enum status store_find(struct tmail_store *s, struct tmail_rec_fin
         struct tmail_rec_find_answer got = {};
         st = store_ask(s, &q, &tmail_rec_find_call, ask, &got, err);
         for (size_t i = 0; st == status_ok && i < got.messages.len; i++) {
-            store_message_of(&got.messages.items[i], DECL_PUSH(*out, a), out->a);
+            tmail_message_of(&got.messages.items[i], DECL_PUSH(*out, a), out->a);
         }
         buf_clear(&after);
         buf_put(&after, got.next);
@@ -496,7 +485,7 @@ STATUS static enum status store_header(struct tmail_store *s, const struct tmail
     struct tmail_rec_header_answer got = {};
     enum status st = store_ask(s, &q, &tmail_rec_header_call, ask, &got, err);
     if (st == status_ok && got.found && got.message != nullptr) {
-        store_message_of(got.message, out, a);
+        tmail_message_of(got.message, out, a);
         *found = true;
     }
     store_end(&q);
@@ -766,6 +755,20 @@ STATUS enum status tmail_store_body(struct tmail_store *s, str account, str fold
     tmail_key(&key, account, &folder, &uid);
     struct error e;
     enum status st = store_whole(&s->line, s->stop, buf_str(&key), out, found, &e);
+    if (st == status_ok && !*found && !str_eq(folder, STR(TMAIL_ARCHIVE_FOLDER))) {
+        // The archive has it, when it was fetched for that.
+        struct store_asking q;
+        store_begin(&q);
+        struct tmail_rec_header_answer got = {};
+        const struct tmail_rec_header_ask ask = {.account = account, .folder = folder, .uid = uid};
+        st = tmail_line_ask_until(&s->line, s->stop, &tmail_rec_header_call, q.a, &ask, &got, &e);
+        uint32_t number = st == status_ok && got.found && got.message != nullptr ? got.message->kept_as : 0;
+        store_end(&q);
+        if (number != 0) {
+            tmail_key(&key, account, &STR(TMAIL_ARCHIVE_FOLDER), &number);
+            st = store_whole(&s->line, s->stop, buf_str(&key), out, found, &e);
+        }
+    }
     buf_drop(&key);
     return st == status_ok ? status_ok : store_failed(err, &e);
 }
@@ -803,11 +806,6 @@ STATUS enum status tmail_store_keep_body(struct tmail_store *s, str account, str
     }
     buf_drop(&key);
     return st;
-}
-
-STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
-                                         struct tmail_err *err) {
-    return raw.len > TMAIL_MAX_KEPT_BODY ? status_ok : tmail_store_keep_body(s, account, folder, uid, raw, err);
 }
 
 STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, str folder, uint32_t uid,

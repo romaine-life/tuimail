@@ -1,6 +1,6 @@
 // tuimail: email in your terminal. This header is its engine, as the Rust's lib.rs made it public:
 // text from other people made safe (text.c), the log (logfile.c), and, as the port goes on
-// (ORD-362), accounts, secrets, sign-in, the workers, IMAP, TLS and HTTP, reading and writing mail
+// (ORD-362), accounts, secrets, sign-in, IMAP, TLS and HTTP, reading and writing mail
 // and the store. The app's own parts are src/tmail.h's; the app, as ix/ix's table runs it in the
 // world's one process (kb c-world-is-one-process), is tmail_world_run below.
 #ifndef TMAIL_ENGINE_H

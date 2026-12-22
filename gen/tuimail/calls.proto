@@ -533,6 +533,9 @@ message KeepArchivedAsk {
   uint32 uidvalidity = 4;
   int64 at = 5;          // Unix seconds: now
   Archived archived = 6; // none: the archive has it
+  // Instead of message: what tuimail's session kept of one ix has under this number. Its places come before ix's, and at
+  // is when it kept it.
+  repeated ArchivedPlace places = 7;
 }
 
 message KeepArchivedAnswer {}

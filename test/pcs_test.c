@@ -9,8 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <test_harness.h>
-#include <wad.h>
-#include <wad_born.h>
 
 #include "../src/brought.h"
 #include "archived.h"
@@ -36,48 +34,24 @@ static void pcs_letter(uint32_t i, struct buf *raw) {
     buf_put(raw, i == PCS_LONG ? STR("zanzibarquokka\r\n") : STR(""));
 }
 
-static void pcs_file(str born, const char *type, struct buf *part) {
-    struct buf path;
-    buf_init(&path, alloc_heap());
-    platform_path_join(&path, born, str_from(type));
-    struct error err;
-    pcs_must(platform_file_write(buf_str(&path), buf_str(part), &err), &err);
-    buf_drop(&path);
-    buf_drop(part);
-}
-
-// The files genesis's wad writes of them, in born.
 static void pcs_born(str born) {
-    struct buf messages, bodies, parts;
-    struct buf *const all[] = {&messages, &bodies, &parts};
-    for (size_t i = 0; i < 3; i++) {
-        buf_init(all[i], alloc_heap());
-        wad_records_write(STR("tuimail"), 1, STR(""), all[i]);
-    }
     struct alloc_arena arena;
     alloc_arena_init(&arena, alloc_heap());
+    struct archived_letter *l = ALLOC_ZEROED(&arena.allocator, struct archived_letter, PCS_LETTERS);
     for (uint32_t i = 1; i <= PCS_LETTERS; i++) {
         struct buf raw;
         buf_init(&raw, &arena.allocator);
         pcs_letter(i, &raw);
-        const struct tmail_rec_message m = {.account = STR(PCS_ACCOUNT),
-                                            .uid = i,
-                                            .date = 1546509600 + (int64_t)i,
-                                            .from_addr = STR("ann@example.org"),
-                                            .to_list = STR("you@example.org, bo@example.org"),
-                                            .subject = STR("Letter")};
-        struct archived_rows r;
-        archived_rows(&arena.allocator, m, buf_str(&raw), &r);
-        wad_record_write(r.message.key, 1, r.message.bytes, &messages);
-        wad_record_write(r.body.key, 1, r.body.bytes, &bodies);
-        for (size_t n = 0; n < r.parts_len; n++) {
-            wad_record_write(r.parts[n].key, 1, r.parts[n].bytes, &parts);
-        }
+        l[i - 1] = (struct archived_letter){.m = {.account = STR(PCS_ACCOUNT),
+                                                  .uid = i,
+                                                  .date = 1546509600 + (int64_t)i,
+                                                  .from_addr = STR("ann@example.org"),
+                                                  .to_list = STR("you@example.org, bo@example.org"),
+                                                  .subject = STR("Letter")},
+                                            .raw = buf_str(&raw)};
     }
+    archived_files(born, l, PCS_LETTERS);
     alloc_arena_finish(&arena);
-    pcs_file(born, WAD_BORN_TUIMAIL_MESSAGE, &messages);
-    pcs_file(born, WAD_BORN_TUIMAIL_BODY, &bodies);
-    pcs_file(born, WAD_BORN_TUIMAIL_BODY_PART, &parts);
 }
 
 static size_t pcs_finds(struct tmail_store *s, const char *words) {

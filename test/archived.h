@@ -3,6 +3,10 @@
 #ifndef TMAIL_TEST_ARCHIVED_H
 #define TMAIL_TEST_ARCHIVED_H
 
+#include <platform.h>
+#include <wad.h>
+#include <wad_born.h>
+
 #include "../src/keys.h"
 #include "../src/store.h"
 
@@ -64,6 +68,52 @@ static void archived_rows(struct allocator *a, struct tmail_rec_message m, str r
               tmail_bring_bodies(&s->line, &r.body, 1, &put, &err) == status_ok && put == r.parts_len + 2;
     alloc_arena_finish(&arena);
     return in;
+}
+
+struct archived_letter {
+    struct tmail_rec_message m;
+    str raw;
+};
+
+static void archived_file(str born, const char *type, struct buf *part) {
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    platform_path_join(&path, born, str_from(type));
+    struct error err;
+    if (platform_file_write(buf_str(&path), buf_str(part), &err) != status_ok) {
+        fault("a birth's file: %s", err.text);
+    }
+    buf_drop(&path);
+    buf_drop(part);
+}
+
+// The files genesis's wad writes of n letters, in the folder born, which is made.
+[[maybe_unused]] static void archived_files(str born, const struct archived_letter *letters, size_t n) {
+    struct error err;
+    if (platform_dir_create_all(born, &err) != status_ok) {
+        fault("a birth's folder: %s", err.text);
+    }
+    struct buf messages, bodies, parts;
+    struct buf *const all[] = {&messages, &bodies, &parts};
+    for (size_t i = 0; i < 3; i++) {
+        buf_init(all[i], alloc_heap());
+        wad_records_write(STR("tuimail"), 1, STR(""), all[i]);
+    }
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    for (size_t i = 0; i < n; i++) {
+        struct archived_rows r;
+        archived_rows(&arena.allocator, letters[i].m, letters[i].raw, &r);
+        wad_record_write(r.message.key, 1, r.message.bytes, &messages);
+        wad_record_write(r.body.key, 1, r.body.bytes, &bodies);
+        for (size_t p = 0; p < r.parts_len; p++) {
+            wad_record_write(r.parts[p].key, 1, r.parts[p].bytes, &parts);
+        }
+    }
+    alloc_arena_finish(&arena);
+    archived_file(born, WAD_BORN_TUIMAIL_MESSAGE, &messages);
+    archived_file(born, WAD_BORN_TUIMAIL_BODY, &bodies);
+    archived_file(born, WAD_BORN_TUIMAIL_BODY_PART, &parts);
 }
 
 #endif

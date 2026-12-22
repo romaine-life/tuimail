@@ -38,6 +38,7 @@ static enum tmail_fetch_end asked_failed(struct tmail_fetch_account *a, const st
     struct tmail_fetch_folder *f = tmail_fetch_folder(a, r->folder);
     if (f != nullptr) {
         f->full_at = 0;
+        f->unread = UINT32_MAX; // and its counts
     }
     return asked_set(a, r, STR("failed"), why) == status_ok ? tmail_fetch_more : tmail_fetch_home;
 }
@@ -72,6 +73,7 @@ static void asked_look(struct tmail_fetch_account *a, str folder) {
     struct tmail_fetch_folder *f = tmail_fetch_folder(a, folder);
     if (f != nullptr) {
         f->quick_at = 0;
+        f->unread = UINT32_MAX; // the window counted what he did itself: the counts are put again, whatever they are
     } else {
         a->folders_at = 0; // it was made for this
     }
@@ -86,11 +88,8 @@ static void asked_later(struct tmail_fetch_account *a, uint64_t ms) {
 
 STATUS static enum status asked_handle(struct tmail_fetch_account *a, const struct tmail_request *q,
                                        struct tmail_err *err) {
-    if (a->has_got) {
-        tmail_event_drop(&a->got);
-        a->has_got = false;
-    }
-    return tmail_imap_handle(a->gate, a->creds, &a->im, q, err);
+    tmail_made_drop(&a->got);
+    return tmail_imap_handle(&a->im, q, &a->got, err);
 }
 
 // Whether folder has a message with r's Message-ID, but the draft it stands for.
@@ -145,12 +144,12 @@ static enum tmail_fetch_end asked_made(struct tmail_fetch_account *a, const stru
     struct tmail_err err;
     enum status st = status_ok;
     size_t left = 0;
-    if (asked_is(r, "move") && a->has_got) {
+    if (asked_is(r, "move")) {
         st = tmail_store_set_moved(&a->store, account, r->folder, r->uidvalidity, r->uids.items, r->uids.len, r->to,
                                    a->got.to_uidvalidity, a->got.floor, &err);
         st = st == status_ok ? tmail_fetch_gone(a, r->folder, r->uids.items, r->uids.len) : st;
         asked_look(a, r->to);
-    } else if (asked_is(r, "move back") && a->has_got) {
+    } else if (asked_is(r, "move back")) {
         st = tmail_fetch_gone(a, r->folder, a->got.uids.items, a->got.uids.len);
         left = a->tried_id == r->id ? 0 : r->moved.len - a->got.uids.len; // moved the time before, when it was cut off
         asked_look(a, r->to);
@@ -388,7 +387,7 @@ static enum tmail_fetch_end asked_delete(struct tmail_fetch_account *a, const st
             return tmail_fetch_lost;
         }
     }
-    if (s == status_ok && a->has_got && !a->got.all) {
+    if (s == status_ok && !a->got.all) {
         a->deletes_at = platform_timer_ms() + ASKED_DELETE_AGAIN_MS;
         return tmail_fetch_more;
     }

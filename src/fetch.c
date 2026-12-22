@@ -73,10 +73,7 @@ static void account_unref(struct tmail_fetch_account *a) {
     if (atomic_fetch_sub(&a->refs, 1) != 1) {
         return;
     }
-    if (a->has_got) {
-        tmail_event_drop(&a->got);
-    }
-    tmail_gate_unref(a->gate);
+    tmail_made_drop(&a->got);
     tmail_credentials_unref(a->creds);
     netclient_tls_trust_free(a->trust);
     decl_drop(&tmail_account_decl, &a->account);
@@ -222,16 +219,6 @@ static void account_using(void *ctx, struct tmail_conn *conn, bool up) {
     platform_mutex_unlock(&a->lock);
 }
 
-static void account_event(void *self, struct tmail_event *e) {
-    struct tmail_fetch_account *a = self;
-    if (a->has_got) {
-        tmail_event_drop(e); // the first says what was done
-        return;
-    }
-    a->got = *e;
-    a->has_got = true;
-}
-
 static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const struct tmail_account *account,
                                                size_t number) {
     struct tmail_fetch_account *a = ALLOC_ZEROED(alloc_heap(), struct tmail_fetch_account, 1);
@@ -246,7 +233,6 @@ static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const 
     tmail_account_copy(&a->account, account, alloc_heap());
     a->creds = r->servers.credentials(r->servers.ctx, account);
     tmail_credentials_numbered(a->creds, number);
-    a->gate = tmail_gate_new((struct tmail_sink){.self = a, .event = account_event});
     a->store = (struct tmail_store){.line = r->line, .stop = a->stop};
     a->pace = (struct retry_pace){.first_ms = r->o.paces.again_ms, .max_ms = r->o.paces.again_most_ms};
     str certificate = a->account.certificate.some ? buf_str(&a->account.certificate.value) : STR("");

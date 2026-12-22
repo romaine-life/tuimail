@@ -85,7 +85,7 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
     for (uint32_t i = 0; big.len < ((size_t)600 << 10U); i++) {
         buf_format(&big, "%08u some words to fill the message out past the house's limit\r\n", i);
     }
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
+    CHECK(ok(tmail_store_keep_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
     struct buf got;
     buf_init(&got, alloc_heap());
     bool found = false;
@@ -104,13 +104,13 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
     CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
     CHECK(!found && got.len == 0);
     // Kept small again: its parts go.
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, STR("small"), &err), &err));
+    CHECK(ok(tmail_store_keep_body(s, STR("a"), STR("INBOX"), 9, STR("small"), &err), &err));
     CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
     CHECK(found && str_eq(buf_str(&got), STR("small")));
     CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
     tmail_rec_body_part_clear(alloc_heap(), &part);
     // Removed with its message, parts and all.
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
+    CHECK(ok(tmail_store_keep_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
     uint32_t nine = 9;
     CHECK(ok(tmail_store_remove(s, STR("a"), STR("INBOX"), &nine, 1, &err), &err));
     buf_clear(&got);

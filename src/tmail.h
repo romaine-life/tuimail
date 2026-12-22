@@ -624,8 +624,6 @@ void tmail_from_saved(const struct tmail_parsed *parsed, str raw, struct tmail_d
 // take a when they have no allocator yet. A write reads what it changes first and is made again when another change
 // got there in between.
 
-// Messages bigger than this aren't kept: they're fetched again to read.
-#define TMAIL_MAX_KEPT_BODY ((size_t)25 << 20U)
 
 
 // What a folder is for, from the server's SPECIAL-USE attributes or its name; in the sidebar's
@@ -646,6 +644,14 @@ str tmail_folder_role_name(enum tmail_folder_role role);
 // A role from its name; none for any other.
 enum tmail_folder_role tmail_folder_role_parse(str name);
 
+// What's kept of a folder's state on the server, for the next sync: every message with a UID from
+// low to high is in the cache.
+struct tmail_known {
+    uint32_t uidvalidity;
+    uint32_t low;
+    uint32_t high;
+};
+
 struct tmail_folder {
     struct buf name;      // the name on the server (modified UTF-7 for IMAP), used in commands
     struct buf shown;     // the name as shown
@@ -655,6 +661,7 @@ struct tmail_folder {
     bool selectable;
     uint32_t unread;
     uint32_t total;
+    struct tmail_known known;
 };
 struct tmail_folders {
     struct allocator *a;
@@ -668,14 +675,6 @@ void tmail_folders_drop(struct tmail_folders *list);
 // Folders in the order the sidebar shows them: the inbox, then folders with a role in the role's
 // order, then the rest by name (lower case); folders alike keep their order.
 void tmail_sort_folders(struct tmail_folder *folders, size_t n);
-
-// What's kept of a folder's state on the server, for the next sync: every message with a UID from
-// low to high is in the cache.
-struct tmail_known {
-    uint32_t uidvalidity;
-    uint32_t low;
-    uint32_t high;
-};
 
 struct tmail_flags {
     struct tmail_bufs tags; // sorted
@@ -875,10 +874,6 @@ STATUS enum status tmail_store_count(struct tmail_store *s, str account, str fol
 // Zeros for a folder not kept.
 STATUS enum status tmail_store_known(struct tmail_store *s, str account, str folder, struct tmail_known *out,
                                      struct tmail_err *err);
-STATUS enum status tmail_store_set_known(struct tmail_store *s, str account, str folder, struct tmail_known known,
-                                         struct tmail_err *err);
-// Forgets a folder's messages: its UIDs mean other messages now.
-STATUS enum status tmail_store_reset_folder(struct tmail_store *s, str account, str folder, struct tmail_err *err);
 
 // Messages. A folder's, newest first.
 STATUS enum status tmail_store_messages(struct tmail_store *s, str account, str folder, size_t limit,
@@ -913,11 +908,8 @@ STATUS enum status tmail_store_remove(struct tmail_store *s, str account, str fo
 // A message kept, appended to out; *found false when it isn't.
 STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
                                     bool *found, struct tmail_err *err);
-// Keeps a downloaded message, unless it's bigger than TMAIL_MAX_KEPT_BODY (then it's downloaded
-// again to read). Its preview comes later (tmail_store_set_preview): making one may lay out HTML.
-STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
-                                         struct tmail_err *err);
-// The same, whatever its size: at the next UID of a folder kept here alone, say.
+// Keeps a message whole: a downloaded one, or one at the next UID of a folder kept here alone. Its preview comes later
+// (tmail_store_set_preview): making one may lay out HTML.
 STATUS enum status tmail_store_keep_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
                                          struct tmail_err *err);
 // The start of a message's text, for the list.
@@ -1195,8 +1187,6 @@ DECL_CHOICE(tmail_notifications, TMAIL_NOTIFICATIONS);
     X(bool, threads, "threads")                                                                                    \
     X(bool, confirm_delete, "confirm_delete")                                                                      \
     X(bool, confirm_send, "confirm_send")                                                                          \
-    X(u32, check_minutes, "check_minutes")                                                                         \
-    X(u32, fetch_count, "fetch_count")                                                                             \
     X(u16, sidebar_width, "sidebar_width")                                                                         \
     X(opt(string), downloads, "downloads")                                                                         \
     X(bool, agents, "agents")                                                                                      \
@@ -1207,10 +1197,6 @@ DECL_RECORD(tmail_settings, TMAIL_SETTINGS);
 // The defaults, as the save declares them (src/saved.c). out must own nothing.
 void tmail_settings_init(struct tmail_settings *out, struct allocator *a);
 bool tmail_settings_eq(const struct tmail_settings *x, const struct tmail_settings *y);
-// How often to look for new mail, in seconds: check_minutes from 1 to a day.
-uint64_t tmail_settings_check_every(const struct tmail_settings *s);
-// How many messages a folder starts with: 20 to 5000.
-uint32_t tmail_settings_fetch_count(const struct tmail_settings *s);
 // How many messages agents may change in an hour: 1 to 100,000.
 size_t tmail_settings_agent_changes_per_hour(const struct tmail_settings *s);
 // The sidebar's width: 16 to 50 columns.
@@ -1346,9 +1332,6 @@ void tmail_imap_apply_overrides(struct tmail_folder *folders, enum tmail_role_fr
 // One folder per role: the surest, the first listed of equals.
 void tmail_imap_dedupe_roles(struct tmail_folder *folders, const enum tmail_role_from *said, size_t n);
 
-// A folder's unread and total counts, from STATUS.
-STATUS enum status tmail_imap_status(struct tmail_imap *im, str folder, uint32_t *unread, uint32_t *total,
-                                     struct tmail_err *err);
 // A folder's UIDVALIDITY and UIDNEXT, from STATUS (0 for what it doesn't say).
 STATUS enum status tmail_imap_uid_next(struct tmail_imap *im, str folder, uint32_t *uidvalidity, uint32_t *uidnext,
                                        struct tmail_err *err);
@@ -1447,10 +1430,6 @@ STATUS enum status tmail_imap_append(struct tmail_imap *im, str folder, str raw,
                                      struct tmail_err *err);
 // Makes a folder (Sent or Drafts, where the server has none).
 STATUS enum status tmail_imap_create(struct tmail_imap *im, str folder, struct tmail_err *err);
-// SEARCH criteria for messages whose headers or text have every word of query (at most 8), and the
-// tag of every tag: word. Words are quoted; CHARSET UTF-8 is asked for when needed. Appended;
-// false when query has no words.
-bool tmail_imap_search_criteria(str query, struct buf *out);
 // Waits (IDLE) for the selected folder to change, at most limit_ms: *changed if it did.
 STATUS enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *changed, struct tmail_err *err);
 
@@ -1516,25 +1495,16 @@ STATUS enum status tmail_sign_in_resume(const struct tmail_oauth_client *client,
 STATUS enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t status, str body,
                                            struct tmail_tokens *out, struct tmail_err *err);
 
-// --- What a worker is asked and says (worker.c) ----------------------------------------------------
-//
-// The Rust's worker::Request and Event, as plain data: each a kind and the fields its kinds use,
-// the rest left empty.
+// --- What is asked of a mail server (request.c) ------------------------------------------------------
 
-// What the app asks an account's worker to do.
+// A change to the mail there: a kind and the fields its kinds use, the rest left empty.
 enum tmail_request_kind : uint8_t {
-    tmail_request_folders,   // list the folders and their counts
-    tmail_request_sync,      // what's new in folder, and its flags since known (count: at most)
-    tmail_request_older,     // up to count messages older than UID below
-    tmail_request_body,      // a message, by uid
     tmail_request_flag,      // flag on or off on uids
     tmail_request_move,      // uids to to
     tmail_request_delete,    // uids, for good
-    tmail_request_append,    // raw added to folder (made first if it isn't there), answered by id
-    tmail_request_headers,   // the list's headers for uids
+    tmail_request_append,    // raw added to folder (made first if it isn't there)
     tmail_request_move_back, // moved (Message-ID, size) from floor on back to to: an undo
     tmail_request_tag,       // tag on or off on uids
-    tmail_request_search,    // query in folder
 };
 // A Message-ID and size a move put somewhere (the Rust's (String, u32)).
 struct tmail_moved_id {
@@ -1547,39 +1517,38 @@ struct tmail_moved_ids {
     size_t len;
     size_t cap;
 };
-// The requests on UIDs carry uidvalidity, what the UIDs meant when they were taken (0: not known,
-// no check): under another, nothing is done to them.
+// Those on UIDs carry uidvalidity, what the UIDs meant when they were taken (0: not known, no
+// check): under another, nothing is done to them.
 struct tmail_request {
     enum tmail_request_kind kind;
     enum tmail_flag_kind flag;
-    bool on;          // flag, tag
-    bool retry;       // append: a connection lost on the way doesn't fail it; it's made once back
-    uint32_t count;   // sync, older
-    uint32_t below;   // older
-    uint32_t uid;     // body
+    bool on; // flag, tag
     uint32_t uidvalidity;
     uint32_t floor; // move_back
-    uint64_t id;    // append
-    struct tmail_known known; // sync
     struct buf folder;
-    struct buf to;    // move, move_back
-    struct buf raw;   // append
-    struct buf tag;   // tag
-    struct buf query; // search
-    struct tmail_flags flags;      // append
-    struct tmail_u32s uids;        // flag, move, delete, headers, tag
-    struct tmail_moved_ids moved;  // move_back
+    struct buf to;                // move, move_back
+    struct buf raw;               // append
+    struct buf tag;               // tag
+    struct tmail_flags flags;     // append
+    struct tmail_u32s uids;       // flag, move, delete, tag
+    struct tmail_moved_ids moved; // move_back
 };
 void tmail_request_init(struct tmail_request *r, enum tmail_request_kind kind, struct allocator *a);
 void tmail_request_drop(struct tmail_request *r);
-void tmail_request_copy(struct tmail_request *dst, const struct tmail_request *src, struct allocator *a);
-// Whether it changes mail on the server: such a request isn't dropped while the connection is
-// down, but made once it's back.
-bool tmail_request_changes(const struct tmail_request *r);
-// What it was, for an error message: "listing folders", "checking for mail" ...
-str tmail_request_what(const struct tmail_request *r);
 
-// Whether the account can be reached.
+// What came of one the server did.
+struct tmail_made {
+    uint32_t to_uidvalidity; // move: where they went, as to was just before; 0: the server doesn't say
+    uint32_t floor;
+    bool all;               // delete: none is left marked alone
+    struct tmail_u32s uids; // move_back: those found, and moved
+};
+void tmail_made_drop(struct tmail_made *m);
+// Does what r asks on im; on success the server did it, and out is the caller's.
+STATUS enum status tmail_imap_handle(struct tmail_imap *im, const struct tmail_request *r, struct tmail_made *out,
+                                     struct tmail_err *err);
+
+// Whether an account can be reached.
 enum tmail_state_kind : uint8_t {
     tmail_state_connecting,
     tmail_state_online,
@@ -1591,24 +1560,14 @@ struct tmail_state {
     bool refused;
     struct buf why;
 };
-
-// What a check found (the Rust's Synced).
-struct tmail_synced {
-    struct buf folder;
-    uint32_t uidvalidity;
-    bool reset; // the folder's UIDs changed meaning: what's cached must go
-    bool checked; // flags were fetched for checked_low to checked_high
-    uint32_t checked_low;
-    uint32_t checked_high;
-    uint32_t low; // what's cached now runs from low to high
-    uint32_t high;
-    uint32_t unread;
-    uint32_t total;
-    struct tmail_headers new_headers;
-    // The flags of every message from known.low to known.high; cached ones not in it were deleted
-    // elsewhere.
-    struct tmail_uid_flags_list flags;
-};
+// A failure while connecting, sorted for him (out's why made by the caller): a password wanted or
+// refused, else offline and why.
+void tmail_login_failed(const struct tmail_err *err, struct tmail_state *out);
+// Logs in to IMAP with what creds gives, remembering it once it worked, forgetting it if refused; and to SMTP.
+STATUS enum status tmail_imap_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *e,
+                                         struct tmail_imap *im, struct tmail_err *err);
+STATUS enum status tmail_smtp_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *smtp,
+                                         struct tmail_smtp *s, struct tmail_err *err);
 
 // What a download gave: the bytes, nothing (it's gone), or a failure's words.
 enum tmail_answer : uint8_t {
@@ -1616,132 +1575,6 @@ enum tmail_answer : uint8_t {
     tmail_answer_gone,
     tmail_answer_failed,
 };
-
-// What a worker tells the app.
-enum tmail_event_kind : uint8_t {
-    tmail_event_state,
-    tmail_event_folders,
-    tmail_event_synced,
-    tmail_event_older,      // folder, headers, low
-    tmail_event_body,       // folder, uid, answer and bytes (the message, or the error)
-    tmail_event_searched,   // folder, query, headers
-    tmail_event_done,       // folder: the server did what was asked (a move)
-    tmail_event_moved,      // folder, uidvalidity, uids, to, to_uidvalidity, floor
-    tmail_event_moved_back, // folder, to, uids (moved back), asked
-    tmail_event_deleted,    // folder, uids, all
-    tmail_event_waiting,    // count: changes not on the server yet
-    tmail_event_appended,   // folder, id, failed and error
-    tmail_event_headers,    // folder, headers
-    tmail_event_failed,     // what, error
-    tmail_event_changed,    // folder: IDLE saw it change
-};
-struct tmail_event {
-    enum tmail_event_kind kind;
-    enum tmail_answer answer; // body
-    bool all;                 // deleted
-    bool failed;              // appended: error says why
-    uint32_t low;             // older
-    uint32_t uid;             // body
-    uint32_t uidvalidity;     // moved
-    uint32_t to_uidvalidity;  // moved
-    uint32_t floor;           // moved
-    uint64_t id;              // appended
-    uint64_t count;           // waiting; moved_back: how many were asked
-    struct buf folder;
-    struct buf to;    // moved, moved_back
-    struct buf query; // searched
-    struct buf bytes; // body
-    struct buf what;  // failed
-    struct buf error; // appended, failed
-    struct tmail_u32s uids;
-    struct tmail_state state;
-    struct tmail_folders folders;
-    struct tmail_headers headers;
-    struct tmail_synced synced;
-};
-void tmail_event_init(struct tmail_event *e, enum tmail_event_kind kind, struct allocator *a);
-void tmail_event_drop(struct tmail_event *e);
-
-// --- Workers (worker.c) ------------------------------------------------------------------------------
-//
-// One per account: a thread holding its connection that runs requests in order and reports events
-// (the Rust's worker::spawn).
-
-// Where a worker's events go: event(self, e) takes e (drops it when done). Called on the worker's
-// threads, never after the worker is stopped.
-struct tmail_sink {
-    void *self;
-    void (*event)(void *self, struct tmail_event *e);
-};
-
-// A sink that can be shut: once closed, events are dropped, and a call under way has ended. Counted.
-struct tmail_gate;
-struct tmail_gate *tmail_gate_new(struct tmail_sink sink);
-struct tmail_gate *tmail_gate_ref(struct tmail_gate *g);
-void tmail_gate_unref(struct tmail_gate *g);
-// Hands e to the sink, or drops it once the gate is closed.
-void tmail_gate_emit(struct tmail_gate *g, struct tmail_event *e);
-void tmail_gate_close(struct tmail_gate *g);
-
-struct tmail_requests {
-    struct allocator *a;
-    struct tmail_request *items;
-    size_t len;
-    size_t cap;
-};
-void tmail_requests_drop(struct tmail_requests *list);
-
-// first and what else waits in queue (struct tmail_request items), moved into out in the order to
-// run them: a download asked for twice runs once, and a check asked for again runs once, last.
-void tmail_batch(struct tmail_request *first, struct platform_queue *queue, struct tmail_requests *out);
-// Tells the app r failed with error ("offline": it couldn't be tried), as the event it waits for
-// when it waits for one (a download, an append), else as failed.
-void tmail_report_failure(const struct tmail_request *r, str error, struct tmail_gate *gate);
-// Whether a failure is the password's: none known, or the server refused it.
-bool tmail_needs_password(const struct tmail_err *err);
-// A failure while connecting, sorted for the app (out made by tmail_event_init): a password
-// wanted or refused, else offline and why.
-void tmail_login_failed(const struct tmail_err *err, struct tmail_state *out);
-// Waits at most ms for every worker's threads to end (they end on their own once stopped): false
-// when some are still running.
-bool tmail_workers_wait(uint64_t ms);
-// Logs in to IMAP with what creds gives, remembering it once it worked, forgetting it if refused.
-// Does what r asks on im, logged in with creds, telling gate its events; on success the server did it. Not a sign-in,
-// nor a message sent.
-STATUS enum status tmail_imap_handle(struct tmail_gate *gate, struct tmail_credentials *creds, struct tmail_imap *im,
-                                     const struct tmail_request *r, struct tmail_err *err);
-STATUS enum status tmail_imap_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *e,
-                                         struct tmail_imap *im, struct tmail_err *err);
-// Sends raw to the n addresses in to as from, through smtp with creds's login.
-STATUS enum status tmail_smtp_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *smtp,
-                                         struct tmail_smtp *s, struct tmail_err *err);
-STATUS enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpoint *smtp, str from,
-                              const str *to, size_t n, str raw, struct tmail_err *err);
-
-struct tmail_worker;
-// Starts the account's worker. It holds creds (a reference of its own) and owns trust (freed once
-// its threads end; nullptr for the system's).
-STATUS enum status tmail_worker_spawn(struct tmail_credentials *creds, struct netclient_tls_trust *trust,
-                                      struct tmail_sink sink, struct tmail_worker **out, struct tmail_err *err);
-struct tmail_credentials *tmail_worker_credentials(struct tmail_worker *w);
-const struct tmail_endpoint *tmail_worker_incoming(const struct tmail_worker *w);
-const struct tmail_endpoint *tmail_worker_smtp(const struct tmail_worker *w);
-// Asks for r (moved in).
-void tmail_worker_ask(struct tmail_worker *w, struct tmail_request *r);
-// Stops it: nothing more reaches its sink, its connections are shut, and its threads end on their
-// own. Lets go of the caller's handle.
-void tmail_worker_stop(struct tmail_worker *w);
-// A reference of a thread's own, for one that sends (tmail_worker_send) while the app may stop the
-// worker; let go with tmail_worker_unref.
-struct tmail_worker *tmail_worker_ref(struct tmail_worker *w);
-void tmail_worker_unref(struct tmail_worker *w);
-// Sends a message as the account, through its SMTP server. Blocks until done.
-STATUS enum status tmail_worker_send(struct tmail_worker *w, str from, const str *to, size_t n, str raw,
-                                     struct tmail_err *err);
-// A sign-in made here (tokens moved in).
-void tmail_worker_use_tokens(struct tmail_worker *w, struct tmail_tokens *tokens);
-// The user asks to sign in again (R).
-void tmail_worker_retry(struct tmail_worker *w);
 
 // --- AI agents' way to the mail (agent.c) ---------------------------------------------------------------
 //

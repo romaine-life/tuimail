@@ -98,10 +98,7 @@ static void run_say_close(const struct tmail_app *app) {
 
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
     tmail_app_listen_for_agents(app);
-    for (size_t i = 0; i < app->accounts.len; i++) {
-        tmail_app_redo_deletes(app, i);
-        tmail_app_check(app, i, true);
-    }
+    tmail_app_follow(app);
     uint64_t next_tick = platform_timer_ms() + TICK_MS;
     struct lang_world *w = lang_world_current();
     for (;;) {

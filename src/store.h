@@ -22,6 +22,10 @@ void tmail_archived_of(const struct tmail_archive_made *made, struct allocator *
 // theirs, its tags from a.
 void tmail_message_record(uint32_t uid, const struct tmail_header *h, const struct tmail_flags *f, struct allocator *a,
                           struct tmail_rec_message *r);
+// A message, and an account's folders, from their records, cleaned: read back cleaned, since what's kept may not be
+// what this tuimail wrote. out is initialized here; a folder is added to it, and all of them sorted.
+void tmail_message_of(const struct tmail_rec_message *r, struct tmail_message *out, struct allocator *a);
+void tmail_folders_of(const struct tmail_rec_folder *rows, size_t n, struct tmail_folders *out, struct allocator *a);
 // raw's parts put at key, when it is too big for its body's record, and that record made in body: put last, by the caller.
 STATUS enum status tmail_store_parts(struct tmail_store *s, str key, str raw, struct tmail_rec_body *body,
                                      struct tmail_err *err);

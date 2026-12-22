@@ -631,8 +631,6 @@ static void saved_settings_into(const struct tmail_saved_settings *s, struct tma
     out->threads = s->threads;
     out->confirm_delete = s->confirm_delete;
     out->confirm_send = s->confirm_send;
-    out->check_minutes = s->check_minutes;
-    out->fetch_count = s->fetch_count;
     out->sidebar_width = (uint16_t)(s->sidebar_width > UINT16_MAX ? UINT16_MAX : s->sidebar_width);
     if (s->downloads.len > 0) {
         out->downloads.some = true;
