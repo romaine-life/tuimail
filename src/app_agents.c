@@ -221,7 +221,10 @@ static const struct tmail_folder *agents_folder_named(const struct tmail_app_acc
     return nullptr;
 }
 
-bool tmail_app_agent_key(struct tmail_app *app, str id, struct tmail_key *out) {
+#define AGENTS_UNREACHED "The mail can't be reached now, so nothing was read or changed: try again in a moment"
+
+bool tmail_app_agent_key(struct tmail_app *app, str id, struct tmail_key *out, bool *unreached) {
+    bool away = false;
     struct buf account;
     struct buf folder;
     buf_init(&account, app->a);
@@ -230,17 +233,21 @@ bool tmail_app_agent_key(struct tmail_app *app, str id, struct tmail_key *out) {
     uint32_t uid = 0;
     size_t i = 0;
     bool ok = tmail_agent_unhandle(id, &account, &folder, &uidvalidity, &uid) &&
-              tmail_app_account_index(app, buf_str(&account), &i) &&
-              agents_folder_named(&app->accounts.items[i], buf_str(&folder)) != nullptr &&
-              tmail_app_uidvalidity(app, i, buf_str(&folder)) == uidvalidity &&
-              !tmail_app_foreign(app, i, buf_str(&folder));
+              tmail_app_account_index(app, buf_str(&account), &i);
+    if (ok) {
+        uint32_t now = 0;
+        away = !tmail_app_folders_known(&app->accounts.items[i]) ||
+               !tmail_app_uidvalidity_read(app, i, buf_str(&folder), &now);
+        ok = !away && agents_folder_named(&app->accounts.items[i], buf_str(&folder)) != nullptr &&
+             now == uidvalidity && !tmail_app_foreign(app, i, buf_str(&folder));
+    }
     if (ok) {
         struct tmail_message m;
         bool found = false;
         struct tmail_err err;
-        ok = tmail_store_message(&app->store, buf_str(&account), buf_str(&folder), uid, &m, &found, app->a, &err) ==
-                 status_ok &&
-             found;
+        away = tmail_store_message(&app->store, buf_str(&account), buf_str(&folder), uid, &m, &found, app->a, &err) !=
+               status_ok;
+        ok = !away && found;
         if (found) {
             tmail_message_drop(&m);
         }
@@ -250,6 +257,9 @@ bool tmail_app_agent_key(struct tmail_app *app, str id, struct tmail_key *out) {
         buf_init(&out->folder, app->a);
         buf_put(&out->folder, buf_str(&folder));
         out->uid = uid;
+    }
+    if (unreached != nullptr) {
+        *unreached = away;
     }
     buf_drop(&account);
     buf_drop(&folder);
@@ -319,6 +329,10 @@ bool tmail_app_agent_folder(const struct tmail_app *app, size_t i, str name, str
         if (!f->selectable || tmail_imap_foreign(buf_str(&f->shown), f->has_delimiter ? &delimiter : nullptr)) {
             f = nullptr;
         }
+    }
+    if (f == nullptr && !tmail_app_folders_known(acc)) {
+        buf_put(why, STR(AGENTS_UNREACHED));
+        return false;
     }
     if (f == nullptr) {
         tmail_account_shown_name(&acc->account, why);
@@ -539,7 +553,7 @@ static bool agents_search(struct tmail_app *app, const struct tmail_agent_search
             buf_init(&why, app->a);
             if (tmail_app_agent_folder(app, i, buf_str(&args->folder.value), &folder, &why)) {
                 has_folder = true;
-            } else if (!args->account.some) {
+            } else if (!args->account.some && tmail_app_folders_known(&app->accounts.items[i])) {
                 // Every account was asked: one without it has none.
                 buf_drop(&why);
                 buf_drop(&folder);
@@ -590,6 +604,10 @@ static bool agents_search(struct tmail_app *app, const struct tmail_agent_search
                 found[n_found++] = (struct agents_found){.account = i, .m = *m};
             }
             ALLOC_DROP(messages.a, messages.items, messages.cap);
+        } else {
+            tmail_messages_drop(&messages);
+            buf_put(out, STR(AGENTS_UNREACHED));
+            ok = false;
         }
         buf_drop(&folder);
     }
@@ -651,14 +669,15 @@ static bool agents_search(struct tmail_app *app, const struct tmail_agent_search
     return ok;
 }
 
-static void agents_changes(struct tmail_app *app, const struct tmail_agent_changes_args *args, struct buf *out) {
+static bool agents_changes(struct tmail_app *app, const struct tmail_agent_changes_args *args, struct buf *out) {
     size_t limit = args->limit.some ? args->limit.value : 20;
     limit = limit < 1 ? 1 : limit > 100 ? 100 : limit;
     struct tmail_changes changes = {0};
     struct tmail_err err;
     if (tmail_store_changes(&app->store, limit, &changes, app->a, &err) != status_ok) {
         tmail_changes_drop(&changes);
-        changes = (struct tmail_changes){0};
+        buf_put(out, STR(AGENTS_UNREACHED));
+        return false;
     }
     struct decl_json_writer w;
     decl_json_writer_init(&w, out, decl_json_compact);
@@ -695,6 +714,7 @@ static void agents_changes(struct tmail_app *app, const struct tmail_agent_chang
     decl_json_array_end(&w);
     buf_drop(&text);
     tmail_changes_drop(&changes);
+    return true;
 }
 
 // --- Reading a message, and the archive --------------------------------------------------------------
@@ -1066,9 +1086,12 @@ static bool agents_download(struct tmail_app *app, const struct tmail_key *key, 
 static void agents_read(struct tmail_app *app, const struct tmail_agent_read_args *args,
                         struct tmail_agent_reply *reply) {
     struct tmail_key key;
-    if (!tmail_app_agent_key(app, buf_str(&args->id), &key)) {
+    bool unreached = false;
+    if (!tmail_app_agent_key(app, buf_str(&args->id), &key, &unreached)) {
         tmail_agent_answer_error(
-            reply, STR("That isn't a message tuimail has now (it moved, or its folder changed): search again"));
+            reply, unreached
+                       ? STR(AGENTS_UNREACHED)
+                       : STR("That isn't a message tuimail has now (it moved, or its folder changed): search again"));
         tmail_agent_reply_unref(reply);
         return;
     }
@@ -1217,6 +1240,7 @@ static void agents_save(struct tmail_app *app, const struct tmail_agent_save_arg
     str archive = STR("archive:");
     bool archived = args->id.len >= archive.len && str_eq(str_slice(buf_str(&args->id), 0, archive.len), archive);
     struct tmail_key key = {0};
+    bool unreached = false;
     if (app->demo) {
         refused = "The demo's files are made up: nothing is saved";
     } else if (!tmail_settings_downloads(&app->settings, &dir)) {
@@ -1225,8 +1249,9 @@ static void agents_save(struct tmail_app *app, const struct tmail_agent_save_arg
         agents_since(&app->agent_saves, 3'600'000u);
         if (app->agent_saves.len >= TMAIL_AGENT_SAVES_PER_HOUR) {
             refused = "Agents have saved as many attachments as they may this hour";
-        } else if (!archived && !tmail_app_agent_key(app, buf_str(&args->id), &key)) {
-            refused = "That isn't a message tuimail has now (it moved, or its folder changed): search again";
+        } else if (!archived && !tmail_app_agent_key(app, buf_str(&args->id), &key, &unreached)) {
+            refused = unreached ? AGENTS_UNREACHED
+                                : "That isn't a message tuimail has now (it moved, or its folder changed): search again";
         }
     }
     if (refused != nullptr) {
@@ -1528,7 +1553,6 @@ static void agents_unsubscribe_by_mail(struct tmail_app *app, uint64_t batch, si
         tmail_app_keep_sent_copy(app, i, buf_str(&built.raw));
         tmail_app_agent_mailed(app, batch, n, true, STR(""));
     } else {
-        const struct tmail_folder *kept = tmail_app_folder_for(&app->accounts.items[i], tmail_folder_sent);
         const struct tmail_app_unsubscribe *u = agents_batch(app, batch);
         struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_unsubscribe, i);
         p->batch = batch;
@@ -1541,7 +1565,7 @@ static void agents_unsubscribe_by_mail(struct tmail_app *app, uint64_t batch, si
         buf_put(&p->raw, buf_str(&built.raw));
         buf_put(&p->message_id, buf_str(&message_id));
         if (tmail_account_save_sent(account)) {
-            buf_put(&p->folder, kept != nullptr ? buf_str(&kept->name) : STR("Sent"));
+            tmail_app_putting_in(p, app, i, tmail_folder_sent);
         }
         if (!tmail_app_put_start(app, p)) {
             tmail_app_agent_mailed(app, batch, n, false, STR("tuimail couldn't start a thread for it"));
@@ -1909,9 +1933,15 @@ static bool agents_groups(struct tmail_app *app, const struct buf *ids, size_t n
     struct tmail_keys keys = {.a = app->a};
     for (size_t k = 0; k < n; k++) {
         struct tmail_key key;
-        if (!tmail_app_agent_key(app, buf_str(&ids[k]), &key)) {
-            buf_format(why, "Id %zu isn't a message tuimail has now (it moved, or its folder changed): search again",
-                       k + 1);
+        bool unreached = false;
+        if (!tmail_app_agent_key(app, buf_str(&ids[k]), &key, &unreached)) {
+            if (unreached) {
+                buf_put(why, STR(AGENTS_UNREACHED));
+            } else {
+                buf_format(why,
+                           "Id %zu isn't a message tuimail has now (it moved, or its folder changed): search again",
+                           k + 1);
+            }
             tmail_keys_drop(&keys);
             return false;
         }
@@ -1927,11 +1957,16 @@ static bool agents_groups(struct tmail_app *app, const struct buf *ids, size_t n
         }
     }
     tmail_app_grouped(keys.items, keys.len, out, app->a);
-    for (size_t g = 0; g < out->len; g++) {
-        out->items[g].uidvalidity = tmail_app_uidvalidity(app, out->items[g].account, buf_str(&out->items[g].folder));
-    }
     tmail_keys_drop(&keys);
-    return true;
+    bool read = true;
+    for (size_t g = 0; g < out->len && read; g++) {
+        struct tmail_group *group = &out->items[g];
+        read = tmail_app_uidvalidity_read(app, group->account, buf_str(&group->folder), &group->uidvalidity);
+    }
+    if (!read) {
+        buf_put(why, STR(AGENTS_UNREACHED));
+    }
+    return read;
 }
 
 static void agents_messages(const struct agents_plan *p, struct buf *out) {
@@ -2010,6 +2045,10 @@ static bool agents_plan_spam(struct tmail_app *app, bool spam, struct agents_pla
         const struct tmail_group *group = &p->groups.items[g];
         const struct tmail_app_account *acc = &app->accounts.items[group->account];
         str junk = agents_folder_of_role(acc, tmail_folder_junk);
+        if (!tmail_app_folders_known(acc)) {
+            buf_put(why, STR(AGENTS_UNREACHED));
+            return false;
+        }
         if (junk.ptr == nullptr) {
             tmail_account_shown_name(&acc->account, why);
             buf_put(why, STR(" has no Junk folder"));
@@ -2039,6 +2078,10 @@ static bool agents_plan_trash(struct tmail_app *app, struct agents_plan *p, stru
         const struct tmail_app_account *acc = &app->accounts.items[group->account];
         // Without a Trash, d deletes for good: never for agents.
         str trash = agents_folder_of_role(acc, tmail_folder_trash);
+        if (!tmail_app_folders_known(acc)) {
+            buf_put(why, STR(AGENTS_UNREACHED));
+            return false;
+        }
         if (trash.ptr == nullptr) {
             tmail_account_shown_name(&acc->account, why);
             buf_put(why, STR(" has no Trash folder, so nothing can be moved there"));
@@ -2063,7 +2106,11 @@ static bool agents_plan_trash(struct tmail_app *app, struct agents_plan *p, stru
 static bool agents_plan_undo(struct tmail_app *app, int64_t id, struct agents_plan *p, struct buf *why) {
     bool found = false;
     struct tmail_err err;
-    if (tmail_store_change(&app->store, id, &p->undo, &found, app->a, &err) != status_ok || !found) {
+    if (tmail_store_change(&app->store, id, &p->undo, &found, app->a, &err) != status_ok) {
+        buf_put(why, STR(AGENTS_UNREACHED));
+        return false;
+    }
+    if (!found) {
         buf_put(why, STR("No change has that id (they're kept 30 days)"));
         return false;
     }
@@ -2180,7 +2227,7 @@ static bool agents_plan(struct tmail_app *app, struct tmail_agent_call *call, st
         }
         for (size_t k = 0; k < args->ids.len; k++) {
             struct tmail_key key;
-            if (tmail_app_agent_key(app, buf_str(&args->ids.items[k]), &key)) {
+            if (tmail_app_agent_key(app, buf_str(&args->ids.items[k]), &key, nullptr)) {
                 tmail_keys_add(&p->keys, key.account, buf_str(&key.folder), key.uid, app->a);
                 buf_drop(&key.folder);
             }
@@ -2323,6 +2370,8 @@ static bool agents_apply_as(struct tmail_app *app, str who, struct agents_plan *
     int64_t before = 0;
     (void)tmail_app_keep_change(app, &before);
     size_t count = agents_plan_count(p);
+    size_t moved = 0; // groups
+    bool made = true; // the whole of it
     struct decl_json_writer w;
     switch (p->action) {
     case agents_undo: {
@@ -2362,23 +2411,30 @@ static bool agents_apply_as(struct tmail_app *app, str who, struct agents_plan *
                 tmail_keys_add(&keys, group->account, buf_str(&group->folder), group->uids.items[k], app->a);
             }
         }
-        tmail_app_change_flag(app, keys.items, keys.len,
-                              p->action == agents_seen ? tmail_flag_seen : tmail_flag_flagged, p->on);
+        made = tmail_app_change_flag(app, keys.items, keys.len,
+                                     p->action == agents_seen ? tmail_flag_seen : tmail_flag_flagged, p->on);
         tmail_keys_drop(&keys);
         break;
     }
-    case agents_tag:
-        (void)tmail_app_change_tag(app, &p->groups, buf_str(&p->tag), p->on);
+    case agents_tag: {
+        size_t tagged = 0;
+        made = tmail_app_change_tag(app, &p->groups, buf_str(&p->tag), p->on, &tagged) && tagged > 0;
         break;
+    }
     case agents_move:
-        for (size_t g = 0; g < p->groups.len; g++) {
+        for (size_t g = 0; g < p->groups.len && made; g++) {
             const struct tmail_group *group = &p->groups.items[g];
-            tmail_app_move_messages(app, group->account, buf_str(&group->folder), group->uids.items, group->uids.len,
-                                    buf_str(&p->targets.items[g]));
+            made = tmail_app_move_messages(app, group->account, buf_str(&group->folder), group->uids.items,
+                                           group->uids.len, buf_str(&p->targets.items[g]));
+            moved += made ? 1 : 0;
         }
         break;
     case agents_unsubscribing:
         buf_put(out, STR("That isn't a change"));
+        return false;
+    }
+    if (!made && moved == 0) {
+        buf_put(out, STR(AGENTS_UNREACHED));
         return false;
     }
     if (app->has_change) {
@@ -2388,6 +2444,13 @@ static bool agents_apply_as(struct tmail_app *app, str who, struct agents_plan *
     int64_t id = 0;
     bool kept = tmail_app_keep_change(app, &id);
     agents_spend(app, count, p->trash);
+    if (!made) {
+        buf_format(out,
+                   "Only the mail of %zu of %zu folders was moved: the rest can't be reached now, so is where it was",
+                   moved, p->groups.len);
+        tmail_app_infof(app, "%.*s: %.*s", (int)who.len, who.ptr, (int)out->len, out->ptr);
+        return false;
+    }
     struct buf done;
     buf_init(&done, app->a);
     struct tmail_change change;
@@ -2399,7 +2462,10 @@ static bool agents_apply_as(struct tmail_app *app, str who, struct agents_plan *
     } else {
         buf_put(&done, buf_str(&p->what));
     }
-    tmail_app_infof(app, "%.*s: %.*s · z undoes", (int)who.len, who.ptr, (int)done.len, done.ptr);
+    tmail_app_infof(app, "%.*s: %.*s%s", (int)who.len, who.ptr, (int)done.len, done.ptr,
+                    kept                 ? " · z undoes"
+                    : app->change_unkept ? " · z can't undo it: the mail couldn't be reached to keep it"
+                                         : "");
     decl_json_writer_init(&w, out, decl_json_compact);
     decl_json_object_begin(&w);
     decl_json_key(&w, STR("change"));
@@ -2608,8 +2674,7 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
         ok = agents_search(app, tmail_agent_search_of(call), &out);
         break;
     case tmail_agent_list_changes:
-        agents_changes(app, tmail_agent_changes_of(call), &out);
-        ok = true;
+        ok = agents_changes(app, tmail_agent_changes_of(call), &out);
         break;
     case tmail_agent_release_ready:
         buf_put(&out, STR("That isn't something tuimail does"));

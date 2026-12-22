@@ -490,6 +490,10 @@ const struct tmail_folder *tmail_app_folder_for(const struct tmail_app_account *
     return nullptr;
 }
 
+bool tmail_app_folders_known(const struct tmail_app_account *acc) {
+    return acc->folders.len > 0;
+}
+
 str tmail_app_inbox(const struct tmail_app_account *acc) {
     const struct tmail_folder *f = tmail_app_folder_for(acc, tmail_folder_inbox);
     return f != nullptr ? buf_str(&f->name) : STR("INBOX");
@@ -1127,21 +1131,37 @@ bool tmail_app_shows(const struct tmail_app *app, size_t i, str folder) {
     return app->place.account == i && str_eq(buf_str(&app->place.folder), folder);
 }
 
-uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder) {
+bool tmail_app_uidvalidity_read(struct tmail_app *app, size_t account, str folder, uint32_t *out) {
+    *out = 0;
     if (account >= app->accounts.len) {
-        return 0;
+        return false;
     }
     struct tmail_known known = {0};
     struct tmail_err err;
     if (tmail_store_known(&app->store, buf_str(&app->accounts.items[account].id), folder, &known, &err) !=
         status_ok) {
-        return 0;
+        return false;
     }
-    return known.uidvalidity;
+    *out = known.uidvalidity;
+    return true;
+}
+
+uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder) {
+    uint32_t now = 0;
+    (void)tmail_app_uidvalidity_read(app, account, folder, &now);
+    return now;
+}
+
+void tmail_app_unreached(struct tmail_app *app, const char *not_done) {
+    tmail_app_errorf(app, "%s: the mail can't be reached now. Try again in a moment", not_done);
 }
 
 bool tmail_app_still_means(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity) {
-    uint32_t now = tmail_app_uidvalidity(app, account, folder);
+    uint32_t now = 0;
+    if (!tmail_app_uidvalidity_read(app, account, folder, &now)) {
+        tmail_app_unreached(app, "Nothing was done");
+        return false;
+    }
     bool same = uidvalidity == 0 || now == 0 || now == uidvalidity;
     if (!same) {
         tmail_app_error(app, STR("That folder was made again on the server: nothing was done"));

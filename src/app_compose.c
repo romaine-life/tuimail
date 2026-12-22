@@ -67,22 +67,33 @@ static bool compose_resolve(struct tmail_app *app, const struct tmail_kept *k) {
 }
 
 // Deletes the saved draft a sent or saved message replaces: in its own account, only if it's still
-// that message.
-static void compose_replace_draft(struct tmail_app *app, const struct tmail_kept *draft_of) {
-    if (compose_resolve(app, draft_of)) {
+// that message. done: what was done, said; that the older draft stays too, when it can't be taken away now.
+static void compose_replace_draft(struct tmail_app *app, const struct tmail_kept *draft_of, str done) {
+    if (draft_of->has && draft_of->account < app->accounts.len) {
         uint32_t uid = draft_of->uid;
-        tmail_app_delete_forever(app, draft_of->account, buf_str(&draft_of->folder), &uid, 1);
+        str folder = buf_str(&draft_of->folder);
+        uint32_t now = 0;
+        if (!tmail_app_uidvalidity_read(app, draft_of->account, folder, &now) ||
+            (compose_resolve(app, draft_of) &&
+             !tmail_app_delete_forever(app, draft_of->account, folder, draft_of->uidvalidity, &uid, 1))) {
+            tmail_app_errorf(app, "%.*s · The older draft stays in Drafts: the mail can't be reached now", (int)done.len,
+                             done.ptr);
+            return;
+        }
     }
+    tmail_app_info(app, done);
 }
 
 void tmail_app_put_elsewhere(struct tmail_app *app, size_t i, const struct tmail_kept *replying,
-                             const struct tmail_kept *draft_of) {
+                             const struct tmail_kept *draft_of, str done) {
     if (replying->has && replying->account != i && compose_resolve(app, replying)) {
         const struct tmail_key key = {.account = replying->account, .folder = replying->folder, .uid = replying->uid};
         (void)tmail_app_set_flag(app, &key, 1, tmail_flag_answered, true);
     }
     if (draft_of->has && draft_of->account != i) {
-        compose_replace_draft(app, draft_of);
+        compose_replace_draft(app, draft_of, done);
+    } else {
+        tmail_app_info(app, done);
     }
 }
 
@@ -110,7 +121,9 @@ static void compose_job_free(struct compose_job *j) {
 }
 
 static void compose_kept_copy(struct tmail_kept *to, const struct tmail_kept *from) {
-    tmail_kept_set(to, from->account, buf_str(&from->folder), from->uidvalidity, from->uid, alloc_heap());
+    if (from->has) {
+        tmail_kept_set(to, from->account, buf_str(&from->folder), from->uidvalidity, from->uid, alloc_heap());
+    }
 }
 
 static void compose_draft_run(void *arg) {
@@ -154,6 +167,13 @@ static void compose_draft_run(void *arg) {
 // Makes the message to write from message (i, folder, uid), its bytes raw, in the background.
 void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t uid, str raw,
                           enum tmail_pending_kind kind) {
+    // What its UID means now: saving the draft again deletes the one it was, which must be that one.
+    uint32_t uidvalidity = 0;
+    bool known = tmail_app_uidvalidity_read(app, i, folder, &uidvalidity);
+    if (!known && kind == tmail_pending_edit_draft) {
+        tmail_app_unreached(app, "Not opened in the composer");
+        return;
+    }
     struct allocator *a = alloc_heap();
     struct compose_job *j = ALLOC_ZEROED(a, struct compose_job, 1);
     j->q = platform_queue_ref(app->events);
@@ -164,7 +184,9 @@ void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t 
     j->kind = kind;
     buf_init(&j->raw, a);
     buf_put(&j->raw, raw);
-    tmail_kept_set(&j->kept, i, folder, tmail_app_uidvalidity(app, i, folder), uid, a);
+    if (known) {
+        tmail_kept_set(&j->kept, i, folder, uidvalidity, uid, a);
+    }
     const struct tmail_app_reader *r = app->reader;
     j->archived = r != nullptr && r->has_archived && r->account == i && r->uid == uid &&
                   str_eq(buf_str(&r->folder), folder);
@@ -416,7 +438,6 @@ void tmail_app_send_message(struct tmail_app *app, bool has_confirmed, uint64_t 
             done->ok = true;
             tmail_app_post(app->events, done);
         } else {
-            const struct tmail_folder *kept = tmail_app_folder_for(&app->accounts.items[i], tmail_folder_sent);
             struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_send, i);
             buf_put(&p->from, buf_str(&sent.from));
             for (size_t k = 0; k < sent.rcpts.len; k++) {
@@ -424,7 +445,7 @@ void tmail_app_send_message(struct tmail_app *app, bool has_confirmed, uint64_t 
             }
             buf_put(&p->raw, buf_str(&copy.raw));
             if (tmail_account_save_sent(account)) {
-                buf_put(&p->folder, kept != nullptr ? buf_str(&kept->name) : STR("Sent"));
+                tmail_app_putting_in(p, app, i, tmail_folder_sent);
             }
             buf_put(&p->message_id, buf_str(&message_id));
             for (size_t k = 0; k < sent.to.len; k++) {
@@ -470,10 +491,7 @@ void tmail_app_on_sent(struct tmail_app *app, struct tmail_app_event *e) {
         (void)tmail_app_set_flag(app, &key, 1, tmail_flag_answered, true);
         buf_drop(&key.folder);
     }
-    if (e->draft_of.has) {
-        compose_replace_draft(app, &e->draft_of);
-        tmail_app_info(app, buf_str(&said));
-    }
+    compose_replace_draft(app, &e->draft_of, buf_str(&said));
     buf_drop(&said);
 }
 
@@ -533,13 +551,12 @@ void tmail_app_save_draft(struct tmail_app *app) {
         struct tmail_kept draft_of = c->draft_of;
         c->draft_of = (struct tmail_kept){0};
         tmail_app_composer_close(app);
-        compose_replace_draft(app, &draft_of);
+        compose_replace_draft(app, &draft_of, STR("Saved in Drafts"));
         tmail_kept_drop(&draft_of);
-        tmail_app_info(app, STR("Saved in Drafts"));
     } else {
         struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_draft, i);
         buf_put(&p->raw, buf_str(&built.raw));
-        buf_put(&p->folder, name);
+        tmail_app_putting_in(p, app, i, tmail_folder_drafts);
         buf_put(&p->message_id, buf_str(&message_id));
         compose_put(app, c, p);
     }

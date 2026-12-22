@@ -550,7 +550,7 @@ TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) 
     // Deleted for good in the second while no PC fetches: gone from both, and from the server once one does.
     CHECK(job_ends(&jobs[0]));
     const uint32_t two = 2;
-    tmail_app_delete_forever(&w[1], 0, STR("INBOX"), &two, 1);
+    CHECK(tmail_app_delete_forever(&w[1], 0, STR("INBOX"), 100, &two, 1));
     SHOWS(shown(&w[0], 2) == nullptr && shown(&w[1], 2) == nullptr);
     SHOWS(w[1].accounts.items[0].waiting == 1);
     CHECK_EQ(servers_look(s, "INBOX", 2).uid, 2U);

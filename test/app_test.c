@@ -353,7 +353,7 @@ static void a_delete_for_good_is_kept_until_the_server_has_made_it(void) {
     CHECK(tmail_store_messages(&app.store, id, STR("INBOX"), 1, &newest, app.a, &err) == status_ok);
     uint32_t uid = newest.len > 0 ? newest.items[0].uid : 0;
     tmail_messages_drop(&newest);
-    tmail_app_delete_forever(&app, 0, STR("INBOX"), &uid, 1);
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 0, &uid, 1));
     struct tmail_pending_deletes pending = {0};
     CHECK(tmail_store_pending_deletes(&app.store, id, &pending, app.a, &err) == status_ok);
     CHECK(pending.len == 1 && str_eq(buf_str(&pending.items[0].folder), STR("INBOX")) &&

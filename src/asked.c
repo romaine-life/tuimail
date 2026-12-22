@@ -442,6 +442,53 @@ struct tmail_app_putting *tmail_app_putting_new(const struct tmail_app *app, enu
     return p;
 }
 
+struct asks_put_job {
+    struct platform_queue *q;
+    uint64_t job;
+    struct tmail_store store;
+    struct tmail_app_putting *p;
+    size_t account;   // p's
+    struct buf again; // the account's id of what is given up
+};
+
+static str asks_folder_named(enum tmail_folder_role role) {
+    return role == tmail_folder_drafts ? STR("Drafts") : STR("Sent");
+}
+
+void tmail_app_putting_in(struct tmail_app_putting *p, const struct tmail_app *app, size_t i,
+                          enum tmail_folder_role role) {
+    const struct tmail_app_account *acc = &app->accounts.items[i];
+    const struct tmail_folder *f = tmail_app_folder_for(acc, role);
+    buf_clear(&p->folder);
+    p->find = tmail_app_folders_known(acc) ? tmail_folder_none : role;
+    if (p->find == tmail_folder_none) {
+        buf_put(&p->folder, f != nullptr ? buf_str(&f->name) : asks_folder_named(role)); // the server gets it if new
+    }
+}
+
+// The folder that wasn't known to the window: no guess is made while the mail can't be asked.
+STATUS static enum status asks_put_where(struct asks_put_job *j, struct tmail_err *err) {
+    struct tmail_app_putting *p = j->p;
+    if (p->find == tmail_folder_none) {
+        return status_ok;
+    }
+    struct tmail_folders all = {0};
+    if (tmail_store_folders(&j->store, buf_str(&p->account), &all, alloc_heap(), err) != status_ok) {
+        return status_failed;
+    }
+    buf_clear(&p->folder);
+    for (size_t k = 0; k < all.len && p->folder.len == 0; k++) {
+        if (all.items[k].role == p->find) {
+            buf_put(&p->folder, buf_str(&all.items[k].name));
+        }
+    }
+    if (p->folder.len == 0) {
+        buf_put(&p->folder, asks_folder_named(p->find));
+    }
+    tmail_folders_drop(&all);
+    return status_ok;
+}
+
 void tmail_app_putting_free(struct tmail_app_putting *p) {
     if (p == nullptr) {
         return;
@@ -460,19 +507,13 @@ void tmail_app_putting_free(struct tmail_app_putting *p) {
     ALLOC_DROP(alloc_heap(), p, 1);
 }
 
-struct asks_put_job {
-    struct platform_queue *q;
-    uint64_t job;
-    struct tmail_store store;
-    struct tmail_app_putting *p;
-    size_t account;   // p's
-    struct buf again; // the account's id of what is given up
-};
-
 // Its text first, under the id it is asked with after: so what is asked always has its text.
 STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocator *a, struct tmail_err *err) {
     struct tmail_app_putting *p = j->p;
     str account = buf_str(&p->account);
+    if (asks_put_where(j, err) != status_ok) {
+        return status_failed;
+    }
     struct error e;
     struct tmail_rec_next_uid_answer next = {};
     const struct tmail_rec_next_uid_ask ask = {.account = account, .folder = STR(TMAIL_ASKED_FOLDER)};
@@ -614,15 +655,17 @@ void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e) {
             STR("remember"),
             tmail_store_remember(&app->store, p->to.items, p->to.len, true, platform_unix_ms() / 1000, &err), &err);
     }
-    tmail_app_put_elsewhere(app, i, &p->replying, &p->draft_of);
+    struct buf done;
+    buf_init(&done, app->a);
     enum tmail_state_kind state = app->accounts.items[i].state.kind;
     if (state == tmail_state_offline || state == tmail_state_need_password) {
-        tmail_app_infof(app, "It is %s by itself once %s · E lists it, to take back",
-                        send ? "sent" : "saved in Drafts",
-                        state == tmail_state_offline ? "the server can be reached" : "you have signed in");
+        buf_format(&done, "It is %s by itself once %s · E lists it, to take back", send ? "sent" : "saved in Drafts",
+                   state == tmail_state_offline ? "the server can be reached" : "you have signed in");
     } else {
-        tmail_app_info(app, send ? STR("Sending…") : STR("Saving in Drafts…"));
+        buf_put(&done, send ? STR("Sending…") : STR("Saving in Drafts…"));
     }
+    tmail_app_put_elsewhere(app, i, &p->replying, &p->draft_of, buf_str(&done));
+    buf_drop(&done);
     app->accounts.items[i].waiting++;
     if (app->asks != nullptr) {
         struct asks_mine *m = asks_mine_new(app, send ? asks_send : asks_draft, i, p->id);
