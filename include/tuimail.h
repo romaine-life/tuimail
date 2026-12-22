@@ -13,6 +13,7 @@
 #include "base/utf8.h"
 #include "decl.h"
 #include "language.h"
+#include "language/line.h"
 #include "netclient.h"
 
 // --- Lists of pieces ------------------------------------------------------------------------------
@@ -590,6 +591,17 @@ int tmail_world_run(const str *args, size_t count);
 // start again (tmail_respawn_onto) bring it back: tmail_world_run with no words, never parsing any. 2 for a run that
 // isn't tuimail's.
 int tmail_world_typed_run(const struct lang_app_run *run);
+
+// The line tuimail's calls of its database go over (gen/tuimail/calls.proto, tuimail_database.h), set as ix starts;
+// before that, each fails, saying so.
+void tmail_line_set(struct lang_line line);
+// What lies on the house's log from before the database, put in it once for all PCs, and left where it is: on every PC,
+// once its member has what the PCs share. One that fails is run again later. Not on the member's thread.
+STATUS enum status tmail_bring_before(struct error *err);
+// The mail archive a birth or a release brought, from its files in born (<house>\\born, ix/wad's wad_born.h), put in the
+// database with its words where it isn't in it yet: *brought how many records. A file goes once all of it is in; one
+// that fails, or was cut off, is run again. Lays out HTML: not on a small stack.
+STATUS enum status tmail_born(str born, size_t *brought, struct error *err);
 
 // tuimail's MCP server, over HTTP (Model Context Protocol's Streamable HTTP): one message an agent
 // POSTs to ix's port (/claude/mcp/tuimail), answered by a call. It keeps no session: every message

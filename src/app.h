@@ -475,8 +475,6 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_worker,   // account (by id): event
     tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
     tmail_app_previews, // account (by id): folders, uids, previews
-    tmail_app_archive_worded, // job: account (by id): an archived message's uid and what was made of it (made),
-                              // n: how many of the job's are still to come (0: the last)
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
@@ -627,7 +625,6 @@ struct tmail_app_event {
     struct tmail_tui_events terminal;
     struct tmail_tokens tokens;
     bool has_tokens;
-    struct tmail_archive_made made; // archive_worded's
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -713,14 +710,6 @@ struct tmail_app {
     struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
     struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
     struct tmail_agent_spents archive_reads; // agents' reads of the archive in the last hour
-    // The archive's words being made (app_archive.c): the account at it, the job making a few (0: none), whether
-    // keeping one of them failed (the rest of the job's are passed over), and whether every account's are made.
-    struct {
-        size_t account;
-        uint64_t job;
-        bool failed;
-        bool done;
-    } wording;
     struct tmail_agent_spents agent_saves;   // attachments agents saved in the last hour
     struct tmail_app_unsubscribes agent_unsubscribes; // agents' unsubscribes on their way
     uint64_t next_unsubscribe;
@@ -853,9 +842,6 @@ void tmail_app_search_archive(struct tmail_app *app, str query);
 void tmail_app_archive_found(struct tmail_app *app, str query, const struct tmail_founds *found);
 // An archived message, account's number message, opened in the reader as its own: to read, reply to and forward.
 void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message);
-// The archive's words made, a few messages at a time in the background, account by account, until every one's are
-// (tmail_store_archive_unworded); once each start, and again as each few are kept (tmail_app_archive_worded).
-void tmail_app_word_archive(struct tmail_app *app);
 
 // The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
 // it's freed.
@@ -1009,11 +995,6 @@ void tmail_app_stored(str op, enum status s, const struct tmail_err *err);
 
 // Lays raw out width wide in the background: a rendered event with generation follows.
 void tmail_app_start_render(struct tmail_app *app, uint64_t generation, uint16_t width, bool prefer_plain, str raw);
-// Makes the words of account i's archived messages (uids and raws in step) in the background, a message at a time: an
-// archive_worded event for each, with the job's id, follows as each is made, and its bytes are let go; 0 when no thread
-// could start.
-uint64_t tmail_app_make_archive_words(struct tmail_app *app, str account, const struct tmail_u32s *uids,
-                                      const struct tmail_bufs *raws);
 // Makes the list's previews of these messages (folders, uids and raws in step) in the background.
 void tmail_app_make_previews(struct tmail_app *app, size_t i, const struct tmail_bufs *folders,
                              const struct tmail_u32s *uids, const struct tmail_bufs *raws);

@@ -9,10 +9,14 @@ ix/fzt
 # The save, checkpointed for a release or a crash, and the settings changed (src/saved.c, ORD-707).
 ix/save
 # The world: its moves to this tuimail, whether a client shows it, and the pane started again (ATT-55);
-# and the records it keeps (gen/records.c: the language's records generator, src/store.c).
+# and its database, with the calls it is asked by (gen/tuimail.c, src/backend.c, src/store.c).
 ix/language
-# The house its records are on: this PC's member (house_pc_host), and a house of its own in the tests.
+# The house the database is kept by the backend of, the records on its log from before, and the tests' PCs.
 ix/house
+# The tests' own database's end (sqlite3_shutdown).
+ix/sqlite
+# The archive a birth or a release brings, from the files it wrote (wad_born.h, src/born.c).
+ix/wad
 # ix/platform's header includes ix/logline's; tuimail.log is a logline log.
 ix/logline
 # TLS to mail servers and HTTP's token requests (netclient_tls: mbedTLS, the system's certificates).
@@ -21,7 +25,7 @@ ix/netclient
 ix/one-copy
 ix/platform
 # Trying again and waiting: the inbox watch connects again after a failure, and waits for its workers (src/worker.c),
-# the agent's answer (src/agent.c) and its own house's first election (src/store.c).
+# the agent's answer (src/agent.c).
 ix/retry
 # The sign-in's return from the browser, on the loopback (ORD-557).
 ix/serve

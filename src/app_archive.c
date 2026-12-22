@@ -3,20 +3,13 @@
 // mail, which a wad seeds as tuimail's own records (tmail.h's TMAIL_ARCHIVE_FOLDER). The palette's
 // "search the archive" asks for words; what the archive has comes as a picker, and the one picked opens
 // in the reader as its own: it can be read, replied to and forwarded, and nothing that changes mail
-// touches it. Both are reads of this PC's member of the house, as the folders' are. Its words, by which
-// it's searched as the session's index searched it, and what its record lacks, are made here once it's
-// in, a message at a time. Where: on the PC whose house member holds the archive's records, read here
-// (today every whole member holds every type); once ix/house declares which PCs keep which types
-// (placement, piece 4), the pass is to start only where tuimail.body is kept.
+// touches it. Both ask tuimail's database (tmail_store_search_archive, tmail_store_body), as the lists do.
 #include "app.h"
 
 #include "platform/core.h"
 
 // The most a search shows.
 #define ARCHIVE_MOST 200u
-// The most messages, and of their bytes, whose words one job makes (at least one message).
-#define ARCHIVE_WORDS_AT_ONCE 32u
-#define ARCHIVE_WORDS_BYTES ((size_t)16 << 20)
 
 bool tmail_app_reading_archive(struct tmail_app *app) {
     bool archived = app->focus == tmail_focus_reader && app->reader != nullptr && app->reader->has_archived;
@@ -164,54 +157,4 @@ void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message
     app->focus = tmail_focus_reader;
     buf_drop(&raw);
     tmail_app_render(app);
-}
-
-void tmail_app_word_archive(struct tmail_app *app) {
-    if (app->wording.job != 0 || app->wording.done) {
-        return;
-    }
-    struct tmail_u32s uids = {.a = alloc_heap()};
-    struct tmail_bufs raws = {.a = alloc_heap()};
-    struct tmail_u32s made = {.a = alloc_heap()};
-    while (app->wording.account < app->accounts.len && made.len == 0) {
-        str account = buf_str(&app->accounts.items[app->wording.account].id);
-        struct tmail_err err;
-        uids.len = 0;
-        if (tmail_store_archive_unworded(&app->store, account, ARCHIVE_WORDS_AT_ONCE, &uids, &err) != status_ok) {
-            tmail_app_stored(STR("archive_unworded"), status_failed, &err);
-            break;
-        }
-        size_t bytes = 0;
-        struct buf raw;
-        buf_init(&raw, alloc_heap());
-        for (size_t n = 0; n < uids.len && (made.len == 0 || bytes < ARCHIVE_WORDS_BYTES); n++) {
-            bool found = false;
-            buf_clear(&raw);
-            if (tmail_store_body(&app->store, account, STR(TMAIL_ARCHIVE_FOLDER), uids.items[n], &raw, &found, &err) !=
-                status_ok) {
-                tmail_app_stored(STR("archive_body"), status_failed, &err);
-                break;
-            }
-            // One whose body doesn't read whole has no words to make: its record's are what it has.
-            tmail_u32s_push(&made, uids.items[n], alloc_heap());
-            tmail_bufs_push(&raws, found ? buf_str(&raw) : STR(""), alloc_heap());
-            bytes += raw.len;
-        }
-        buf_drop(&raw);
-        if (made.len == 0) {
-            if (uids.len > 0) {
-                break; // a body that didn't read: tried again at the next start
-            }
-            app->wording.account++;
-        }
-    }
-    if (made.len > 0) {
-        app->wording.job = tmail_app_make_archive_words(app, buf_str(&app->accounts.items[app->wording.account].id),
-                                                        &made, &raws);
-    }
-    // Done: every account's are made, or one couldn't be read or begun (tried again at the next start).
-    app->wording.done = app->wording.job == 0;
-    tmail_u32s_drop(&uids);
-    tmail_u32s_drop(&made);
-    tmail_bufs_drop(&raws);
 }

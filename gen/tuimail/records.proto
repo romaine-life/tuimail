@@ -1,11 +1,10 @@
-// What tuimail keeps between runs (src/store.c), as records on the house's log (ix/house, kb
-// c-world-house-records): each account's folders, the headers of their messages, the messages opened
-// (so they read offline), the deletes for good still to make, the addresses written to, and the
-// changes made, to undo. Every type is keyed by the key store.c gives it: an account and a folder
-// are each written as their length, a colon and their bytes, so any name keys exactly, and a UID as
-// ten digits, so a folder's messages list in UID order. The archive's messages are messages and
-// bodies too, in each account's archive folder (tmail.h's TMAIL_ARCHIVE_FOLDER), which a wad seeds
-// (genesis-wad's src/tuimail.c writes these types as this file declares them).
+// tuimail's records, in a database of its own that ix's backend keeps (backend plan 5.7; src/backend.c, which alone
+// writes them): each account's folders, the headers of their messages, the messages opened (so they read offline), the
+// deletes for good still to make, the addresses written to, and the changes made, to undo. Every type is keyed by the
+// key backend.c gives it: an account and a folder are each written as their length, a colon and their bytes, so any name
+// keys exactly, and a UID as ten digits, so a folder's messages list in UID order. The archive's messages are messages
+// and bodies too, in each account's archive folder (tmail.h's TMAIL_ARCHIVE_FOLDER), which a birth or a release brings
+// (genesis-wad's src/tuimail.c writes messages, bodies and body parts as this file has them; src/born.c loads them).
 syntax = "proto3";
 
 package tuimail;
@@ -49,8 +48,8 @@ message Message {
   option (index) = "by-account field account_order";
   // A moved message found again.
   option (index) = "by-message-id field message_id";
-  // The archive searched (tmail_store_search_archive): by the words of who wrote it, to whom, and what about.
-  option (index) = "words words subject=2 from_name from_addr to_list cc_list preview";
+  // The messages with a tag, by what their tags are.
+  option (index) = "by-tags field tags";
   string account = 1;
   string folder = 2;
   uint32 uid = 3;
@@ -81,21 +80,28 @@ message Message {
 
 // tuimail.body: a whole message kept, keyed as its headers are. One that fits is held here (parts
 // 0); a bigger one is in `parts` records of tuimail.body-part, written first, and is read only when
-// their bytes come to size and hash: what a crash left half-written is never shown.
+// their bytes come to size and hash: what was cut off half-written is never shown.
 message Body {
   option (record) = true;
   option (given_key) = true;
-  // The archive searched by every word the session's index held (tmail_store_search_archive).
-  option (index) = "words words text";
   bytes raw = 1;
   uint32 parts = 2;
   uint64 size = 3;
   uint64 hash = 4; // FNV-1a over the whole message
-  // An archived message's words, as the session's index held them: its subject, sender, recipients
-  // and text (tmail_archive_make), made once by tuimail from raw; empty for the rest. Past
-  // TMAIL_ARCHIVE_WORDS_PIECE they go on in pieces, each a body record of text alone, keyed by this
-  // body's key, "w" and the piece's number (five digits, from 1).
-  string text = 5;
+}
+
+// tuimail.words: an archived message's words, as tuimail's session's index held them: its subject, sender, recipients
+// and text (tmail_archive_make), made from it as it is loaded and put with its body. Keyed by its body's key, "w" and
+// the piece's number (five digits, from 0).
+message Words {
+  option (record) = true;
+  option (given_key) = true;
+  // The archive searched (tmail_store_search_archive).
+  option (index) = "words words text";
+  // The pieces past a message's first, which are few: a search looks through them for words in more than one.
+  option (index) = "by-piece field piece";
+  string text = 1;
+  uint32 piece = 2;
 }
 
 // tuimail.body-part: a piece of a big message, keyed by its body's key and its number (five digits).

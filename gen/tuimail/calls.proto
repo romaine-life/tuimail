@@ -1,0 +1,399 @@
+// tuimail's named calls (backend plan 5.7): the one way to its mail, from any PC, answered by src/backend.c and asked by
+// src/store.c. An answer is a page of rows as they are kept: what is shown of them is the asker's. No call reads more than
+// a bounded number of rows or gives more than about 512 KB, so none holds the others up: one that isn't done says where
+// to go on from (next, or more).
+syntax = "proto3";
+
+package tuimail;
+
+import "records.proto";
+
+service Mail {
+  // An account's folders, by name; and one of them.
+  rpc Folders(FoldersAsk) returns (FoldersAnswer);
+  // A folder's messages unread and in all, of what is kept.
+  rpc Count(CountAsk) returns (CountAnswer);
+  // An account's messages, newest first, narrowed.
+  rpc Find(FindAsk) returns (FindAnswer);
+  // One message's headers and flags: by its UID, or, with none, the newest in its folder with its Message-ID.
+  rpc Header(HeaderAsk) returns (HeaderAnswer);
+  // The UIDs kept in a folder, in order.
+  rpc Uids(UidsAsk) returns (UidsAnswer);
+  // Every tag there is on these accounts' messages, as they are kept (words apart by spaces), each once.
+  rpc Tags(TagsAsk) returns (TagsAnswer);
+  // A piece of a message kept: its body's own bytes, or a part's.
+  rpc BodyRead(BodyReadAsk) returns (BodyReadAnswer);
+  rpc Deletes(DeletesAsk) returns (DeletesAnswer);
+  // Addresses that begin with some letters, or whose name has a word that does, the most written to first.
+  rpc Complete(CompleteAsk) returns (CompleteAnswer);
+  rpc Changes(ChangesAsk) returns (ChangesAnswer);
+  // The archive's messages that have every word, best first.
+  rpc SearchArchive(SearchArchiveAsk) returns (SearchArchiveAnswer);
+  // Which of some keys of a type have no record: what a load that was cut off still has to put.
+  rpc Missing(MissingAsk) returns (MissingAnswer);
+
+  // The account's folders as the server has them now, what is known of each one's state kept; those gone go, with their
+  // mail (a page of it a call: more).
+  rpc SetFolders(SetFoldersAsk) returns (SetFoldersAnswer) {
+    option (changes) = true;
+  }
+  // A folder's counts, or what is kept of it. A folder that isn't there stays so.
+  rpc SetFolder(SetFolderAsk) returns (SetFolderAnswer) {
+    option (changes) = true;
+  }
+  // Mail forgotten, a page a call (more): a folder's, whose state is then as new; or an account's, with its folders and
+  // all else about it, but its archive.
+  rpc Forget(ForgetAsk) returns (ForgetAnswer) {
+    option (changes) = true;
+  }
+  // Headers fetched: put where there are none, and the flags and tags alone where there are.
+  rpc PutHeaders(PutHeadersAsk) returns (PutHeadersAnswer) {
+    option (changes) = true;
+  }
+  // Messages and their bodies removed, some of them a call (done).
+  rpc Remove(RemoveAsk) returns (RemoveAnswer) {
+    option (changes) = true;
+  }
+  // A message's body put: its parts first, one a call, and the body last, with parts it had past these removed.
+  rpc PutPart(PutPartAsk) returns (PutPartAnswer) {
+    option (changes) = true;
+  }
+  rpc PutBody(PutBodyAsk) returns (PutBodyAnswer) {
+    option (changes) = true;
+  }
+  rpc SetPreview(SetPreviewAsk) returns (SetPreviewAnswer) {
+    option (changes) = true;
+  }
+  // The next UID of a folder kept in tuimail alone, never one it gave before.
+  rpc NextUid(NextUidAsk) returns (NextUidAnswer) {
+    option (changes) = true;
+  }
+  // Deletes for good still to make, or, with done, made.
+  rpc SetDeletes(SetDeletesAsk) returns (SetDeletesAnswer) {
+    option (changes) = true;
+  }
+  rpc Remember(RememberAsk) returns (RememberAnswer) {
+    option (changes) = true;
+  }
+  // A change kept, under the next id; those past their time, or past the newest thousand, go.
+  rpc AddChange(AddChangeAsk) returns (AddChangeAnswer) {
+    option (changes) = true;
+  }
+  rpc EditChanges(EditChangesAsk) returns (EditChangesAnswer) {
+    option (changes) = true;
+  }
+  // Archived messages' bodies put, whose parts are in already, each with its words and what its parse adds to its
+  // headers, so a body that is there has them. One that is there stays.
+  rpc PutArchived(PutArchivedAsk) returns (PutArchivedAnswer) {
+    option (changes) = true;
+  }
+  // Records from outside the database, each put where there is none of its key and a counter raised to the higher: what
+  // lay on the house's log before it (src/brought.c), the cache from before that (src/import.c), a birth's (src/born.c).
+  rpc Bring(BringAsk) returns (BringAnswer) {
+    option (changes) = true;
+  }
+}
+
+message FoldersAsk {
+  string account = 1;
+  bool one = 2;
+  string folder = 3; // when one
+}
+
+message FoldersAnswer {
+  repeated Folder folders = 1;
+}
+
+message CountAsk {
+  string account = 1;
+  string folder = 2;
+  string after = 3; // the last answer's next
+}
+
+message CountAnswer {
+  uint32 unread = 1; // of this page's
+  uint32 total = 2;
+  string next = 3; // empty: that was the last
+}
+
+message FindAsk {
+  string account = 1;
+  bool in_folder = 2;
+  string folder = 3; // when in_folder; else every one but the archive
+  bool has_until = 4;
+  int64 until = 5; // dated then or before
+  bool unread_only = 6;
+  bool starred_only = 7;
+  repeated string words = 8; // each found in a field, ASCII letters in either case alike
+  repeated string tags = 9;  // each a tag of it
+  uint32 most = 10;
+  string after = 11; // the last answer's next
+}
+
+message FindAnswer {
+  repeated Message messages = 1;
+  string next = 2; // where to go on from, though none was found in this page; empty: there are no more
+}
+
+message HeaderAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 uid = 3;
+  string message_id = 4; // when not empty, instead of uid
+}
+
+message HeaderAnswer {
+  bool found = 1;
+  Message message = 2;
+}
+
+message UidsAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 low = 3;
+  uint32 high = 4;
+}
+
+message UidsAnswer {
+  repeated uint32 uids = 1;
+  bool more = 2; // from the last one's next
+}
+
+message TagsAsk {
+  repeated string accounts = 1;
+  string after = 2; // the last answer's next
+}
+
+message TagsAnswer {
+  repeated string tags = 1;
+  string next = 2;
+}
+
+message BodyReadAsk {
+  string key = 1; // the body's
+  uint32 part = 2;
+  bool alone = 3; // the part, whether or not its body is in yet, which is put after it
+}
+
+message BodyReadAnswer {
+  bool found = 1;
+  bytes raw = 2;
+  uint32 parts = 3; // of its body: 0, that was all of it
+  uint64 size = 4;
+  uint64 hash = 5;
+}
+
+message DeletesAsk {
+  string account = 1;
+}
+
+message DeletesAnswer {
+  repeated PendingDelete deletes = 1; // by folder, UIDVALIDITY and UID
+}
+
+message CompleteAsk {
+  string begins = 1; // lower case
+  uint32 most = 2;
+}
+
+message CompleteAnswer {
+  repeated Address addresses = 1;
+}
+
+message ChangesAsk {
+  uint32 most = 1;
+  int64 since = 2; // made then or later
+  int64 id = 3;    // that one alone; 0: any
+}
+
+message ChangesAnswer {
+  repeated Change changes = 1; // newest first
+}
+
+message SearchArchiveAsk {
+  string words = 1; // one ending in * finds every word it begins
+  uint32 most = 2;
+}
+
+message SearchArchiveAnswer {
+  repeated Message messages = 1;
+}
+
+message MissingAsk {
+  string type = 1; // a record type's name: "tuimail.body"
+  repeated string keys = 2;
+}
+
+message MissingAnswer {
+  repeated uint32 at = 1; // their places in keys, in order
+}
+
+message SetFoldersAsk {
+  string account = 1;
+  repeated Folder folders = 2;
+}
+
+message SetFoldersAnswer {
+  bool more = 1; // mail of the folders gone is left: ask the same again
+}
+
+message SetFolderAsk {
+  string account = 1;
+  string folder = 2;
+  bool counts = 3; // unread and total; else the three before them
+  uint32 uidvalidity = 4;
+  uint32 low = 5;
+  uint32 high = 6;
+  uint32 unread = 7;
+  uint32 total = 8;
+}
+
+message SetFolderAnswer {}
+
+message ForgetAsk {
+  string account = 1;
+  bool in_folder = 2;
+  string folder = 3;
+}
+
+message ForgetAnswer {
+  bool more = 1;
+}
+
+message PutHeadersAsk {
+  string account = 1;
+  string folder = 2;
+  repeated Message messages = 3; // their account, folder and orders are made there
+  bool flags_alone = 4;          // of those kept; one that isn't stays so
+}
+
+message PutHeadersAnswer {}
+
+message RemoveAsk {
+  string account = 1;
+  string folder = 2;
+  repeated uint32 uids = 3;
+}
+
+message RemoveAnswer {
+  uint32 done = 1; // of uids, the first so many: ask again for the rest
+}
+
+message PutPartAsk {
+  string key = 1; // the body's
+  uint32 part = 2;
+  bytes raw = 3;
+}
+
+message PutPartAnswer {}
+
+message PutBodyAsk {
+  string key = 1;
+  Body body = 2;
+}
+
+message PutBodyAnswer {}
+
+message SetPreviewAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 uid = 3;
+  string preview = 4;
+}
+
+message SetPreviewAnswer {}
+
+message NextUidAsk {
+  string account = 1;
+  string folder = 2;
+}
+
+message NextUidAnswer {
+  uint32 uid = 1;
+}
+
+message SetDeletesAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 uidvalidity = 3;
+  repeated uint32 uids = 4;
+  bool done = 5;
+}
+
+message SetDeletesAnswer {}
+
+message RememberAsk {
+  repeated Address addresses = 1; // addr (lower case) and name
+  bool used = 2;                  // written to; else seen
+  int64 now = 3;
+}
+
+message RememberAnswer {}
+
+message AddChangeAsk {
+  Change change = 1; // its id is given there
+  int64 now = 2;
+}
+
+message AddChangeAnswer {
+  int64 id = 1;
+}
+
+enum ChangesEdit {
+  CHANGES_EDIT_NONE = 0;
+  CHANGES_EDIT_MOVED = 1;  // where the server put the messages: to's UIDVALIDITY and its UIDNEXT just before
+  CHANGES_EDIT_ERASED = 2; // the messages were deleted for good: their Message-IDs go
+  CHANGES_EDIT_UNDONE = 3; // the change id was undone
+  CHANGES_EDIT_OLD = 4;    // those made before since go
+}
+
+message EditChangesAsk {
+  ChangesEdit edit = 1;
+  string account = 2;
+  string folder = 3;
+  uint32 uidvalidity = 4;
+  repeated uint32 uids = 5;
+  string to = 6;
+  uint32 to_uidvalidity = 7;
+  uint32 floor = 8;
+  int64 id = 9;
+  int64 since = 10;
+}
+
+message EditChangesAnswer {}
+
+message PutArchivedAsk {
+  repeated Archived messages = 1;
+}
+
+message Archived {
+  string key = 1; // the body's
+  Body body = 2;
+  repeated string words = 3; // its pieces, in order
+  bool parsed = 4;           // it read as a message: what follows is its own
+  string in_reply_to = 5;
+  string refs = 6;
+  string to_list = 7;
+  string cc_list = 8;
+  bool attachments = 9;
+  string preview = 10;
+}
+
+message PutArchivedAnswer {
+  uint32 put = 1;
+}
+
+// A record as it is kept: its key, and its bytes as the type's message is encoded.
+message Keyed {
+  string key = 1;
+  bytes bytes = 2;
+}
+
+message BringAsk {
+  string type = 1;
+  repeated Keyed records = 2;
+}
+
+message BringAnswer {
+  uint32 put = 1;
+}

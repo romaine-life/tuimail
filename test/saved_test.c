@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "alone.h"
 #include "check.h"
 #include "platform.h"
 #include "save/save.h"
@@ -103,7 +104,7 @@ static void the_kit(void) {
 
 // --- An app over the demo's mail ------------------------------------------------------------------
 
-// The one store every app here reads: an inbox of made-up mail, on a house of its own, filled once (main).
+// The one store every app here reads: an inbox of made-up mail, in a database of its own, filled once (main).
 static struct tmail_store mail;
 
 static void mail_fill(str account) {
@@ -141,7 +142,7 @@ static void app_new(struct tmail_app *app) {
     struct allocator *a = alloc_heap();
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
-    struct tmail_store store = {.host = mail.host}; // main's to close
+    struct tmail_store store = {.line = mail.line}; // main's to close
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     tmail_app_init(app, a, &store, &settings, accounts.items, 1, false, nullptr, true);
@@ -397,7 +398,7 @@ static void a_setting_changed_is_kept(void) {
 
 int main(void) {
     size_t before = alloc_live();
-    tmail_store_alone(&mail);
+    alone_store(&mail);
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, alloc_heap());
     struct buf account;
@@ -411,7 +412,7 @@ int main(void) {
     what_is_gone_falls_back();
     the_checkpoint();
     a_setting_changed_is_kept();
-    tmail_store_close(&mail);
+    alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");
 }

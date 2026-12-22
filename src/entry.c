@@ -5,7 +5,6 @@
 #include <one_copy.h>
 #include <stdatomic.h>
 
-#include "house_pc.h"
 #include "language.h"
 #include "platform.h"
 
@@ -253,16 +252,10 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     if (tmail_log_open(dir, accounts->len, &err) != status_ok) {
         buf_format(&unlogged, "%s: %s", TMAIL_LOG_FILE, err.text);
     }
-    // The cache is tuimail's records on this PC's member of the house, waited for while ix starts.
+    // The cache is tuimail's database, asked over ix's line to it (tmail_line_set).
     struct tmail_store store;
     struct tmail_err terr;
-    struct house_host *house = house_pc_host(30000, &err);
-    enum status opened = status_failed;
-    if (house == nullptr) {
-        tmail_fail_from(&terr, TMAIL_CLASS(store), &err);
-    } else {
-        opened = tmail_store_open(house, &store, &terr);
-    }
+    enum status opened = tmail_store_open(&store, &terr);
     if (opened != status_ok) {
         tmail_log_failed(STR("opening the cache"), TMAIL_NO_ACCOUNT, terr.class);
         print_error(tmail_err_text(&terr));
@@ -284,7 +277,6 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     // pane, which has no terminal (tui_init_native says where).
     if (lang_world_current() == nullptr && (!platform_tty_is_terminal() || !platform_tty_stdout_is_terminal())) {
         print_error(STR("tuimail needs a terminal to run in (tuimail --help says more)"));
-        tmail_store_close(&store);
         decl_drop(&tmail_settings_decl, settings);
         buf_drop(&unlogged);
         return 1;
@@ -314,8 +306,6 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     }
     buf_drop(&note);
     buf_drop(&unlogged);
-    // The archive's words, made in the background where they aren't yet (app_archive.c).
-    tmail_app_word_archive(&app);
     // When it runs in a pane of a world, the world's move to it restarts it too.
     struct tmail_world_moves *moves = tmail_world_follow(app.events);
     enum status s = tmail_run(&app, &err);

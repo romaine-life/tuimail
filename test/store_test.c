@@ -1,4 +1,4 @@
-// What the store must never lose, on one house of the test's own: a folder kept here never gives a UID twice, a
+// What the store must never lose, on one database of the test's own: a folder kept here never gives a UID twice, a
 // message is kept whole however big it is, the archive outlives its account, and the old cache (tuimail.db, made by
 // the SQLite store before the records) is imported once, whole.
 #include "../src/tmail.h"
@@ -6,9 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "archived.h"
+#include "alone.h"
 #include "check.h"
 #include "platform.h"
-#include "records/records.h"
 
 static int64_t now_seconds(void) {
     return platform_unix_ms() / 1000;
@@ -74,7 +75,7 @@ static bool first_is(struct tmail_store *s, const char *prefix, bool address, co
     return same;
 }
 
-// A message past the house's entry is kept in parts, read back whole; one kept smaller after it
+// A message past one record is kept in parts, read back whole; one kept smaller after it
 // leaves no part behind.
 static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s) {
     struct tmail_err err;
@@ -95,10 +96,10 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
     uint64_t version = 0;
     struct error e;
     str part_key = STR("1:a5:INBOX000000000900001");
-    CHECK(tmail_rec_body_part_get(s->host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version != 0);
+    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version != 0);
     tmail_rec_body_part_clear(alloc_heap(), &part);
     struct tmail_rec_body_part changed = {.raw = STR("not the same")};
-    CHECK(tmail_rec_body_part_put(s->host, part_key, &changed, &version, nullptr, &e) == status_ok);
+    CHECK(tmail_rec_body_part_put(alone.host, part_key, &changed, &version, nullptr, &e) == status_ok);
     buf_clear(&got);
     CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
     CHECK(!found && got.len == 0);
@@ -106,7 +107,7 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
     CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, STR("small"), &err), &err));
     CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
     CHECK(found && str_eq(buf_str(&got), STR("small")));
-    CHECK(tmail_rec_body_part_get(s->host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
+    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
     tmail_rec_body_part_clear(alloc_heap(), &part);
     // Removed with its message, parts and all.
     CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
@@ -115,7 +116,7 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
     buf_clear(&got);
     CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
     CHECK(!found);
-    CHECK(tmail_rec_body_part_get(s->host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
+    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
     tmail_rec_body_part_clear(alloc_heap(), &part);
     buf_drop(&got);
     buf_drop(&big);
@@ -135,27 +136,31 @@ static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s)
 // An account forgotten: its cache goes, its archive stays, read whole.
 static void the_archive_is_kept_for_good(struct tmail_store *s) {
     struct tmail_err err;
-    struct error e;
     str raw = STR("From: Ann Lee <ann@example.org>\r\nTo: you@example.org\r\nSubject: Boat insurance\r\n\r\n"
                   "The boat is insured.\r\n");
     struct tmail_rec_message m = {
         .account = STR(ARCHIVE_ACCOUNT),
-        .folder = STR(TMAIL_ARCHIVE_FOLDER),
         .uid = 42,
         .message_id = STR("boat@example.org"),
         .date = ARCHIVE_DATE,
         .from_addr = STR("ann@example.org"),
         .to_list = STR("you@example.org"),
         .subject = STR("Boat insurance"),
-        .size = (uint32_t)raw.len,
-        .place = STR(ARCHIVE_PLACE),
-        .account_order = STR(ARCHIVE_ORDER),
     };
-    struct tmail_rec_body body = {.raw = raw, .size = raw.len};
-    uint64_t version = 0;
-    CHECK(tmail_rec_message_put(s->host, STR(ARCHIVE_KEY), &m, &version, nullptr, &e) == status_ok);
-    version = 0;
-    CHECK(tmail_rec_body_put(s->host, STR(ARCHIVE_KEY), &body, &version, nullptr, &e) == status_ok);
+    // Its key and orders, as genesis's test has them.
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    struct buf key, place, order;
+    buf_init(&key, alloc_heap());
+    buf_init(&place, alloc_heap());
+    buf_init(&order, alloc_heap());
+    tmail_key(&key, m.account, &folder, &m.uid);
+    tmail_orders(m.account, folder, m.date, m.uid, &place, &order);
+    CHECK(str_eq(buf_str(&key), STR(ARCHIVE_KEY)) && str_eq(buf_str(&place), STR(ARCHIVE_PLACE)) &&
+          str_eq(buf_str(&order), STR(ARCHIVE_ORDER)));
+    buf_drop(&order);
+    buf_drop(&place);
+    buf_drop(&key);
+    CHECK(archived_bring(s, m, raw));
     CHECK(add_local(s, ARCHIVE_ACCOUNT, "INBOX", raw) == 1);
     CHECK(ok(tmail_store_forget_account(s, STR(ARCHIVE_ACCOUNT), &err), &err));
     struct tmail_messages listed = {0};
@@ -401,13 +406,13 @@ int main(void) {
     (void)tmail_is_alphanumeric(0xE9);
     size_t before = alloc_live();
     struct tmail_store s;
-    tmail_store_alone(&s);
+    alone_store(&s);
     a_folder_kept_here_never_gives_a_uid_twice(&s);
     a_big_message_is_kept_in_parts_and_read_whole(&s);
     the_archive_is_kept_for_good(&s);
     an_old_cache_that_cant_be_read_is_left_for_the_next_start(&s);
     the_old_cache_is_imported_once_whole(&s);
-    tmail_store_close(&s);
+    alone_end();
     CHECK(alloc_live() == before);
     return check_end("store_test");
 }

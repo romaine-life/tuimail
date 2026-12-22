@@ -5,9 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "archived.h"
+#include "alone.h"
 #include "check.h"
 #include "platform.h"
-#include "records/records.h"
 
 // What the app last sent a worker (the Rust's test_sent's last).
 struct sent {
@@ -61,7 +62,7 @@ static void app_new(struct tmail_app *app) {
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, a);
     struct tmail_store store;
-    tmail_store_alone(&store);
+    alone_store(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     tmail_app_init(app, a, &store, &settings, accounts.items, 1, false, nullptr, true);
@@ -618,7 +619,7 @@ static void marked_messages_are_tagged_together(void) {
     buf_clear(&accounts.items[1].email);
     buf_put(&accounts.items[1].email, STR("sam@home.example"));
     struct tmail_store store;
-    tmail_store_alone(&store);
+    alone_store(&store);
     struct tmail_settings settings;
     tmail_settings_init(&settings, a);
     struct tmail_app app;
@@ -1047,8 +1048,8 @@ static void keys_reach_fzt_as_it_names_them(void) {
     CHECK(!tmail_fzt_key(tui_key_new(tui_fkey(1), 0), &k));
 }
 
-// The archive is tuimail's own records (TMAIL_ARCHIVE_FOLDER), as a wad seeds them: its words are made in the
-// background, after which a word of its text alone finds it, as the session's index did; it comes as a picker, each row
+// The archive is tuimail's own records (TMAIL_ARCHIVE_FOLDER), as a wad seeds them: its words are made as it comes in,
+// so a word of its text alone finds it, as the session's index did; it comes as a picker, each row
 // its date, sender, subject and the first place it was, "deleted there" when it left it; and the one picked opens in
 // the reader as the archive's copy. Nothing found is said.
 static void the_archive_is_searched_and_read_from_its_records(void) {
@@ -1064,7 +1065,6 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
     };
     struct tmail_rec_message m = {
         .account = account,
-        .folder = STR(TMAIL_ARCHIVE_FOLDER),
         .uid = 42,
         .message_id = STR("boat@example.org"),
         .date = 1546509600,
@@ -1072,19 +1072,9 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
         .from_addr = STR("ann@example.org"),
         .to_list = STR("you@example.org"),
         .subject = STR("Boat insurance"),
-        .size = (uint32_t)raw.len,
         .archived = {places, 2},
     };
-    struct tmail_rec_body body = {.raw = raw, .size = raw.len};
-    struct buf key;
-    buf_init(&key, alloc_heap());
-    buf_format(&key, "%zu:%.*s%zu:%s0000000042", account.len, (int)account.len, account.ptr,
-               strlen(TMAIL_ARCHIVE_FOLDER), TMAIL_ARCHIVE_FOLDER);
-    struct error e;
-    uint64_t version = 0;
-    CHECK(tmail_rec_message_put(app.store.host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
-    version = 0;
-    CHECK(tmail_rec_body_put(app.store.host, buf_str(&key), &body, &version, nullptr, &e) == status_ok);
+    CHECK(archived_bring(&app.store, m, raw));
     // A long one, answering it: its last word past 512 KiB of its text.
     struct buf big;
     buf_init(&big, alloc_heap());
@@ -1096,35 +1086,23 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
     buf_put(&big, STR("zanzibarquokka\r\n"));
     m.uid = 43;
     m.subject = STR("Re: Boat insurance");
-    m.size = (uint32_t)big.len;
-    buf_clear(&key);
-    buf_format(&key, "%zu:%.*s%zu:%s0000000043", account.len, (int)account.len, account.ptr,
-               strlen(TMAIL_ARCHIVE_FOLDER), TMAIL_ARCHIVE_FOLDER);
-    version = 0;
-    CHECK(tmail_rec_message_put(app.store.host, buf_str(&key), &m, &version, nullptr, &e) == status_ok);
-    struct tmail_err err;
-    CHECK(tmail_store_save_body(&app.store, account, STR(TMAIL_ARCHIVE_FOLDER), 43, buf_str(&big), &err) == status_ok);
+    CHECK(archived_bring(&app.store, m, buf_str(&big)));
     buf_drop(&big);
     const struct tmail_command *command = tmail_command_find(STR("search the archive"));
     CHECK(command != nullptr && tmail_command_unavailable(&app, command).len == 0);
-    // Its text's words aren't made yet: a word of its text alone finds nothing.
-    tmail_app_search_archive(&app, STR("harbour"));
-    CHECK(app.picker == nullptr && status_is(&app, "The archive has nothing for harbour"));
-    tmail_app_word_archive(&app);
-    uint64_t until = platform_timer_ms() + 10'000;
-    while (!app.wording.done && platform_timer_ms() < until) {
-        (void)tmail_app_wait_event(&app, 100);
-    }
-    CHECK(app.wording.done && app.wording.job == 0 && !app.wording.failed);
     // The long one's last word finds it; its record answers the first, as mail synced does.
     tmail_app_search_archive(&app, STR("zanzibarquokka"));
     CHECK(app.picker != nullptr && app.picker->ids.len == 1 && app.picker->ids.items[0] == 43);
-    struct tmail_rec_message answer;
-    version = 0;
-    CHECK(tmail_rec_message_get(app.store.host, alloc_heap(), buf_str(&key), &answer, &version, &e) == status_ok &&
-          version != 0 && str_eq(answer.in_reply_to, STR("boat@example.org")) && answer.preview.len > 0);
-    tmail_rec_message_clear(alloc_heap(), &answer);
-    buf_drop(&key);
+    struct tmail_message answer;
+    struct tmail_err err;
+    bool found = false;
+    CHECK(tmail_store_message(&app.store, account, STR(TMAIL_ARCHIVE_FOLDER), 43, &answer, &found, alloc_heap(), &err) ==
+              status_ok &&
+          found);
+    if (found) {
+        CHECK(str_eq(buf_str(&answer.summary.in_reply_to), STR("boat@example.org")) && answer.preview.len > 0);
+        tmail_message_drop(&answer);
+    }
     tmail_app_search_archive(&app, STR("ann harbour"));
     CHECK(app.picker != nullptr && app.picker->kind == tmail_picker_archive);
     if (app.picker != nullptr) {
@@ -1181,6 +1159,7 @@ int main(void) {
     the_palette_finds_a_command_by_name_and_runs_it();
     keys_reach_fzt_as_it_names_them();
     the_archive_is_searched_and_read_from_its_records();
+    alone_end();
     CHECK(alloc_live() == before);
     return check_end("app_test");
 }

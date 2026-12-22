@@ -9,7 +9,7 @@
 #include "base/dates.h"
 #include "base/utf8.h"
 #include "decl.h"
-#include "house.h"
+#include "keys.h"
 #include "serve.h"
 #include "tui.h"
 
@@ -615,20 +615,18 @@ void tmail_forward(const struct tmail_parsed *parsed, str raw, const struct tmai
 // A draft saved earlier, to write on: its fields, text and attachments.
 void tmail_from_saved(const struct tmail_parsed *parsed, str raw, struct tmail_draft *out, struct allocator *a);
 
-// --- The cache (store.c): tuimail's records ------------------------------------------------------
+// --- The cache (store.c): tuimail's database -----------------------------------------------------
 //
-// What tuimail keeps between runs, as records on the house's log (gen/records/records.proto, ix/house):
-// each account's folders, the headers of their messages, the messages opened (so they read offline),
-// the deletes for good still to make, the addresses written to, and the changes made, to undo. Every
-// PC that shares the house holds them. Every failure is classed as the store's. Lists given to fill
-// are emptied first, and take a when they have no allocator yet. A write reads what it changes
-// first and is made again when another change got there in between.
+// What tuimail keeps between runs, in its database (gen/tuimail/records.proto), which ix's backend keeps once for all
+// PCs, asked by its named calls (gen/tuimail/calls.proto) from any of them: each account's folders, the headers of
+// their messages, the messages opened, the deletes for good still to make, the addresses written to, and the changes
+// made, to undo; and the archive. Every failure is classed as the store's. Lists given to fill are emptied first, and
+// take a when they have no allocator yet. A write reads what it changes first and is made again when another change
+// got there in between.
 
 // Messages bigger than this aren't kept: they're fetched again to read.
 #define TMAIL_MAX_KEPT_BODY ((size_t)25 << 20U)
-// Changes are kept this long (seconds), and at most TMAIL_MAX_CHANGES.
-#define TMAIL_KEEP_CHANGES_FOR ((int64_t)30 * 24 * 3600)
-#define TMAIL_MAX_CHANGES 1000
+
 
 // What a folder is for, from the server's SPECIAL-USE attributes or its name; in the sidebar's
 // order. none is the Rust's None.
@@ -823,16 +821,11 @@ struct tmail_narrow {
 };
 
 struct tmail_store {
-    struct house_host *host;
-    struct buf own; // the folder of a house of its own (tmail_store_alone), removed at close; else empty
+    struct lang_line line;
 };
 
-// The store on this PC's member of the house (house_pc_host): its types declared, and changes past
-// TMAIL_KEEP_CHANGES_FOR dropped.
-STATUS enum status tmail_store_open(struct house_host *host, struct tmail_store *out, struct tmail_err *err);
-// A store on a house of its own, one member in a new temporary folder: the tests'.
-void tmail_store_alone(struct tmail_store *out);
-void tmail_store_close(struct tmail_store *s);
+// The store over the line tmail_line_set gave: changes past TMAIL_KEEP_CHANGES_FOR dropped.
+STATUS enum status tmail_store_open(struct tmail_store *out, struct tmail_err *err);
 // The cache tuimail kept before the records (tuimail.db, SQLite's file), at path: while it's there it
 // is imported (tmail_store_import), then renamed tuimail.db.imported, with its log beside it. Nothing
 // when it isn't there. On failure it's left as it is, for the next start to import again.
@@ -990,16 +983,10 @@ STATUS enum status tmail_store_forget_account(struct tmail_store *s, str account
 // UID the archive's own number for it (the session's), its body the message whole, its record what the session kept
 // of it: Message-ID, date, size, sender, recipients (To and Cc as one list), subject, when it kept it (kept_at), and
 // where it was in the account (archived: each folder, when the session saw it there and when it saw it gone). Its
-// words, as the session's index held them, are made here once it's in (tmail_archive_make, into its body's text), a
-// message at a time off the app's thread (app_archive.c), so the archive is searched by them as it was; and from the
-// same parse its record gains what the session's row didn't hold apart, as a message synced has it: the ids it
-// answers (in_reply_to, refs), To and Cc apart (to_list To alone), whether it has attachments, and its preview.
-#define TMAIL_ARCHIVE_FOLDER "Archive \xC2\xB7 kept"
-// A message's words are kept whole, in pieces of at most this: the first in its body's record (whose bytes are at most
-// 256 KiB, so the two fit one house log entry), each after it in a tuimail.body record of its own, keyed by the body's
-// key, "w" and its number in five digits (from 1), which holds text alone. A search finds a message by words in any of
-// its pieces.
-#define TMAIL_ARCHIVE_WORDS_PIECE ((size_t)512 << 10)
+// words, as the session's index held them, are made as it comes in (tmail_archive_make, src/born.c), so the archive is
+// searched by them as it was; and from the same parse its record gains what the session's row didn't hold apart, as a
+// message synced has it: the ids it answers (in_reply_to, refs), To and Cc apart (to_list To alone), whether it has
+// attachments, and its preview. The folder is TMAIL_ARCHIVE_FOLDER (keys.h).
 
 // Where an archived message is or was.
 struct tmail_place {
@@ -1031,8 +1018,7 @@ struct tmail_founds {
 };
 void tmail_founds_drop(struct tmail_founds *list);
 // The archive's messages with every word of query in their words as the session's index held them (subject, sender,
-// recipients and text), or, for those whose words aren't made yet, in their subject, sender or recipients (a word
-// ending in * matches every word it begins); best first, each once, at most limit; out emptied first.
+// recipients and text; a word ending in * matches every word it begins); best first, each once, at most limit; out emptied first.
 STATUS enum status tmail_store_search_archive(struct tmail_store *s, str query, size_t limit, struct tmail_founds *out,
                                               struct allocator *a, struct tmail_err *err);
 // What tuimail makes of an archived message once it's in: its words, and what its record lacks.
@@ -1048,16 +1034,6 @@ void tmail_archive_made_init(struct tmail_archive_made *m, struct allocator *a);
 void tmail_archive_made_drop(struct tmail_archive_made *m);
 // What a whole message makes, into out (emptied first), from one parse. Lays out HTML: not on a small stack.
 void tmail_archive_make(str raw, struct tmail_archive_made *out);
-// The UIDs of the account's archived messages whose words aren't made yet, in order, at most most; appended. One whose
-// body has its words already (another PC made them) is left out.
-STATUS enum status tmail_store_archive_unworded(struct tmail_store *s, str account, size_t most,
-                                                struct tmail_u32s *out, struct tmail_err *err);
-// The archived message's words kept (its body's text, in pieces past TMAIL_ARCHIVE_WORDS_PIECE) and its record given
-// what made holds apart, unless its body has its words already (another PC made them: they are the same); and the
-// account's archive worded up to uid.
-STATUS enum status tmail_store_archive_worded(struct tmail_store *s, str account, uint32_t uid,
-                                              const struct tmail_archive_made *made, struct tmail_err *err);
-
 // The start of a message's text for the list: one line, signature and quotes left out; appended.
 void tmail_preview(str text, struct buf *out);
 // The preview of a whole message, appended (lays out HTML: not on a small stack).
