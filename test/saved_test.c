@@ -737,6 +737,18 @@ static void home_told(struct tmail_app *app, struct tmail_rec_set_asked_ask ask)
     alloc_arena_finish(&arena);
 }
 
+// Asked for once more, and again: refused both times, for the same reason, and each is one more try.
+static bool refuses(struct tmail_app *app, bool draft, struct tmail_tries *tried, const char *why) {
+    bool same = true;
+    for (int i = 0; i < 2; i++) {
+        bool ok = false;
+        const uint32_t id = puts_message(app, draft, tried, &ok);
+        same = same && !ok && id != 0 && says(app, why) && !says(app, "Not known");
+        tmail_tries_add(tried, (struct tmail_try){.id = id, .draft = draft}, app->a);
+    }
+    return same;
+}
+
 // A message whose asking had no answer, asked for again: one is made, however far the first came.
 static void a_message_asked_for_twice_goes_once(void) {
     const struct lang_call *lost = nullptr;
@@ -767,21 +779,49 @@ static void a_message_asked_for_twice_goes_once(void) {
         CHECK(ok && there != 0 && still_asked(&app) == before + 1);
         tmail_tries_add(&tried, (struct tmail_try){.id = there, .draft = draft == 1}, app.a);
         home_told(&app, (struct tmail_rec_set_asked_ask){.id = there, .state = STR("begun")});
-        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && says(&app, "on its way"));
+        CHECK(refuses(&app, draft == 1, &tried, "on its way"));
         home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
         if (draft == 0) {
             // Sent: what is there under its id is the copy for Sent.
-            CHECK(puts_message(&app, false, &tried, &ok) == 0 && !ok && says(&app, "it went the first time"));
+            CHECK(refuses(&app, false, &tried, "it went the first time"));
             CHECK(still_asked(&app) == before + 1);
             home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
         }
-        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && says(&app, "done the first time"));
+        CHECK(refuses(&app, draft == 1, &tried, "done the first time"));
         CHECK(still_asked(&app) == before);
         if (draft == 1) {
             // Saved, and now to be sent: that isn't done yet.
             const uint32_t sent = puts_message(&app, false, &tried, &ok);
             CHECK(ok && still_asked(&app) == before + 1);
             home_told(&app, (struct tmail_rec_set_asked_ask){.id = sent, .given_up = true});
+        }
+        tmail_tries_drop(&tried);
+    }
+    // Sent, and nobody said so; saved in Drafts after, which never came: it isn't sent again, however often he asks. One
+    // that is being sent is refused so too, and goes again once the server didn't take it.
+    for (int done = 0; done < 2; done++) {
+        bool ok = false;
+        const size_t before = still_asked(&app);
+        struct tmail_tries tried = {};
+        const uint32_t first = puts_message(&app, false, &none, &ok);
+        CHECK(ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = first}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .state = STR("begun")});
+        lost = &tmail_rec_ask_call;
+        late_never = true;
+        const uint32_t never = puts_message(&app, done == 1, &tried, &ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = never, .draft = done == 1}, app.a);
+        late_never = false;
+        lost = nullptr;
+        CHECK(refuses(&app, false, &tried, "on its way"));
+        if (done == 1) {
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .copied = true});
+            CHECK(refuses(&app, false, &tried, "done the first time") && still_asked(&app) == before);
+        } else {
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .state = STR("failed")});
+            const uint32_t again = puts_message(&app, false, &tried, &ok);
+            CHECK(ok && still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = again, .given_up = true});
         }
         tmail_tries_drop(&tried);
     }

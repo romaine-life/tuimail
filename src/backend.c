@@ -1459,10 +1459,10 @@ STATUS static enum status be_unsubscribing(struct house_node *node, struct alloc
     return status_ok;
 }
 
-// Whether what was asked for before may be asked for again, by in: what still waits of it, or was refused, goes, its text
-// with it. *refused: why not. From the last one back, as each took the place of those before it; one there is nothing of
-// but its text never came, and does nothing if it comes yet, its text gone.
-STATUS static enum status be_asked_before(struct house_node *node, struct lang_writing *w, struct allocator *a,
+// Whether what was asked for before may be asked for again, by in. *refused: why not, and then nothing is changed, so the
+// next one is judged as this one was. From the last one back, as each took the place of those before it: one there is
+// nothing of but its text never came, and one there is nothing of at all is done.
+STATUS static enum status be_asked_before(struct house_node *node, struct allocator *a,
                                           const struct tmail_rec_ask_ask *in, str *refused, struct error *err) {
     str folder = STR(TMAIL_ASKED_FOLDER);
     bool sends = str_eq(in->asked->kind, STR("send"));
@@ -1490,16 +1490,27 @@ STATUS static enum status be_asked_before(struct house_node *node, struct lang_w
             }
             *refused = STR("it was done the first time you asked, and isn't done twice");
         }
-        if (refused->len > 0) {
+        if (refused->len > 0 || version != 0) {
             return status_ok;
         }
+    }
+    return status_ok;
+}
+
+// What was asked for before goes, its text with it, as in is put in its place: one that comes yet does nothing, its text
+// gone.
+STATUS static enum status be_asked_displaced(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                             const struct tmail_rec_ask_ask *in, struct error *err) {
+    str folder = STR(TMAIL_ASKED_FOLDER);
+    for (size_t i = 0; i < in->before.len; i++) {
+        str key = be_key(a, in->before.items[i].account, &folder, &in->before.items[i].id);
+        struct tmail_rec_asked r;
+        uint64_t version = 0;
         struct be_keys k = be_keys_page(a);
-        if ((version != 0 && tmail_rec_asked_remove_in(w, key, version, err) != status_ok) ||
+        if (tmail_rec_asked_get_on(node, a, key, &r, &version, err) != status_ok ||
+            (version != 0 && tmail_rec_asked_remove_in(w, key, version, err) != status_ok) ||
             be_body_gone(node, w, a, key, &k, err) != status_ok) {
             return status_failed;
-        }
-        if (version != 0) {
-            return status_ok;
         }
     }
     return status_ok;
@@ -1525,12 +1536,11 @@ enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, st
             return status_ok;
         }
     }
-    if (be_asked_before(node, w, a, in, &out->refused, err) != status_ok) {
+    if (be_asked_before(node, a, in, &out->refused, err) != status_ok) {
         return status_failed;
     }
     if (out->refused.len > 0) {
-        struct be_keys k = be_keys_page(a);
-        return be_body_gone(node, w, a, be_key(a, r.account, &folder, &r.id), &k, err);
+        return status_ok;
     }
     if (r.id == 0) {
         struct tmail_rec_next_uid_answer got = {};
@@ -1549,6 +1559,9 @@ enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, st
     }
     if (version != 0) {
         error_set(err, "something is asked under that id already");
+        return status_failed;
+    }
+    if (be_asked_displaced(node, w, a, in, err) != status_ok) {
         return status_failed;
     }
     out->id = r.id;

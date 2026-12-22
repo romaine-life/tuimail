@@ -578,7 +578,7 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
         return status_failed;
     }
     if (got.refused.len > 0) {
-        p->id = 0;
+        p->refused = true;
         tmail_fail(err, TMAIL_CLASS(store), "%.*s", (int)got.refused.len, got.refused.ptr);
         return status_failed;
     }
@@ -670,7 +670,7 @@ void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e) {
                                 (struct tmail_try){.account = i, .id = p->id, .draft = !send}, app->a);
             }
         }
-        if (p->id != 0) {
+        if (p->id != 0 && !p->refused) {
             tmail_app_errorf(app, "Not known whether it was %s: %.*s. Ask again and the first is looked for, so it is done once",
                              send ? "sent" : "saved in Drafts", (int)why.len, why.ptr);
             return;

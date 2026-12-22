@@ -227,7 +227,7 @@ void tmail_kept_set(struct tmail_kept *k, size_t account, str folder, uint32_t u
                     struct allocator *a);
 void tmail_kept_drop(struct tmail_kept *k);
 
-// A message asked for that nobody answered for, each time, the last one last.
+// A message asked for that nobody answered for, or that was refused for one before it, each time, the last one last.
 struct tmail_try {
     size_t account;
     uint32_t id;
@@ -1006,7 +1006,8 @@ struct tmail_app_putting {
     struct tmail_addrs to; // a send's, as written, to remember
     uint64_t batch;
     size_t n;
-    uint32_t id; // once it is put, or, as that failed, once it may have been
+    uint32_t id;  // once it is put, or, as that failed, once it may have been
+    bool refused; // it wasn't: one asked for before stands. Its text is there, and goes with the next one put
 };
 struct tmail_app_putting *tmail_app_putting_new(const struct tmail_app *app, enum tmail_app_putting_kind kind, size_t i);
 // Puts it, or a send's copy, in account i's folder for role.
