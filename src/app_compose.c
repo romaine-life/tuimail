@@ -66,12 +66,21 @@ static bool compose_resolve(struct tmail_app *app, const struct tmail_kept *k) {
 }
 
 // Deletes the saved draft a sent or saved message replaces: in its own account, only if it's still
-// that message.
-static void compose_replace_draft(struct tmail_app *app, const struct tmail_kept *draft_of) {
-    if (compose_resolve(app, draft_of)) {
+// that message. done: what was done, said; that the older draft stays too, when it can't be taken away now.
+static void compose_replace_draft(struct tmail_app *app, const struct tmail_kept *draft_of, str done) {
+    if (draft_of->has && draft_of->account < app->accounts.len) {
         uint32_t uid = draft_of->uid;
-        tmail_app_delete_forever(app, draft_of->account, buf_str(&draft_of->folder), &uid, 1);
+        str folder = buf_str(&draft_of->folder);
+        uint32_t now = 0;
+        if (!tmail_app_uidvalidity_read(app, draft_of->account, folder, &now) ||
+            (compose_resolve(app, draft_of) &&
+             !tmail_app_delete_forever(app, draft_of->account, folder, draft_of->uidvalidity, &uid, 1))) {
+            tmail_app_errorf(app, "%.*s. The older draft stays in Drafts: the mail can't be reached now", (int)done.len,
+                             done.ptr);
+            return;
+        }
     }
+    tmail_app_info(app, done);
 }
 
 // --- Replies, forwards and drafts, made on a thread of their own (quoting lays out HTML) ----------
@@ -98,7 +107,9 @@ static void compose_job_free(struct compose_job *j) {
 }
 
 static void compose_kept_copy(struct tmail_kept *to, const struct tmail_kept *from) {
-    tmail_kept_set(to, from->account, buf_str(&from->folder), from->uidvalidity, from->uid, alloc_heap());
+    if (from->has) {
+        tmail_kept_set(to, from->account, buf_str(&from->folder), from->uidvalidity, from->uid, alloc_heap());
+    }
 }
 
 static void compose_draft_run(void *arg) {
@@ -142,6 +153,13 @@ static void compose_draft_run(void *arg) {
 // Makes the message to write from message (i, folder, uid), its bytes raw, in the background.
 static void compose_draft_from(struct tmail_app *app, size_t i, str folder, uint32_t uid, str raw,
                                enum tmail_pending_kind kind) {
+    // What its UID means now: saving the draft again deletes the one it was, which must be that one.
+    uint32_t uidvalidity = 0;
+    bool known = tmail_app_uidvalidity_read(app, i, folder, &uidvalidity);
+    if (!known && kind == tmail_pending_edit_draft) {
+        tmail_app_unreached(app, "Not opened in the composer");
+        return;
+    }
     struct allocator *a = alloc_heap();
     struct compose_job *j = ALLOC_ZEROED(a, struct compose_job, 1);
     j->q = platform_queue_ref(app->events);
@@ -152,7 +170,9 @@ static void compose_draft_from(struct tmail_app *app, size_t i, str folder, uint
     j->kind = kind;
     buf_init(&j->raw, a);
     buf_put(&j->raw, raw);
-    tmail_kept_set(&j->kept, i, folder, tmail_app_uidvalidity(app, i, folder), uid, a);
+    if (known) {
+        tmail_kept_set(&j->kept, i, folder, uidvalidity, uid, a);
+    }
     const struct tmail_app_reader *r = app->reader;
     j->archived = r != nullptr && r->has_archived && r->account == i && r->uid == uid &&
                   str_eq(buf_str(&r->folder), folder);
@@ -502,10 +522,7 @@ void tmail_app_on_sent(struct tmail_app *app, struct tmail_app_event *e) {
         tmail_app_set_flag(app, &key, 1, tmail_flag_answered, true);
         buf_drop(&key.folder);
     }
-    if (e->draft_of.has) {
-        compose_replace_draft(app, &e->draft_of);
-        tmail_app_info(app, buf_str(&said));
-    }
+    compose_replace_draft(app, &e->draft_of, buf_str(&said));
     buf_drop(&said);
 }
 
@@ -548,8 +565,7 @@ void tmail_app_on_appended(struct tmail_app *app, uint64_t id, bool failed, str 
         if (waiting) {
             tmail_app_composer_close(app);
         }
-        compose_replace_draft(app, &x.draft_of);
-        tmail_app_info(app, STR("Saved in Drafts"));
+        compose_replace_draft(app, &x.draft_of, STR("Saved in Drafts"));
     } else if (x.draft) {
         if (waiting) {
             c->has_saving = false;
@@ -585,7 +601,10 @@ void tmail_app_save_draft(struct tmail_app *app) {
     const struct tmail_folder *drafts = tmail_app_folder_for(acc, tmail_folder_drafts);
     struct buf folder;
     buf_init(&folder, a);
-    buf_put(&folder, drafts != nullptr ? buf_str(&drafts->name) : STR("Drafts"));
+    // Which folder it is not known: the worker asks the server.
+    buf_put(&folder, drafts != nullptr                            ? buf_str(&drafts->name)
+                     : app->demo || tmail_app_folders_known(acc) ? STR("Drafts")
+                                                                  : STR(""));
     str name = buf_str(&folder);
     struct tmail_flags flags = {.seen = true, .draft = true};
     if (s != status_ok) {
@@ -616,9 +635,8 @@ void tmail_app_save_draft(struct tmail_app *app) {
         struct tmail_kept draft_of = c->draft_of;
         c->draft_of = (struct tmail_kept){0};
         tmail_app_composer_close(app);
-        compose_replace_draft(app, &draft_of);
+        compose_replace_draft(app, &draft_of, STR("Saved in Drafts"));
         tmail_kept_drop(&draft_of);
-        tmail_app_info(app, STR("Saved in Drafts"));
     } else if (acc->worker == nullptr ||
                (acc->state.kind != tmail_state_online && acc->state.kind != tmail_state_connecting)) {
         struct buf shown;

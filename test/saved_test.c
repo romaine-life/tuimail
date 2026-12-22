@@ -488,6 +488,99 @@ static void the_mail_away_is_said_and_comes_back(void) {
     tmail_app_drop(&app);
 }
 
+// What the app asked of the servers, by kind, and the last one's folder.
+struct asked_of {
+    unsigned moves, deletes, appends, others;
+    uint32_t uidvalidity;
+    size_t folder; // its length
+};
+
+static void on_asked(void *self, size_t account, const struct tmail_request *r) {
+    (void)account;
+    struct asked_of *of = self;
+    of->moves += r->kind == tmail_request_move ? 1 : 0;
+    of->deletes += r->kind == tmail_request_delete ? 1 : 0;
+    of->appends += r->kind == tmail_request_append ? 1 : 0;
+    of->others += r->kind == tmail_request_flag || r->kind == tmail_request_tag ? 1 : 0;
+    of->uidvalidity = r->uidvalidity;
+    of->folder = r->folder.len;
+}
+
+static void press(struct tmail_app *app, char key) {
+    tmail_app_on_key(app, tui_key_new(tui_char((unsigned char)key), 0));
+}
+
+static bool says(const struct tmail_app *app, const char *text) {
+    str said = buf_str(&app->status.text);
+    return app->has_status && str_find(said, str_from(text)) < said.len;
+}
+
+// The server's list of folders comes: the inbox, and Trash if it has one.
+static void folders_come(struct tmail_app *app, bool trash) {
+    static const char *const names[] = {"INBOX", "Bin"};
+    struct tmail_event *e = ALLOC(alloc_heap(), struct tmail_event, 1);
+    tmail_event_init(e, tmail_event_folders, alloc_heap());
+    for (size_t i = 0; i < (trash ? 2 : 1); i++) {
+        struct tmail_folder *f = DECL_PUSH(e->folders, alloc_heap());
+        tmail_folder_init(f, alloc_heap());
+        buf_put(&f->name, str_from(names[i]));
+        buf_put(&f->shown, str_from(names[i]));
+        f->role = i == 0 ? tmail_folder_inbox : tmail_folder_trash;
+        f->selectable = true;
+    }
+    tmail_app_on_worker(app, 0, e);
+    ALLOC_DROP(alloc_heap(), e, 1);
+}
+
+// The mail not to be asked: no delete is offered for ever as Trash isn't known, nothing is moved or changed that z
+// couldn't take back, and z then takes back what was last done. A copy of what was sent goes to whatever folder the
+// server says is for it.
+static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
+    struct tmail_app app;
+    app_new(&app);
+    struct asked_of of = {0};
+    app.sent = (struct tmail_app_sent){.self = &of, .sent = on_asked};
+    app.demo = false; // the server is asked
+    open_folder(&app, "INBOX");
+    app.focus = tmail_focus_list;
+    size_t listed = app.items.len;
+    CHECK(listed >= 3);
+    bool starred = app.items.items[0].message.flags.flagged;
+    press(&app, 's');
+    CHECK(of.others == 1 && app.items.items[0].message.flags.flagged == !starred);
+
+    app.store = (struct tmail_store){.line = tmail_line()}; // none is set: each ask fails
+    folders_come(&app, true);
+    CHECK(tmail_app_folder_for(&app.accounts.items[0], tmail_folder_trash) != nullptr);
+    press(&app, 'd');
+    CHECK(app.confirm == nullptr && says(&app, "Not deleted: the mail can't be reached"));
+    press(&app, 'e');
+    CHECK(app.items.len == listed && of.moves == 0 && of.deletes == 0);
+    press(&app, 's');
+    CHECK(of.others == 1 && says(&app, "can't be reached"));
+    press(&app, 'z');
+    CHECK(of.others == 1 && says(&app, "Not undone: the mail can't be reached"));
+    press(&app, 'Z');
+    CHECK(app.picker == nullptr && !says(&app, "No changes"));
+    tmail_folders_drop(&app.accounts.items[0].folders);
+    app.accounts.items[0].folders = (struct tmail_folders){0};
+    press(&app, 'd');
+    CHECK(app.confirm == nullptr && of.deletes == 0 && says(&app, "Not deleted: the mail can't be reached"));
+    tmail_app_keep_sent_copy(&app, 0, STR("Subject: hello\r\n\r\nHello\r\n"));
+    CHECK(of.appends == 1 && of.folder == 0);
+
+    app.store = (struct tmail_store){.line = mail.line};
+    press(&app, 'z');
+    CHECK(of.others == 2 && app.items.items[0].message.flags.flagged == starred && app.items.len == listed);
+    folders_come(&app, false); // known to have no Trash
+    press(&app, 'd');
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_delete_forever && of.deletes == 0);
+    uint32_t uid = app.items.items[0].message.uid;
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &uid, 1));
+    CHECK(of.deletes == 1 && of.uidvalidity == 77);
+    tmail_app_drop(&app);
+}
+
 // A PC that is connected and answers nothing: an ask lasts until it is stopped, as long as one of ix's does at most.
 struct silent {
     struct retry_stop *never;
@@ -577,6 +670,7 @@ int main(void) {
     a_setting_changed_is_kept();
     the_mail_away_is_said_and_comes_back();
     a_silent_home_holds_up_no_key();
+    with_the_mail_away_nothing_is_done_that_cant_be_undone();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");

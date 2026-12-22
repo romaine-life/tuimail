@@ -531,6 +531,10 @@ const struct tmail_folder *tmail_app_folder_for(const struct tmail_app_account *
     return nullptr;
 }
 
+bool tmail_app_folders_known(const struct tmail_app_account *acc) {
+    return acc->folders.len > 0;
+}
+
 str tmail_app_inbox(const struct tmail_app_account *acc) {
     const struct tmail_folder *f = tmail_app_folder_for(acc, tmail_folder_inbox);
     return f != nullptr ? buf_str(&f->name) : STR("INBOX");
@@ -1058,7 +1062,10 @@ void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw) {
     const struct tmail_folder *sent = tmail_app_folder_for(acc, tmail_folder_sent);
     struct buf folder;
     buf_init(&folder, app->a);
-    buf_put(&folder, sent != nullptr ? buf_str(&sent->name) : STR("Sent"));
+    // Which folder it is not known: the worker asks the server.
+    buf_put(&folder, sent != nullptr                              ? buf_str(&sent->name)
+                     : app->demo || tmail_app_folders_known(acc) ? STR("Sent")
+                                                                  : STR(""));
     str name = buf_str(&folder);
     if (app->demo) {
         struct tmail_flags seen = {.seen = true};
@@ -1281,11 +1288,32 @@ static bool has_folder(const struct tmail_app_account *acc, str name) {
     return false;
 }
 
+// The server's own list, for when it can't be kept or read back.
+static void folders_copy(const struct tmail_folders *from, struct tmail_folders *out, struct allocator *a) {
+    for (size_t k = 0; k < from->len; k++) {
+        const struct tmail_folder *f = &from->items[k];
+        struct tmail_folder *to = DECL_PUSH(*out, a);
+        tmail_folder_init(to, a);
+        put(&to->name, &f->name);
+        put(&to->shown, &f->shown);
+        put(&to->delimiter, &f->delimiter);
+        to->has_delimiter = f->has_delimiter;
+        to->role = f->role;
+        to->selectable = f->selectable;
+        to->unread = f->unread;
+        to->total = f->total;
+    }
+    if (out->len > 0) {
+        tmail_sort_folders(out->items, out->len);
+    }
+}
+
 static void on_folders(struct tmail_app *app, size_t i, const struct tmail_folders *folders) {
     struct tmail_app_account *acc = &app->accounts.items[i];
     str id = buf_str(&acc->id);
     struct tmail_err err;
-    if (tmail_store_set_folders(&app->store, id, folders->items, folders->len, &err) == status_ok) {
+    bool kept = tmail_store_set_folders(&app->store, id, folders->items, folders->len, &err) == status_ok;
+    if (kept) {
         for (size_t k = 0; k < folders->len; k++) {
             const struct tmail_folder *f = &folders->items[k];
             tmail_app_stored(STR("set_counts"),
@@ -1293,14 +1321,20 @@ static void on_folders(struct tmail_app *app, size_t i, const struct tmail_folde
                              &err);
         }
     }
-    tmail_folders_drop(&acc->folders);
-    if (tmail_store_folders(&app->store, id, &acc->folders, app->a, &err) != status_ok) {
+    struct tmail_folders now = {0};
+    if (!kept || tmail_store_folders(&app->store, id, &now, app->a, &err) != status_ok) {
+        tmail_folders_drop(&now);
+        now = (struct tmail_folders){0};
+        folders_copy(folders, &now, app->a);
+    }
+    if (now.len > 0) {
         tmail_folders_drop(&acc->folders);
+        acc->folders = now; // moved
     }
     // Deletes waiting in a folder the server no longer has went with it: not asked for again at
     // every start.
     struct tmail_pending_deletes pending = {0};
-    if (tmail_store_pending_deletes(&app->store, id, &pending, app->a, &err) == status_ok) {
+    if (folders->len > 0 && tmail_store_pending_deletes(&app->store, id, &pending, app->a, &err) == status_ok) {
         for (size_t k = 0; k < pending.len; k++) {
             const struct tmail_pending_delete *p = &pending.items[k];
             bool there = false;
@@ -1748,7 +1782,8 @@ void tmail_app_redo_deletes(struct tmail_app *app, size_t i) {
             const struct tmail_pending_delete *p = &pending.items[k];
             str folder = buf_str(&p->folder);
             uint32_t now = tmail_app_uidvalidity(app, i, folder);
-            bool gone = !has_folder(&app->accounts.items[i], folder);
+            const struct tmail_app_account *in = &app->accounts.items[i];
+            bool gone = tmail_app_folders_known(in) && !has_folder(in, folder);
             if (gone || (now != 0 && p->uidvalidity != 0 && now != p->uidvalidity)) {
                 tmail_app_stored(STR("done_deletes"),
                                  tmail_store_done_deletes(&app->store, id, folder, p->uids.items, p->uids.len, &err),
@@ -1783,21 +1818,37 @@ void tmail_app_ask_quit(struct tmail_app *app) {
     }
 }
 
-uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder) {
+bool tmail_app_uidvalidity_read(struct tmail_app *app, size_t account, str folder, uint32_t *out) {
+    *out = 0;
     if (account >= app->accounts.len) {
-        return 0;
+        return false;
     }
     struct tmail_known known = {0};
     struct tmail_err err;
     if (tmail_store_known(&app->store, buf_str(&app->accounts.items[account].id), folder, &known, &err) !=
         status_ok) {
-        return 0;
+        return false;
     }
-    return known.uidvalidity;
+    *out = known.uidvalidity;
+    return true;
+}
+
+uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder) {
+    uint32_t now = 0;
+    (void)tmail_app_uidvalidity_read(app, account, folder, &now);
+    return now;
+}
+
+void tmail_app_unreached(struct tmail_app *app, const char *not_done) {
+    tmail_app_errorf(app, "%s: the mail can't be reached now. Try again in a moment", not_done);
 }
 
 bool tmail_app_still_means(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity) {
-    uint32_t now = tmail_app_uidvalidity(app, account, folder);
+    uint32_t now = 0;
+    if (!tmail_app_uidvalidity_read(app, account, folder, &now)) {
+        tmail_app_unreached(app, "Nothing was done");
+        return false;
+    }
     bool same = uidvalidity == 0 || now == 0 || now == uidvalidity;
     if (!same) {
         tmail_app_error(app, STR("That folder was made again on the server: nothing was done"));
