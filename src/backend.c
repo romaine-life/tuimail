@@ -1459,6 +1459,52 @@ STATUS static enum status be_unsubscribing(struct house_node *node, struct alloc
     return status_ok;
 }
 
+// Whether what was asked for before may be asked for again, by in: what still waits of it, or was refused, goes, its text
+// with it. *refused: why not. From the last one back, as each took the place of those before it; one there is nothing of
+// but its text never came, and does nothing if it comes yet, its text gone.
+STATUS static enum status be_asked_before(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                          const struct tmail_rec_ask_ask *in, str *refused, struct error *err) {
+    str folder = STR(TMAIL_ASKED_FOLDER);
+    bool sends = str_eq(in->asked->kind, STR("send"));
+    for (size_t i = in->before.len; i > 0; i--) {
+        const struct tmail_rec_asked_before *before = &in->before.items[i - 1];
+        str key = be_key(a, before->account, &folder, &before->id);
+        struct tmail_rec_asked r;
+        struct tmail_rec_body text;
+        uint64_t version = 0, has_text = 0;
+        if (tmail_rec_asked_get_on(node, a, key, &r, &version, err) != status_ok ||
+            tmail_rec_body_get_on(node, a, key, &text, &has_text, err) != status_ok) {
+            return status_failed;
+        }
+        bool waits = version != 0 && str_eq(r.state, BE_WAITING), failed = version != 0 && str_eq(r.state, BE_FAILED);
+        if (version != 0 && str_eq(r.kind, STR("append")) && !r.draft) {
+            *refused = STR("it went the first time you asked, and isn't sent twice"); // its copy is what is there
+        } else if (failed && r.begun != 0) {
+            *refused = STR("it may have gone the first time you asked. Look in Sent: if it isn't there, E lists it, to "
+                           "send it from there");
+        } else if (version != 0 && !waits && !failed) {
+            *refused = STR("the first time you asked is on its way: E lists it");
+        } else if (version == 0 && has_text == 0) {
+            if (sends && before->draft) {
+                return status_ok; // the draft was saved: that isn't sent
+            }
+            *refused = STR("it was done the first time you asked, and isn't done twice");
+        }
+        if (refused->len > 0) {
+            return status_ok;
+        }
+        struct be_keys k = be_keys_page(a);
+        if ((version != 0 && tmail_rec_asked_remove_in(w, key, version, err) != status_ok) ||
+            be_body_gone(node, w, a, key, &k, err) != status_ok) {
+            return status_failed;
+        }
+        if (version != 0) {
+            return status_ok;
+        }
+    }
+    return status_ok;
+}
+
 enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                              const struct tmail_rec_ask_ask *in, struct tmail_rec_ask_answer *out, struct error *err) {
     if (in->asked == nullptr || in->asked->account.len == 0 || in->asked->kind.len == 0) {
@@ -1478,6 +1524,13 @@ enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, st
         if (out->id != 0) {
             return status_ok;
         }
+    }
+    if (be_asked_before(node, w, a, in, &out->refused, err) != status_ok) {
+        return status_failed;
+    }
+    if (out->refused.len > 0) {
+        struct be_keys k = be_keys_page(a);
+        return be_body_gone(node, w, a, be_key(a, r.account, &folder, &r.id), &k, err);
     }
     if (r.id == 0) {
         struct tmail_rec_next_uid_answer got = {};
@@ -1545,8 +1598,10 @@ enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing 
     }
     bool failed = version != 0 && str_eq(r.state, BE_FAILED);
     if (in->taken_back) {
-        if (version == 0 || failed || !str_eq(r.state, BE_WAITING)) {
+        const bool copy = version != 0 && str_eq(r.kind, STR("append")) && !r.draft;
+        if (version == 0 || failed || copy || !str_eq(r.state, BE_WAITING)) {
             error_set(err, version == 0 ? "it is done, or was taken off the list, already"
+                           : copy       ? "it is sent: what waits is its copy for Sent"
                            : failed     ? "it was taken back, or refused, already"
                                         : "a server is being given it now");
             return status_failed;
@@ -1568,7 +1623,8 @@ enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing 
     if (in->state.len > 0) {
         r.state = in->state;
         r.why = in->why;
-        r.begun = begins ? in->at : r.begun;
+        const int64_t since = r.begun != 0 ? r.begun : in->at;
+        r.begun = begins ? in->at : in->unsure ? since : 0;
         if (str_eq(r.state, BE_FOUND)) {
             r.uids = in->uids;
             r.uidvalidity = in->uidvalidity;

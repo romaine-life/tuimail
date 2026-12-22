@@ -25,7 +25,8 @@ static bool asked_is(const struct tmail_rec_asked *r, const char *kind) { return
 STATUS static enum status asked_set(struct tmail_fetch_account *a, const struct tmail_rec_asked *r, str state,
                                     str why) {
     const struct tmail_rec_set_asked_ask ask = {
-        .account = buf_str(&a->id), .id = r->id, .state = state, .why = why, .at = tmail_fetch_now()};
+        .account = buf_str(&a->id), .id = r->id, .state = state, .why = why, .at = tmail_fetch_now(),
+        .unsure = str_eq(why, ASKED_UNSURE)};
     return tmail_fetch_ask(a, &tmail_rec_set_asked_call, alloc_heap(), &ask, &(struct tmail_rec_set_asked_answer){});
 }
 
@@ -281,7 +282,7 @@ static enum tmail_fetch_end asked_unsure(struct tmail_fetch_account *a, const st
         asked_look(a, sent);
         return asked_done(a, r, true);
     }
-    if (tmail_fetch_now() - r->begun < tmail_fetch_paces_of(a)->look_s) {
+    if (tmail_fetch_now() - (r->begun != 0 ? r->begun : r->at) < tmail_fetch_paces_of(a)->look_s) {
         asked_later(a, tmail_fetch_paces_of(a)->again_ms); // the server may still be putting it there
         return tmail_fetch_idle;
     }

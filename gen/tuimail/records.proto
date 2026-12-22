@@ -226,7 +226,8 @@ message Asked {
   string why = 23; // when it failed, or why a send still waits, for him to read
   string query = 24;
   string link = 25;
-  int64 begun = 26; // Unix seconds: when it was last said to be "begun"
+  // Unix seconds: when it was last said to be "begun"; of one that "failed", only when a server may have taken it
+  int64 begun = 26;
 }
 
 // tuimail.account: how an account's mail servers were last found by the PC that fetches, keyed as the account is.

@@ -491,10 +491,20 @@ message Archive {
 
 message AskAsk {
   Asked asked = 1; // with an id when its message is in already, under one NextUid gave; else it is given one
+  // A message asked for before with no answer, each time he did, the last one last: this one stands for them, put in the
+  // place of what still waits in one change, or refused.
+  repeated AskedBefore before = 2;
+}
+
+message AskedBefore {
+  string account = 1;
+  uint32 id = 2;
+  bool draft = 3; // to be put in Drafts, not sent
 }
 
 message AskAnswer {
   uint32 id = 1;
+  string refused = 2; // why it isn't asked for: a server has, has had or may have had the one before
 }
 
 message SetAskedAsk {
@@ -510,6 +520,7 @@ message SetAskedAsk {
   uint32 uidvalidity = 9;
   bool taken_back = 10; // a message still to be sent or put in Drafts, by him: it fails with why, its text kept; refused
                         // once a server may have it
+  bool unsure = 12;     // "failed": a server may have taken it all the same
 }
 
 message SetAskedAnswer {

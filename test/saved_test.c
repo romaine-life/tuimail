@@ -693,14 +693,14 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
     tmail_app_drop(&app);
 }
 
-// Puts a made-up draft, asked for before as tried (0: not); its id, and in ok whether it was put.
-static uint32_t puts_draft(struct tmail_app *app, uint32_t tried, bool *ok) {
-    struct tmail_app_putting *p = tmail_app_putting_new(app, tmail_app_put_draft, 0);
+// Puts a made-up message, a draft or one to send, asked for before as each of tried; its id, and in ok whether it was put.
+static uint32_t puts_message(struct tmail_app *app, bool draft, const struct tmail_tries *tried, bool *ok) {
+    struct tmail_app_putting *p = tmail_app_putting_new(app, draft ? tmail_app_put_draft : tmail_app_put_send, 0);
     buf_put(&p->raw, STR("Subject: made up\r\n\r\nHello\r\n"));
-    buf_put(&p->folder, STR("Drafts"));
+    buf_put(&p->folder, draft ? STR("Drafts") : STR("Sent"));
     buf_put(&p->message_id, STR("made-up@example.org"));
-    if (tried != 0) {
-        tmail_kept_set(&p->tried, 0, STR(""), 0, tried, alloc_heap());
+    for (size_t i = 0; i < tried->len; i++) {
+        tmail_tries_add(&p->tried, tried->items[i], alloc_heap());
     }
     CHECK(tmail_app_put_start(app, p));
     struct tmail_app_event *e = nullptr;
@@ -725,33 +725,80 @@ static size_t still_asked(struct tmail_app *app) {
     return n;
 }
 
-// A message whose asking had no answer, asked for again: there is one, and none once the first is made.
+// What home is told of one asked for, as the PC that asks the servers tells it.
+static void home_told(struct tmail_app *app, struct tmail_rec_set_asked_ask ask) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct error err;
+    ask.account = buf_str(&app->accounts.items[0].id);
+    ask.at = 1;
+    CHECK(tmail_line_ask(&app->store.line, &tmail_rec_set_asked_call, &arena.allocator, &ask,
+                         &(struct tmail_rec_set_asked_answer){}, &err) == status_ok);
+    alloc_arena_finish(&arena);
+}
+
+// A message whose asking had no answer, asked for again: one is made, however far the first came.
 static void a_message_asked_for_twice_goes_once(void) {
-    const struct lang_call *lost = &tmail_rec_ask_call;
+    const struct lang_call *lost = nullptr;
     struct tmail_app app;
     app_new(&app);
     app.demo = false;
     app.store = (struct tmail_store){
         .line = lang_line_to((struct lang_carrier){.carry = late_carry, .ctx = &lost})};
-    bool ok = true;
-    lost = nullptr;
-    const size_t before = still_asked(&app);
-    lost = &tmail_rec_ask_call;
-    const uint32_t first = puts_draft(&app, 0, &ok);
-    CHECK(!ok && first != 0 && still_asked(&app) == before + 1 && says(&app, "Not known whether it was saved"));
-    lost = nullptr;
-    const uint32_t second = puts_draft(&app, first, &ok);
-    CHECK(ok && second != first && still_asked(&app) == before + 1);
-    struct error err;
-    struct alloc_arena arena;
-    alloc_arena_init(&arena, alloc_heap());
-    CHECK(tmail_line_ask(&app.store.line, &tmail_rec_set_asked_call, &arena.allocator,
-                         &(struct tmail_rec_set_asked_ask){
-                             .account = buf_str(&app.accounts.items[0].id), .id = second, .at = 1},
-                         &(struct tmail_rec_set_asked_answer){}, &err) == status_ok);
-    alloc_arena_finish(&arena);
-    (void)puts_draft(&app, second, &ok);
-    CHECK(!ok && still_asked(&app) == before && says(&app, "done the first time"));
+    const struct tmail_tries none = {};
+    for (int draft = 0; draft < 2; draft++) {
+        bool ok = true;
+        const size_t before = still_asked(&app);
+        struct tmail_tries tried = {};
+        // It came, twice, and nobody said so; then not at all: each takes the place of the one before.
+        lost = &tmail_rec_ask_call;
+        for (int i = 0; i < 3; i++) {
+            late_never = i == 2;
+            const uint32_t id = puts_message(&app, draft == 1, &tried, &ok);
+            CHECK(!ok && id != 0 && still_asked(&app) == before + 1 && says(&app, "Not known whether it was s"));
+            tmail_tries_add(&tried, (struct tmail_try){.id = id, .draft = draft == 1}, app.a);
+        }
+        late_never = false;
+        // Home goes silent before it is asked for: the next time is as this one was.
+        lost = &tmail_rec_next_uid_call;
+        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && still_asked(&app) == before + 1);
+        lost = nullptr;
+        const uint32_t there = puts_message(&app, draft == 1, &tried, &ok);
+        CHECK(ok && there != 0 && still_asked(&app) == before + 1);
+        tmail_tries_add(&tried, (struct tmail_try){.id = there, .draft = draft == 1}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = there, .state = STR("begun")});
+        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && says(&app, "on its way"));
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
+        if (draft == 0) {
+            // Sent: what is there under its id is the copy for Sent.
+            CHECK(puts_message(&app, false, &tried, &ok) == 0 && !ok && says(&app, "it went the first time"));
+            CHECK(still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
+        }
+        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && says(&app, "done the first time"));
+        CHECK(still_asked(&app) == before);
+        if (draft == 1) {
+            // Saved, and now to be sent: that isn't done yet.
+            const uint32_t sent = puts_message(&app, false, &tried, &ok);
+            CHECK(ok && still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = sent, .given_up = true});
+        }
+        tmail_tries_drop(&tried);
+    }
+    // One that may have gone isn't sent again without a word; one a server refused is.
+    for (int unsure = 0; unsure < 2; unsure++) {
+        bool ok = false;
+        struct tmail_tries tried = {};
+        const uint32_t id = puts_message(&app, false, &none, &ok);
+        CHECK(ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = id}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = id, .state = STR("begun")});
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = id, .state = STR("failed"), .unsure = unsure == 1});
+        const uint32_t again = puts_message(&app, false, &tried, &ok);
+        CHECK(ok == (unsure == 0) && (ok || says(&app, "it may have gone")));
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = ok ? again : id, .given_up = true});
+        tmail_tries_drop(&tried);
+    }
     tmail_app_drop(&app);
 }
 

@@ -360,8 +360,8 @@ static void compose_put(struct tmail_app *app, struct tmail_composer *c, struct 
     if (c->again.has) {
         compose_kept_copy(&p->again, &c->again);
     }
-    if (c->tried.has) {
-        compose_kept_copy(&p->tried, &c->tried);
+    for (size_t k = 0; k < c->tried.len; k++) {
+        tmail_tries_add(&p->tried, c->tried.items[k], alloc_heap());
     }
     bool draft = p->kind == tmail_app_put_draft;
     c->sending = tmail_app_put_start(app, p);

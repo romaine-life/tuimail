@@ -227,6 +227,21 @@ void tmail_kept_set(struct tmail_kept *k, size_t account, str folder, uint32_t u
                     struct allocator *a);
 void tmail_kept_drop(struct tmail_kept *k);
 
+// A message asked for that nobody answered for, each time, the last one last.
+struct tmail_try {
+    size_t account;
+    uint32_t id;
+    bool draft;
+};
+struct tmail_tries {
+    struct allocator *a;
+    struct tmail_try *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_tries_add(struct tmail_tries *t, struct tmail_try one, struct allocator *a);
+void tmail_tries_drop(struct tmail_tries *t);
+
 struct tmail_composer {
     struct allocator *a;
     size_t account; // the account it's from
@@ -244,7 +259,7 @@ struct tmail_composer {
     struct tmail_kept replying; // the message replied to, marked answered once this is sent
     struct tmail_kept draft_of; // the saved draft this replaces, deleted once this is sent or saved
     struct tmail_kept again;    // what wasn't done that this was opened from: given up once this is asked for
-    struct tmail_kept tried;    // asked for before with no answer (uid: its id), so maybe on its way: looked for first
+    struct tmail_tries tried;   // asked for before with no answer, so maybe on its way: home sees to it that one goes
     struct tmail_addrs suggestions; // for the word being typed in To, Cc or Bcc
     size_t suggestion;
     bool sending;   // sent or saved, being put with what is asked of the servers
@@ -987,7 +1002,7 @@ struct tmail_app_putting {
     struct tmail_kept replying;
     struct tmail_kept draft_of;
     struct tmail_kept again;
-    struct tmail_kept tried;
+    struct tmail_tries tried;
     struct tmail_addrs to; // a send's, as written, to remember
     uint64_t batch;
     size_t n;

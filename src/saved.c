@@ -318,7 +318,7 @@ static struct tmail_saved_composer *saved_composer_new(struct tmail_app *app, st
     out->replying = saved_kept_new(app, a, &c->replying);
     out->draft_of = saved_kept_new(app, a, &c->draft_of);
     out->start = c->start;
-    out->sending = c->sending;
+    out->sending = c->sending || c->tried.len > 0;
     return out;
 }
 
@@ -549,8 +549,8 @@ static void saved_composer_restore(struct tmail_app *app, const struct tmail_sav
     // Whether it changed since it opened, as before: closing it still asks.
     c->start = saved->start;
     if (saved->sending) {
-        tmail_app_error(app, STR("This message was being sent when tuimail stopped: look in Sent before sending it "
-                                 "again"));
+        tmail_app_error(app, STR("This message was being sent, or may have been, when tuimail stopped: look in Sent, and "
+                                 "at what E lists, before sending it again"));
     }
 }
 

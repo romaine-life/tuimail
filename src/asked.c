@@ -451,7 +451,7 @@ struct asks_put_job {
     struct tmail_app_putting *p;
     size_t account;   // p's
     struct buf again; // the account's id of what is given up
-    struct buf tried; // and of what was asked for before
+    struct tmail_bufs tried; // and of each of what was asked for before
 };
 
 static str asks_folder_named(enum tmail_folder_role role) {
@@ -506,70 +506,16 @@ void tmail_app_putting_free(struct tmail_app_putting *p) {
     tmail_kept_drop(&p->replying);
     tmail_kept_drop(&p->draft_of);
     tmail_kept_drop(&p->again);
-    tmail_kept_drop(&p->tried);
+    tmail_tries_drop(&p->tried);
     tmail_addrs_drop(&p->to);
     ALLOC_DROP(alloc_heap(), p, 1);
-}
-
-// What he asked for before with no answer: taken back, unless a server has it or has had it, which is said and nothing is
-// asked again. Its text is there from before it is asked for until it is made.
-STATUS static enum status asks_put_once(struct asks_put_job *j, struct allocator *a, struct tmail_err *err) {
-    const struct tmail_app_putting *p = j->p;
-    if (!p->tried.has) {
-        return status_ok;
-    }
-    str account = buf_str(&j->tried);
-    struct tmail_rec_set_asked_ask ask = {.account = account,
-                                          .id = p->tried.uid,
-                                          .taken_back = true,
-                                          .why = STR("asked for again"),
-                                          .at = platform_unix_ms() / 1000};
-    struct error e;
-    enum status st = tmail_line_ask(&j->store.line, &tmail_rec_set_asked_call, a, &ask,
-                                    &(struct tmail_rec_set_asked_answer){}, &e);
-    if (st != status_ok) {
-        // Refused, or not answered: what there is of it says which.
-        struct tmail_rec_asks_answer got = {};
-        if (tmail_line_ask(&j->store.line, &tmail_rec_asks_call, a, &(struct tmail_rec_asks_ask){.account = account},
-                           &got, &e) != status_ok) {
-            tmail_fail_from(err, TMAIL_CLASS(store), &e);
-            return status_failed;
-        }
-        const struct tmail_rec_asked *there = nullptr;
-        for (size_t k = 0; k < got.asked.len; k++) {
-            there = got.asked.items[k].id == p->tried.uid ? &got.asked.items[k] : there;
-        }
-        struct buf raw;
-        buf_init(&raw, alloc_heap());
-        bool text = false;
-        st = there != nullptr ? status_ok
-                              : tmail_store_body(&j->store, account, STR(TMAIL_ASKED_FOLDER), p->tried.uid, &raw,
-                                                 &text, err);
-        buf_drop(&raw);
-        if (st != status_ok) {
-            return status_failed;
-        }
-        if (there != nullptr ? !asks_failed(there) : !text) {
-            error_set(&e, "%s", there != nullptr ? "the first time you asked is on its way: E lists it"
-                                                 : "it was done the first time you asked, and isn't done twice");
-            tmail_fail_from(err, TMAIL_CLASS(store), &e);
-            return status_failed;
-        }
-        if (there == nullptr) {
-            return status_ok; // it was never asked for
-        }
-    }
-    ask = (struct tmail_rec_set_asked_ask){.account = account, .id = p->tried.uid, .given_up = true, .at = ask.at};
-    (void)tmail_line_ask(&j->store.line, &tmail_rec_set_asked_call, a, &ask, &(struct tmail_rec_set_asked_answer){},
-                         &e); // taken back already: listed at most
-    return status_ok;
 }
 
 // Its text first, under the id it is asked with after: so what is asked always has its text.
 STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocator *a, struct tmail_err *err) {
     struct tmail_app_putting *p = j->p;
     str account = buf_str(&p->account);
-    if (asks_put_once(j, a, err) != status_ok || asks_put_where(j, err) != status_ok) {
+    if (asks_put_where(j, err) != status_ok) {
         return status_failed;
     }
     struct error e;
@@ -617,10 +563,23 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
         r.draft_uidvalidity = p->draft_of.uidvalidity;
         r.draft_uid = p->draft_of.uid;
     }
+    // What he asked for before with no answer goes in the same change, or this one is refused: one is made.
+    struct tmail_rec_ask_ask put = {.asked = &r};
+    for (size_t k = 0; k < p->tried.len; k++) {
+        *(struct tmail_rec_asked_before *)lang_list_push(a, &tmail_rec_asked_before_desc, &put.before) =
+            (struct tmail_rec_asked_before){.account = buf_str(&j->tried.items[k]),
+                                            .id = p->tried.items[k].id,
+                                            .draft = p->tried.items[k].draft};
+    }
+    struct tmail_rec_ask_answer got = {};
     p->id = next.uid;
-    if (tmail_line_ask(&j->store.line, &tmail_rec_ask_call, a, &(struct tmail_rec_ask_ask){.asked = &r},
-                       &(struct tmail_rec_ask_answer){}, &e) != status_ok) {
+    if (tmail_line_ask(&j->store.line, &tmail_rec_ask_call, a, &put, &got, &e) != status_ok) {
         tmail_fail_from(err, TMAIL_CLASS(store), &e);
+        return status_failed;
+    }
+    if (got.refused.len > 0) {
+        p->id = 0;
+        tmail_fail(err, TMAIL_CLASS(store), "%.*s", (int)got.refused.len, got.refused.ptr);
         return status_failed;
     }
     if (p->again.has) {
@@ -637,7 +596,7 @@ static void asks_put_job_free(struct asks_put_job *j) {
     platform_queue_unref(j->q);
     tmail_app_putting_free(j->p);
     buf_drop(&j->again);
-    buf_drop(&j->tried);
+    tmail_bufs_drop(&j->tried);
     ALLOC_DROP(alloc_heap(), j, 1);
 }
 
@@ -673,9 +632,9 @@ bool tmail_app_put_start(struct tmail_app *app, struct tmail_app_putting *p) {
     if (p->again.has && p->again.account < app->accounts.len) {
         buf_put(&j->again, buf_str(&app->accounts.items[p->again.account].id));
     }
-    buf_init(&j->tried, alloc_heap());
-    if (p->tried.has && p->tried.account < app->accounts.len) {
-        buf_put(&j->tried, buf_str(&app->accounts.items[p->tried.account].id));
+    j->tried = (struct tmail_bufs){.a = alloc_heap()};
+    for (size_t k = 0; k < p->tried.len; k++) {
+        tmail_bufs_push(&j->tried, buf_str(&app->accounts.items[p->tried.items[k].account].id), alloc_heap());
     }
     if (tmail_app_account_index(app, buf_str(&p->account), &j->account) &&
         tmail_app_job_start(app, j->job, asks_put_run, j)) {
@@ -707,9 +666,8 @@ void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e) {
         if (app->composer != nullptr) {
             app->composer->sending = false;
             if (p->id != 0) {
-                tmail_kept_drop(&app->composer->tried);
-                app->composer->tried = (struct tmail_kept){0};
-                tmail_kept_set(&app->composer->tried, i, STR(""), 0, p->id, app->a);
+                tmail_tries_add(&app->composer->tried,
+                                (struct tmail_try){.account = i, .id = p->id, .draft = !send}, app->a);
             }
         }
         if (p->id != 0) {

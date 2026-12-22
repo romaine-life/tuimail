@@ -180,6 +180,17 @@ static void confirms_drop(struct tmail_confirms *list) {
     *list = (struct tmail_confirms){0};
 }
 
+void tmail_tries_add(struct tmail_tries *t, struct tmail_try one, struct allocator *a) {
+    *DECL_PUSH(*t, a) = one;
+}
+
+void tmail_tries_drop(struct tmail_tries *t) {
+    if (t->cap > 0) {
+        ALLOC_DROP(t->a, t->items, t->cap);
+    }
+    *t = (struct tmail_tries){0};
+}
+
 void tmail_u32s_push(struct tmail_u32s *list, uint32_t v, struct allocator *a) {
     *DECL_PUSH(*list, a) = v;
 }
