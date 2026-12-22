@@ -644,6 +644,7 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
     press(&app, 'z');
     CHECK(app.items.items[1].message.flags.flagged == second && app.items.items[0].message.flags.flagged != first);
 
+    struct tmail_u32s noted = {0};
     const uint32_t kept = app.items.items[0].message.uid, goes = app.items.items[1].message.uid;
     deletes_done(&app);
     // Made, its answer lost: the list says it went.
@@ -660,14 +661,33 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
     open_folder(&app, "INBOX");
     CHECK(app.items.len > 1 && app.items.items[0].message.uid == kept);
     const uint32_t cleared = app.items.items[1].message.uid;
+    // He says y here after another window moved it: it isn't deleted, and what is still here is.
+    uint32_t both[2] = {};
+    struct tmail_err gone;
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(tmail_store_add_local(&app.store, buf_str(&app.accounts.items[0].id), STR("INBOX"),
+                                    STR("Subject: Here\r\n\r\nHere\r\n"), &(struct tmail_flags){}, &both[i], &gone) ==
+              status_ok);
+    }
+    const uint32_t moved = both[0], here = both[1];
+    CHECK(tmail_store_remove(&app.store, buf_str(&app.accounts.items[0].id), STR("INBOX"), &moved, 1, &gone) ==
+          status_ok);
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &moved, 1));
+    CHECK(says(&app, "Not deleted: 1 message") && deletes_kept(&app) == 1);
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, both, 2));
+    CHECK(says(&app, "1 deleted. Not deleted: 1 message") && deletes_kept(&app) == 2);
+    CHECK(tmail_store_done_deletes(&app.store, buf_str(&app.accounts.items[0].id), STR("INBOX"), &here, 1, &gone) ==
+          status_ok);
     CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &kept, 1, STR("Archive")));
     struct tmail_err err;
     str id = buf_str(&app.accounts.items[0].id);
-    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &kept, 1, &err) == status_ok);
+    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &kept, 1, &noted, app.a, &err) ==
+          status_ok);
     CHECK(deletes_kept(&app) == 1);
     CHECK(tmail_store_remove(&app.store, id, STR("INBOX"), &cleared, 1, &err) == status_ok);
-    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &cleared, 1, &err) == status_ok);
-    CHECK(deletes_kept(&app) == 1); // the one he was told is deleted
+    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &cleared, 1, &noted, app.a, &err) ==
+          status_ok);
+    CHECK(noted.len == 0 && deletes_kept(&app) == 1); // the one he was told is deleted
     // That one listed again, and moved away: it isn't deleted either.
     CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &goes, 1, STR("Archive")) && deletes_kept(&app) == 0);
     tmail_app_drop(&app);

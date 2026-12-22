@@ -941,10 +941,11 @@ STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str
 STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, str from, const uint32_t *uids,
                                           size_t n, str to, struct tmail_moves *out, struct allocator *a,
                                           struct tmail_err *err);
-// Deletes for good on their way to the server: those of uids still listed, taken off the list by the same change. And
-// those it has made, or that are not to be made.
+// Deletes for good on their way to the server: those of uids still listed, taken off the list by the same change; which
+// those are onto noted. And those it has made, or that are not to be made.
 STATUS enum status tmail_store_add_pending_deletes(struct tmail_store *s, str account, str folder,
                                                    uint32_t uidvalidity, const uint32_t *uids, size_t n,
+                                                   struct tmail_u32s *noted, struct allocator *a,
                                                    struct tmail_err *err);
 STATUS enum status tmail_store_done_deletes(struct tmail_store *s, str account, str folder, const uint32_t *uids,
                                             size_t n, struct tmail_err *err);

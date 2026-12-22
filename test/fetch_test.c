@@ -431,7 +431,10 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     struct tmail_store second = pcs_store(&pcs[1]);
     struct tmail_err err;
     const uint32_t four = 4;
-    pcs_well(tmail_store_add_pending_deletes(&second, STR(ME), inbox, 100, &four, 1, &err), &err);
+    struct tmail_u32s noted = {0};
+    pcs_well(tmail_store_add_pending_deletes(&second, STR(ME), inbox, 100, &four, 1, &noted, alloc_heap(), &err), &err);
+    CHECK_EQ(noted.len, 1U);
+    tmail_u32s_drop(&noted);
     pcs_well(tmail_store_remove(&second, STR(ME), inbox, &four, 1, &err), &err);
     a_moment(300);
     CHECK_EQ(servers_look(s, "INBOX", 4).uid, 4U);
