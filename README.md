@@ -204,11 +204,22 @@ What an agent reads goes to its AI provider, as anything else you show it. tuima
 
 ## Archive
 
-The archive is every message tuimail's old session kept for good, of every account's folders, those deleted or moved since too, but bulk mail (a message with a `List-Unsubscribe` header, or `Precedence: bulk` or `list`). It came into ix with the wad that gave birth to it (genesis-wad reads the session's store, read only, once), and is in tuimail's own database: each message in each account it was in, in that account's folder `Archive · kept`, which no server has, so syncing never touches it and forgetting an account keeps it. Nothing is added to it: it's the mail the session kept, and only read.
+The archive is every message tuimail's old session kept for good, of every account's folders, those deleted or moved since too, but bulk mail (a message with a `List-Unsubscribe` header, or `Precedence: bulk` or `list`). It came into ix with the wad that gave birth to it (genesis-wad reads the session's store, read only, once), and is in tuimail's own database: each message in each account it was in, in that account's folder `Archive · kept`, which no server has, so syncing never touches it and forgetting an account keeps it. The job below is what adds to it, once it is on; until then it's the mail the session kept, and only read.
 
 Each message keeps when the session kept it, and where it was in each account, as the session saw it: each folder (Gmail's labels), when it was first seen there, and when it was seen gone. Its words, as the session's index held them (subject, sender, recipients and all of its text, however long), are made from the message as it comes in, once for all PCs. From the same reading it gets what the session didn't keep apart, as mail synced has it: the message it answers (so replies thread), its To and Cc apart, whether it has attachments, and its preview.
 
 Search it with **search the archive** in the command palette (`/`): every word must be in the message (`word*` for a word's start), best matches first, each message once. Each row says the first place it was, and ", deleted there" when it left it. `Enter` reads one in the reader, where you can reply to it or forward it but not change it. AI agents search and read it too (`search_archive`, with every place, `read_archived`), at most 200 reads an hour.
+
+## Fetched once for the house
+
+**It is off**: `src/here.c` gives it no servers, so it signs in nowhere, and each window fetches for itself as it always did. That one line is the switch.
+
+One PC at a time fetches the mail for all of them, a job of ix's backend's (ix/house, `HOUSE_BACKEND_JOB_MAIL`; `src/fetch.h`). It puts the folders, headers, flags and counts in tuimail's database as it finds them, is told of new mail at once (IDLE), looks at the newest messages again every five minutes and at all of them every hour, and keeps each message for good in the archive, once an account however many folders it is in, at most 2 GB a day. Bulk mail is left out of the archive (`TMAIL_ARCHIVE_BULK`, one line). When the job moves to another PC, that one goes on from what is in the database.
+
+- **What you do is a record first** (`tuimail.asked`; deletes for good, `tuimail.pending-delete`), shown on every PC at once and made on the server by the PC that fetches, in the order it was asked. With no PC fetching it waits.
+- **What the server refuses** is kept with its reason, and so is what a lost connection cut off three times.
+- **A message being sent when its connection is lost is never sent again by itself.** It's looked for in Sent; when it isn't there within a minute, it's kept as one that may have been sent, with its text.
+- **The archive's numbers** are the session's for what the session kept, and from 1,000,000,000 up for what the job keeps, so either may come first. A message the session kept already, by its Message-ID and size, gets no second number.
 
 ## Privacy and security
 

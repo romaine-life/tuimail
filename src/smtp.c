@@ -441,6 +441,7 @@ enum status tmail_smtp_send_mail(struct tmail_smtp *s, str from, const str *to, 
     if (result == status_ok) {
         buf_clear(&line);
         tmail_smtp_dot_stuffed(message, &line);
+        s->given = true;
         result = tmail_reader_write(&s->reader, buf_str(&line), SMTP_DATA_TIMEOUT_MS, err);
         if (result != status_ok && err->class.kind == tmail_class_timeout) {
             tmail_fail(err, TMAIL_CLASS(timeout), "sending took too long");
@@ -451,6 +452,7 @@ enum status tmail_smtp_send_mail(struct tmail_smtp *s, str from, const str *to, 
         result = smtp_reply_within(s, SMTP_DATA_TIMEOUT_MS, &reply, err);
         if (result == status_ok) {
             if (reply.code != 250) {
+                s->given = false;
                 smtp_said(&reply, STR("the server didn't take the message"), err);
                 result = status_failed;
             }

@@ -29,6 +29,14 @@ service Mail {
   rpc Changes(ChangesAsk) returns (ChangesAnswer);
   // The archive's messages that have every word, best first.
   rpc SearchArchive(SearchArchiveAsk) returns (SearchArchiveAnswer);
+  // What the servers are still to be asked, of one account or of all, in order, with the deletes for good; and how each
+  // account's were last found.
+  rpc Asks(AsksAsk) returns (AsksAnswer);
+  rpc Accounts(AccountsAsk) returns (AccountsAnswer);
+  // A folder's messages as a check compares them with the server's (uid, flags, tags), or those the archive hasn't.
+  rpc Checked(CheckedAsk) returns (CheckedAnswer);
+  // Messages looked for in the archive.
+  rpc InArchive(InArchiveAsk) returns (InArchiveAnswer);
   // Which of some keys of a type have no record: what a load that was cut off still has to put.
   rpc Missing(MissingAsk) returns (MissingAnswer);
 
@@ -85,6 +93,34 @@ service Mail {
   // Archived messages' bodies put, whose parts are in already, each with its words and what its parse adds to its
   // headers, so a body that is there has them. One that is there stays.
   rpc PutArchived(PutArchivedAsk) returns (PutArchivedAnswer) {
+    option (changes) = true;
+  }
+  // Something asked of an account's servers, under its next id, and its flag or tag shown on the messages at once.
+  rpc Ask(AskAsk) returns (AskAnswer) {
+    option (changes) = true;
+  }
+  // What was asked has begun, waits again, failed, or is made: then it goes, and what follows from it is asked.
+  rpc SetAsked(SetAskedAsk) returns (SetAskedAnswer) {
+    option (changes) = true;
+  }
+  rpc SetAccount(SetAccountAsk) returns (SetAccountAnswer) {
+    option (changes) = true;
+  }
+  // What a check of a folder found: headers and flags as PutHeaders puts them, and how far what is kept of it goes, in one
+  // change. A message that something still asked names stays as it is, or away.
+  rpc PutFetched(PutFetchedAsk) returns (PutFetchedAnswer) {
+    option (changes) = true;
+  }
+  // A message kept for good in the archive, whose parts are in already, and where it was; or, when it is there, where alone.
+  rpc KeepArchived(KeepArchivedAsk) returns (KeepArchivedAnswer) {
+    option (changes) = true;
+  }
+  // Messages the archive leaves out, and why.
+  rpc PassArchive(PassArchiveAsk) returns (PassArchiveAnswer) {
+    option (changes) = true;
+  }
+  // Bytes about to be downloaded for the archive, added to the account's of that day.
+  rpc Spend(SpendAsk) returns (SpendAnswer) {
     option (changes) = true;
   }
   // Records from outside the database, each put where there is none of its key and a counter raised to the higher: what
@@ -273,6 +309,7 @@ message RemoveAsk {
   string account = 1;
   string folder = 2;
   repeated uint32 uids = 3;
+  int64 at = 4; // when not 0 (Unix seconds): they are gone from the folder on the server, and the archive says so
 }
 
 message RemoveAnswer {
@@ -396,4 +433,125 @@ message BringAsk {
 
 message BringAnswer {
   uint32 put = 1;
+}
+
+message AsksAsk {
+  string account = 1; // empty: every one's
+  bool to_make = 2;   // but those that failed
+}
+
+message AsksAnswer {
+  repeated Asked asked = 1;           // by account and id
+  repeated PendingDelete deletes = 2; // by folder, UIDVALIDITY and UID
+  bool more = 3; // not all: once these are made, ask again
+}
+
+message AccountsAsk {}
+
+message AccountsAnswer {
+  repeated Account accounts = 1;
+}
+
+message CheckedAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 low = 3; // from this UID up
+  // Instead: those the archive neither has nor leaves out, below this UID, the newest first, whole.
+  uint32 to_archive_below = 4;
+  uint32 most = 5; // of those
+  bool bulk_too = 6; // and those it left out as bulk mail
+}
+
+message CheckedAnswer {
+  repeated Message messages = 1;
+  uint32 next = 2; // low, or to_archive_below, to go on from; 0: that was all
+}
+
+// A message as the archive knows it again: its Message-ID (without brackets) and size.
+message Likeness {
+  string message_id = 1;
+  uint32 size = 2;
+}
+
+message InArchiveAsk {
+  string account = 1;
+  repeated Likeness messages = 2;
+}
+
+message InArchiveAnswer {
+  repeated Archive found = 1; // one for each, in order
+}
+
+message Archive {
+  uint32 number = 1; // 0: it isn't there
+  bool here = 2;     // it is in this account's; else in another's alone, under this number
+}
+
+message AskAsk {
+  Asked asked = 1; // with an id when its message is in already, under one NextUid gave; else it is given one
+}
+
+message AskAnswer {
+  uint32 id = 1;
+}
+
+message SetAskedAsk {
+  string account = 1;
+  uint32 id = 2;
+  string state = 3; // empty: it is made, or given up by him, and goes
+  string why = 4;
+  bool given_up = 5; // nothing follows from it
+  bool copied = 6;   // send: its copy is there already
+  int64 at = 7;      // Unix seconds: now
+}
+
+message SetAskedAnswer {}
+
+message SetAccountAsk {
+  Account account = 1;
+}
+
+message SetAccountAnswer {}
+
+message PutFetchedAsk {
+  string account = 1;
+  string folder = 2;
+  repeated Message messages = 3; // as PutHeaders'
+  bool flags_alone = 4;
+  bool reaches = 5; // what is kept of the folder is then this
+  uint32 uidvalidity = 6;
+  uint32 low = 7;
+  uint32 high = 8;
+}
+
+message PutFetchedAnswer {}
+
+message KeepArchivedAsk {
+  string account = 1;
+  uint32 number = 2;
+  Message message = 3; // as it is in its folder
+  uint32 uidvalidity = 4;
+  int64 at = 5;          // Unix seconds: now
+  Archived archived = 6; // none: the archive has it
+}
+
+message KeepArchivedAnswer {}
+
+message PassArchiveAsk {
+  string account = 1;
+  string folder = 2;
+  repeated uint32 uids = 3;
+  uint32 passed = 4; // Message's
+}
+
+message PassArchiveAnswer {}
+
+message SpendAsk {
+  string account = 1;
+  uint32 day = 2; // since 1970, UTC
+  uint64 bytes = 3;
+}
+
+message SpendAnswer {
+  uint64 spent = 1; // that day, with these
 }

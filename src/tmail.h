@@ -727,6 +727,7 @@ struct tmail_u32s {
     size_t cap;
 };
 void tmail_u32s_drop(struct tmail_u32s *list);
+bool tmail_u32s_has(const struct tmail_u32s *list, uint32_t v);
 
 // A message moved between folders kept here: its UID before and after.
 struct tmail_moved {
@@ -822,6 +823,7 @@ struct tmail_narrow {
 
 struct tmail_store {
     struct lang_line line;
+    struct retry_stop *stop; // ends the wait of each ask at once, as a failure; nullptr: nothing does
 };
 
 // The store over the line tmail_line_set gave: changes past TMAIL_KEEP_CHANGES_FOR dropped.
@@ -914,6 +916,9 @@ STATUS enum status tmail_store_body(struct tmail_store *s, str account, str fold
 // Keeps a downloaded message, unless it's bigger than TMAIL_MAX_KEPT_BODY (then it's downloaded
 // again to read). Its preview comes later (tmail_store_set_preview): making one may lay out HTML.
 STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
+                                         struct tmail_err *err);
+// The same, whatever its size: at the next UID of a folder kept here alone, say.
+STATUS enum status tmail_store_keep_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
                                          struct tmail_err *err);
 // The start of a message's text, for the list.
 STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, str folder, uint32_t uid,
@@ -1223,6 +1228,8 @@ struct tmail_smtp {
     struct tmail_reader reader;
     struct tmail_bufs extensions; // what EHLO said after its first line, upper case
     struct tmail_conn *conn;      // the connection, when tmail_smtp_open made it
+    // The server was given the message and hasn't said that it didn't take it: when sending failed then, it may be sent.
+    bool given;
 };
 
 void tmail_smtp_init(struct tmail_smtp *s, struct tmail_io io);
@@ -1409,6 +1416,13 @@ STATUS enum status tmail_imap_flags(struct tmail_imap *im, uint32_t low, uint32_
 // than TMAIL_IMAP_MAX_MESSAGE is refused, by the size the server gives and by the bytes that come.
 STATUS enum status tmail_imap_body(struct tmail_imap *im, uint32_t uid, struct buf *out, bool *found,
                                    struct tmail_err *err);
+
+// Which of uids are bulk mail by their headers (List-Unsubscribe, or Precedence bulk or list), sorted. out is emptied
+// first.
+STATUS enum status tmail_imap_bulk(struct tmail_imap *im, const uint32_t *uids, size_t n, struct tmail_u32s *out,
+                                   struct tmail_err *err);
+// Whether a message whose header is this (raw, or its header alone) is.
+bool tmail_bulk(str raw);
 
 // Which flag a key changes.
 enum tmail_flag_kind : uint8_t {
@@ -1692,9 +1706,15 @@ void tmail_login_failed(const struct tmail_err *err, struct tmail_state *out);
 // when some are still running.
 bool tmail_workers_wait(uint64_t ms);
 // Logs in to IMAP with what creds gives, remembering it once it worked, forgetting it if refused.
+// Does what r asks on im, logged in with creds, telling gate its events; on success the server did it. Not a sign-in,
+// nor a message sent.
+STATUS enum status tmail_imap_handle(struct tmail_gate *gate, struct tmail_credentials *creds, struct tmail_imap *im,
+                                     const struct tmail_request *r, struct tmail_err *err);
 STATUS enum status tmail_imap_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *e,
                                          struct tmail_imap *im, struct tmail_err *err);
 // Sends raw to the n addresses in to as from, through smtp with creds's login.
+STATUS enum status tmail_smtp_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *smtp,
+                                         struct tmail_smtp *s, struct tmail_err *err);
 STATUS enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpoint *smtp, str from,
                               const str *to, size_t n, str raw, struct tmail_err *err);
 

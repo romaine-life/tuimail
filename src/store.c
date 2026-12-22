@@ -213,9 +213,9 @@ struct lang_line tmail_line(void) {
 // The rows one page of a list asks for.
 #define STORE_PAGE 200U
 
-enum status tmail_line_ask(const struct lang_line *line, const struct lang_call *call, struct allocator *a,
-                           const void *in, void *out, struct error *err) {
-    const struct lang_asking how = {};
+enum status tmail_line_ask_until(const struct lang_line *line, struct retry_stop *stop, const struct lang_call *call,
+                                 struct allocator *a, const void *in, void *out, struct error *err) {
+    const struct lang_asking how = {.stop = stop};
     enum status s = status_failed;
     bool stale = true;
     for (unsigned tries = 0; stale && tries < STORE_TRIES; tries++) {
@@ -223,6 +223,11 @@ enum status tmail_line_ask(const struct lang_line *line, const struct lang_call 
         s = lang_line_ask(line, call, a, in, out, &how, &stale, err);
     }
     return s;
+}
+
+enum status tmail_line_ask(const struct lang_line *line, const struct lang_call *call, struct allocator *a,
+                           const void *in, void *out, struct error *err) {
+    return tmail_line_ask_until(line, nullptr, call, a, in, out, err);
 }
 
 // One ask of the store's, whose answer is the arena's; its failure as the app's.
@@ -248,7 +253,8 @@ STATUS static enum status store_failed(struct tmail_err *err, const struct error
 STATUS static enum status store_ask(struct tmail_store *s, struct store_asking *q, const struct lang_call *call,
                                     const void *in, void *out, struct tmail_err *err) {
     struct error e;
-    return tmail_line_ask(&s->line, call, q->a, in, out, &e) == status_ok ? status_ok : store_failed(err, &e);
+    return tmail_line_ask_until(&s->line, s->stop, call, q->a, in, out, &e) == status_ok ? status_ok
+                                                                                         : store_failed(err, &e);
 }
 
 // An ask whose answer says nothing.
@@ -576,6 +582,33 @@ STATUS enum status tmail_store_find(struct tmail_store *s, str account, const st
     return st;
 }
 
+void tmail_message_record(uint32_t uid, const struct tmail_header *h, const struct tmail_flags *f, struct allocator *a,
+                          struct tmail_rec_message *r) {
+    struct buf tags;
+    buf_init(&tags, a);
+    tmail_tags_to_stored(&f->tags, &tags);
+    if (h != nullptr) {
+        const struct tmail_summary *m = &h->summary;
+        r->message_id = buf_str(&m->message_id);
+        r->in_reply_to = buf_str(&m->in_reply_to);
+        r->refs = buf_str(&m->references);
+        r->date = m->date;
+        r->from_name = buf_str(&m->from.name);
+        r->from_addr = buf_str(&m->from.addr);
+        r->to_list = buf_str(&m->to);
+        r->cc_list = buf_str(&m->cc);
+        r->subject = buf_str(&m->subject);
+        r->attachments = m->attachments;
+        r->size = h->size;
+    }
+    r->uid = uid;
+    r->seen = f->seen;
+    r->flagged = f->flagged;
+    r->answered = f->answered;
+    r->draft = f->draft;
+    r->tags = buf_str(&tags);
+}
+
 // Headers put, or the flags of those kept, a page an ask.
 STATUS static enum status store_put_headers(struct tmail_store *s, str account, str folder,
                                             const struct tmail_header *headers, const struct tmail_uid_flags *flags,
@@ -587,32 +620,13 @@ STATUS static enum status store_put_headers(struct tmail_store *s, str account, 
         struct tmail_rec_put_headers_ask ask = {
             .account = account, .folder = folder, .flags_alone = flags != nullptr};
         for (size_t bytes = 0; i < n && ask.messages.len < STORE_ASK_ITEMS && bytes < STORE_ASK_BYTES; i++) {
-            const struct tmail_flags *f = flags != nullptr ? &flags[i].flags : &headers[i].flags;
-            struct buf tags;
-            buf_init(&tags, q.a);
-            tmail_tags_to_stored(&f->tags, &tags);
             struct tmail_rec_message *r = lang_list_push(q.a, &tmail_rec_message_desc, &ask.messages);
-            if (flags == nullptr) {
-                const struct tmail_summary *m = &headers[i].summary;
-                r->message_id = buf_str(&m->message_id);
-                r->in_reply_to = buf_str(&m->in_reply_to);
-                r->refs = buf_str(&m->references);
-                r->date = m->date;
-                r->from_name = buf_str(&m->from.name);
-                r->from_addr = buf_str(&m->from.addr);
-                r->to_list = buf_str(&m->to);
-                r->cc_list = buf_str(&m->cc);
-                r->subject = buf_str(&m->subject);
-                r->attachments = m->attachments;
-                r->size = headers[i].size;
-                bytes += r->refs.len + r->to_list.len + r->cc_list.len + r->subject.len;
+            if (flags != nullptr) {
+                tmail_message_record(flags[i].uid, nullptr, &flags[i].flags, q.a, r);
+            } else {
+                tmail_message_record(headers[i].uid, &headers[i], &headers[i].flags, q.a, r);
             }
-            r->uid = flags != nullptr ? flags[i].uid : headers[i].uid;
-            r->seen = f->seen;
-            r->flagged = f->flagged;
-            r->answered = f->answered;
-            r->draft = f->draft;
-            r->tags = buf_str(&tags);
+            bytes += r->refs.len + r->to_list.len + r->cc_list.len + r->subject.len;
         }
         st = store_ask(s, &q, &tmail_rec_put_headers_call, &ask, &(struct tmail_rec_put_headers_answer){}, err);
         store_end(&q);
@@ -713,7 +727,8 @@ STATUS enum status tmail_store_remove(struct tmail_store *s, str account, str fo
 
 // ---- bodies -------------------------------------------------------------------------------------
 
-enum status tmail_line_body(const struct lang_line *line, str key, struct buf *out, bool *found, struct error *err) {
+STATUS static enum status store_whole(const struct lang_line *line, struct retry_stop *stop, str key, struct buf *out,
+                                      bool *found, struct error *err) {
     *found = false;
     size_t start = out->len;
     struct tmail_rec_body_read_ask ask = {.key = key};
@@ -722,7 +737,7 @@ enum status tmail_line_body(const struct lang_line *line, str key, struct buf *o
         struct store_asking q;
         store_begin(&q);
         struct tmail_rec_body_read_answer got = {};
-        st = tmail_line_ask(line, &tmail_rec_body_read_call, q.a, &ask, &got, err);
+        st = tmail_line_ask_until(line, stop, &tmail_rec_body_read_call, q.a, &ask, &got, err);
         more = false;
         if (st == status_ok && got.found) {
             buf_put(out, got.raw);
@@ -740,38 +755,48 @@ enum status tmail_line_body(const struct lang_line *line, str key, struct buf *o
     return st;
 }
 
+enum status tmail_line_body(const struct lang_line *line, str key, struct buf *out, bool *found, struct error *err) {
+    return store_whole(line, nullptr, key, out, found, err);
+}
+
 STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
                                     bool *found, struct tmail_err *err) {
     struct buf key;
     buf_init(&key, alloc_heap());
     tmail_key(&key, account, &folder, &uid);
     struct error e;
-    enum status st = tmail_line_body(&s->line, buf_str(&key), out, found, &e);
+    enum status st = store_whole(&s->line, s->stop, buf_str(&key), out, found, &e);
     buf_drop(&key);
     return st == status_ok ? status_ok : store_failed(err, &e);
 }
 
-// Keeps raw at key: whole in its body's record when it fits, else its parts first and the body naming them last.
-STATUS static enum status store_keep_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
-                                          struct tmail_err *err) {
-    struct buf key;
-    buf_init(&key, alloc_heap());
-    tmail_key(&key, account, &folder, &uid);
+enum status tmail_store_parts(struct tmail_store *s, str key, str raw, struct tmail_rec_body *body,
+                              struct tmail_err *err) {
     size_t parts = raw.len <= TMAIL_INLINE_BODY ? 0 : (raw.len + TMAIL_BODY_PART - 1) / TMAIL_BODY_PART;
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < parts; i++) {
         size_t at = i * TMAIL_BODY_PART;
         size_t len = raw.len - at < TMAIL_BODY_PART ? raw.len - at : TMAIL_BODY_PART;
         st = store_do(s, &tmail_rec_put_part_call,
-                      &(struct tmail_rec_put_part_ask){
-                          .key = buf_str(&key), .part = (uint32_t)i, .raw = str_slice(raw, at, len)},
+                      &(struct tmail_rec_put_part_ask){.key = key, .part = (uint32_t)i, .raw = str_slice(raw, at, len)},
                       &(struct tmail_rec_put_part_answer){}, err);
     }
+    *body = (struct tmail_rec_body){.raw = parts == 0 ? raw : STR(""),
+                                    .parts = (uint32_t)parts,
+                                    .size = raw.len,
+                                    .hash = parts == 0 ? 0 : tmail_hash(TMAIL_HASH_START, raw)};
+    return st;
+}
+
+// Whole in its body's record when it fits, else its parts first and the body naming them last.
+STATUS enum status tmail_store_keep_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
+                                         struct tmail_err *err) {
+    struct buf key;
+    buf_init(&key, alloc_heap());
+    tmail_key(&key, account, &folder, &uid);
+    struct tmail_rec_body body;
+    enum status st = tmail_store_parts(s, buf_str(&key), raw, &body, err);
     if (st == status_ok) {
-        struct tmail_rec_body body = {.raw = parts == 0 ? raw : STR(""),
-                                      .parts = (uint32_t)parts,
-                                      .size = raw.len,
-                                      .hash = parts == 0 ? 0 : tmail_hash(TMAIL_HASH_START, raw)};
         st = store_do(s, &tmail_rec_put_body_call,
                       &(struct tmail_rec_put_body_ask){.key = buf_str(&key), .body = &body},
                       &(struct tmail_rec_put_body_answer){}, err);
@@ -782,7 +807,7 @@ STATUS static enum status store_keep_body(struct tmail_store *s, str account, st
 
 STATUS enum status tmail_store_save_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,
                                          struct tmail_err *err) {
-    return raw.len > TMAIL_MAX_KEPT_BODY ? status_ok : store_keep_body(s, account, folder, uid, raw, err);
+    return raw.len > TMAIL_MAX_KEPT_BODY ? status_ok : tmail_store_keep_body(s, account, folder, uid, raw, err);
 }
 
 STATUS enum status tmail_store_set_preview(struct tmail_store *s, str account, str folder, uint32_t uid,
@@ -813,7 +838,7 @@ STATUS enum status tmail_store_add_local(struct tmail_store *s, str account, str
     enum status st = tmail_store_add_headers(s, account, folder, &header, 1, err);
     tmail_summary_drop(&header.summary);
     // The only copy: kept whatever its size.
-    return st == status_ok ? store_keep_body(s, account, folder, *uid, raw, err) : st;
+    return st == status_ok ? tmail_store_keep_body(s, account, folder, *uid, raw, err) : st;
 }
 
 STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, str from, const uint32_t *uids,

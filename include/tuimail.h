@@ -514,12 +514,17 @@ STATUS enum status tmail_read_exact(struct tmail_reader *r, size_t n, uint64_t m
 // string (NUL) or one of XOAUTH2's fields (\x01).
 STATUS enum status tmail_check_login(str user, str secret, struct tmail_err *err);
 
+struct tmail_conn;
 // Where to connect and how to check the server. trust is the caller's (tmail_tls_trust).
 struct tmail_endpoint {
     str host;
     uint16_t port;
     enum tmail_security security;
     const struct netclient_tls_trust *trust;
+    // Told of a connection to it as it is up, before TLS, and as it is about to close: whoever ends it from another
+    // thread (tmail_conn_shutdown) can from its first moment. nullptr: nobody is.
+    void (*using)(void *ctx, struct tmail_conn *conn, bool up);
+    void *ctx;
 };
 // host:port as shown in messages, appended.
 void tmail_endpoint_shown(const struct tmail_endpoint *e, struct buf *out);
@@ -530,8 +535,7 @@ void tmail_endpoint_shown(const struct tmail_endpoint *e, struct buf *out);
 // netclient_tls_trust_free.
 STATUS enum status tmail_tls_trust(str certificate, struct netclient_tls_trust **out, struct tmail_err *err);
 
-// A connection, encrypted or (only to this computer) not.
-struct tmail_conn;
+// A connection (struct tmail_conn) is encrypted or (only to this computer) not.
 // What a connection is for, which says the doors it may go through (doors.h): a server on this computer through
 // the local door alone, any other through the door for its purpose and port.
 enum tmail_way : uint8_t {
@@ -595,6 +599,9 @@ int tmail_world_typed_run(const struct lang_app_run *run);
 // The line tuimail's calls of its database go over (gen/tuimail/calls.proto, tuimail_database.h), set as ix starts;
 // before that, each fails, saying so.
 void tmail_line_set(struct lang_line line);
+// The one job that asks the mail servers for the whole house (src/fetch.h), told to ix/house's backend as ix starts: it
+// runs on one PC at a time, while the backend gives it to that one. IT IS OFF: src/here.c gives it no servers.
+STATUS enum status tmail_job_here(struct error *err);
 // What lies on the house's log from before the database, put in it once for all PCs, and left where it is: on every PC,
 // once its member has what the PCs share. One that fails is run again later. Not on the member's thread.
 STATUS enum status tmail_bring_before(struct error *err);

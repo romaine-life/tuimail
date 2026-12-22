@@ -16,6 +16,7 @@ enum : uint32_t {
     BE_UIDS = 20000,
     BE_REMOVES = 200, // the records one removes
     BE_TAGS = 200,
+    BE_ASKED = 500,
 };
 enum : size_t {
     BE_GIVES = (size_t)400 << 10U,   // the bytes of rows one gives, about
@@ -216,6 +217,10 @@ STATUS static enum status be_pending_delete_remove(struct house_node *node, stru
                                       struct error *err);
 STATUS static enum status be_counter_remove(struct house_node *node, struct lang_writing *w, str prefix, struct be_keys *k,
                                       struct error *err);
+STATUS static enum status be_asked_remove(struct house_node *node, struct lang_writing *w, str prefix, struct be_keys *k,
+                                      struct error *err);
+STATUS static enum status be_account_remove(struct house_node *node, struct lang_writing *w, str prefix, struct be_keys *k,
+                                      struct error *err);
 // A type's records whose keys begin with prefix removed, as far as k goes; bytes_of: what one, r, comes to.
 #define BE_REMOVE(type, bytes_of)                                                                                  \
     static bool be_##type##_key(void *ctx, str key, uint64_t version, const struct tmail_rec_##type *r) {          \
@@ -239,6 +244,8 @@ BE_REMOVE(body_part, r->raw.len)
 BE_REMOVE(words, r->text.len)
 BE_REMOVE(pending_delete, 100)
 BE_REMOVE(counter, 0)
+BE_REMOVE(asked, 300)
+BE_REMOVE(account, 100)
 
 typedef enum status be_remove_fn(struct house_node *node, struct lang_writing *w, str prefix, struct be_keys *k,
                                  struct error *err);
@@ -309,6 +316,27 @@ STATUS static enum status be_body_gone(struct house_node *node, struct lang_writ
     return st;
 }
 
+// An archived message gone from where it was on the server.
+STATUS static enum status be_place_gone(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                        const struct tmail_rec_message *m, int64_t at, struct error *err) {
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    str key = be_key(a, m->account, &folder, &m->kept_as);
+    struct tmail_rec_message r;
+    uint64_t version = 0;
+    bool gone = false;
+    if (tmail_rec_message_get_on(node, a, key, &r, &version, err) != status_ok) {
+        return status_failed;
+    }
+    for (size_t i = 0; version != 0 && i < r.archived.len; i++) {
+        struct tmail_rec_archived_place *p = &r.archived.items[i];
+        if (p->gone_at == 0 && p->uid == m->uid && str_eq(p->folder, m->folder)) {
+            p->gone_at = at;
+            gone = true;
+        }
+    }
+    return gone ? tmail_rec_message_put_in(w, key, &r, &version, err) : status_ok;
+}
+
 enum status tmail_rec_remove_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                 const struct tmail_rec_remove_ask *in, struct tmail_rec_remove_answer *out,
                                 struct error *err) {
@@ -321,6 +349,7 @@ enum status tmail_rec_remove_on(struct house_node *node, struct lang_writing *w,
         st = tmail_rec_message_get_on(node, a, key, &r, &version, err);
         if (st == status_ok && version != 0) {
             st = tmail_rec_message_remove_in(w, key, version, err);
+            st = st == status_ok && in->at != 0 && r.kept_as != 0 ? be_place_gone(node, w, a, &r, in->at, err) : st;
         }
         st = st == status_ok ? be_body_gone(node, w, a, key, &k, err) : st;
     }
@@ -515,6 +544,8 @@ enum status tmail_rec_forget_on(struct house_node *node, struct lang_writing *w,
         st = be_folder_remove(node, w, prefix, &k, err);
         st = st == status_ok ? be_pending_delete_remove(node, w, prefix, &k, err) : st;
         st = st == status_ok ? be_counter_remove(node, w, buf_str(&local), &k, err) : st;
+        st = st == status_ok ? be_asked_remove(node, w, prefix, &k, err) : st;
+        st = st == status_ok ? be_account_remove(node, w, prefix, &k, err) : st;
     }
     out->more = k.full;
     return st == status_ok && !k.full ? be_changes_forget(node, w, a, in->account, err) : st;
@@ -719,12 +750,15 @@ enum status tmail_rec_tags_on(struct house_node *node, struct allocator *a, cons
     return status_ok;
 }
 
-enum status tmail_rec_put_headers_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
-                                     const struct tmail_rec_put_headers_ask *in,
-                                     struct tmail_rec_put_headers_answer *out, struct error *err) {
-    (void)out;
+// The headers put, but those of the UIDs in but.
+STATUS static enum status be_headers(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                     const struct tmail_rec_put_headers_ask *in, const struct lang_u32s *but,
+                                     struct error *err) {
     for (size_t i = 0; i < in->messages.len; i++) {
         const struct tmail_rec_message *m = &in->messages.items[i];
+        if (be_has_uid(but, m->uid)) {
+            continue;
+        }
         str key = be_key(a, in->account, &in->folder, &m->uid);
         struct tmail_rec_message put;
         uint64_t version = 0;
@@ -759,6 +793,13 @@ enum status tmail_rec_put_headers_on(struct house_node *node, struct lang_writin
         }
     }
     return status_ok;
+}
+
+enum status tmail_rec_put_headers_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                     const struct tmail_rec_put_headers_ask *in,
+                                     struct tmail_rec_put_headers_answer *out, struct error *err) {
+    (void)out;
+    return be_headers(node, w, a, in, &(const struct lang_u32s){}, err);
 }
 
 enum status tmail_rec_set_preview_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
@@ -943,9 +984,11 @@ enum status tmail_rec_next_uid_on(struct house_node *node, struct lang_writing *
                                   const struct tmail_rec_next_uid_ask *in, struct tmail_rec_next_uid_answer *out,
                                   struct error *err) {
     // Past every UID the folder has given, not only those it has now: a freed UID given to the next message would make
-    // what held it (a change to undo, an agent's id, a question asked) act on that one.
+    // what held it (a change to undo, an agent's id, a question asked) act on that one. The archive's numbers are every
+    // account's (a message in two has one), from TMAIL_ARCHIVE_FIRST on: those below are its session's.
+    bool archive = str_eq(in->folder, STR(TMAIL_ARCHIVE_FOLDER));
     struct buf key = be_text(a);
-    tmail_key_local(&key, in->account, &in->folder);
+    tmail_key_local(&key, archive ? STR("") : in->account, &in->folder);
     struct tmail_rec_counter counter;
     uint64_t version = 0, last = 0;
     const struct tmail_rec_records_keys keys = {
@@ -954,6 +997,7 @@ enum status tmail_rec_next_uid_on(struct house_node *node, struct lang_writing *
         tmail_rec_message_list_keys_on(node, a, &keys, be_last_uid, &last, err) != status_ok) {
         return status_failed;
     }
+    last = archive && last < TMAIL_ARCHIVE_FIRST ? TMAIL_ARCHIVE_FIRST - 1 : last;
     counter.last = counter.last > last ? counter.last : last;
     if (counter.last >= UINT32_MAX) {
         error_set(err, "the folder has given every UID");
@@ -1007,7 +1051,8 @@ static bool be_delete(void *ctx, str key, uint64_t version, const struct tmail_r
 
 static int be_delete_order(const void *a, const void *b) {
     const struct tmail_rec_pending_delete *x = a, *y = b;
-    int c = str_compare(x->folder, y->folder);
+    int c = str_compare(x->account, y->account);
+    c = c != 0 ? c : str_compare(x->folder, y->folder);
     if (c != 0) {
         return c;
     }
@@ -1017,14 +1062,21 @@ static int be_delete_order(const void *a, const void *b) {
     return x->uid < y->uid ? -1 : x->uid > y->uid ? 1 : 0;
 }
 
-enum status tmail_rec_deletes_on(struct house_node *node, struct allocator *a, const struct tmail_rec_deletes_ask *in,
-                                 struct tmail_rec_deletes_answer *out, struct error *err) {
-    struct be_deletes d = {.a = a, .prefix = be_key(a, in->account, nullptr, nullptr), .out = out};
+// An account's, or, with none named, every one's.
+STATUS static enum status be_deletes_of(struct house_node *node, struct allocator *a, str account,
+                                        struct tmail_rec_deletes_answer *out, struct error *err) {
+    struct be_deletes d = {
+        .a = a, .prefix = account.len > 0 ? be_key(a, account, nullptr, nullptr) : STR(""), .out = out};
     enum status st = tmail_rec_pending_delete_list_on(node, a, d.prefix, be_delete, &d, err);
     if (st == status_ok && out->deletes.len > 1) {
         qsort(out->deletes.items, out->deletes.len, sizeof out->deletes.items[0], be_delete_order);
     }
     return st;
+}
+
+enum status tmail_rec_deletes_on(struct house_node *node, struct allocator *a, const struct tmail_rec_deletes_ask *in,
+                                 struct tmail_rec_deletes_answer *out, struct error *err) {
+    return in->account.len > 0 ? be_deletes_of(node, a, in->account, out, err) : status_ok;
 }
 
 // ---- addresses
@@ -1204,6 +1256,524 @@ enum status tmail_rec_search_archive_on(struct house_node *node, struct allocato
         }
     }
     return status_ok;
+}
+
+// ---- what the mail servers are still to be asked (src/fetch.h)
+
+#define BE_WAITING STR("waiting")
+#define BE_FAILED STR("failed")
+
+struct be_askeds {
+    struct allocator *a;
+    str prefix;
+    bool to_make;
+    struct tmail_rec_asks_answer *out;
+    size_t bytes;
+};
+
+static bool be_asked(void *ctx, str key, uint64_t version, const struct tmail_rec_asked *r) {
+    (void)version;
+    struct be_askeds *l = ctx;
+    if (!str_starts_with(key, l->prefix)) {
+        return false;
+    }
+    if (l->to_make && str_eq(r->state, BE_FAILED)) {
+        return true;
+    }
+    if (l->out->asked.len == BE_ASKED || l->bytes >= BE_GIVES) {
+        l->out->more = true;
+        return false;
+    }
+    const struct tmail_rec_asked *kept = lang_copy(l->a, &tmail_rec_asked_desc, r);
+    *(struct tmail_rec_asked *)lang_list_push(l->a, &tmail_rec_asked_desc, &l->out->asked) = *kept;
+    l->bytes += 300 + (r->uids.len * 10) + (r->moved.len * 80) + (r->recipients.len * 40);
+    return true;
+}
+
+STATUS static enum status be_asked_of(struct house_node *node, struct allocator *a, str account, bool to_make,
+                                      struct tmail_rec_asks_answer *out, struct error *err) {
+    struct be_askeds l = {.a = a,
+                          .prefix = account.len > 0 ? be_key(a, account, nullptr, nullptr) : STR(""),
+                          .to_make = to_make,
+                          .out = out};
+    return tmail_rec_asked_list_on(node, a, l.prefix, be_asked, &l, err);
+}
+
+enum status tmail_rec_asks_on(struct house_node *node, struct allocator *a, const struct tmail_rec_asks_ask *in,
+                               struct tmail_rec_asks_answer *out, struct error *err) {
+    struct tmail_rec_deletes_answer deletes = {};
+    if (be_asked_of(node, a, in->account, in->to_make, out, err) != status_ok ||
+        be_deletes_of(node, a, in->account, &deletes, err) != status_ok) {
+        return status_failed;
+    }
+    out->deletes = deletes.deletes;
+    return status_ok;
+}
+
+struct be_accounts {
+    struct allocator *a;
+    struct tmail_rec_accounts_answer *out;
+};
+
+static bool be_account(void *ctx, str key, uint64_t version, const struct tmail_rec_account *r) {
+    (void)key;
+    (void)version;
+    struct be_accounts *l = ctx;
+    const struct tmail_rec_account *kept = lang_copy(l->a, &tmail_rec_account_desc, r);
+    *(struct tmail_rec_account *)lang_list_push(l->a, &tmail_rec_account_desc, &l->out->accounts) = *kept;
+    return true;
+}
+
+enum status tmail_rec_accounts_on(struct house_node *node, struct allocator *a,
+                                  const struct tmail_rec_accounts_ask *in, struct tmail_rec_accounts_answer *out,
+                                  struct error *err) {
+    (void)in;
+    struct be_accounts l = {.a = a, .out = out};
+    return tmail_rec_account_list_on(node, a, STR(""), be_account, &l, err);
+}
+
+enum status tmail_rec_set_account_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                     const struct tmail_rec_set_account_ask *in,
+                                     struct tmail_rec_set_account_answer *out, struct error *err) {
+    (void)out;
+    if (in->account == nullptr || in->account->account.len == 0) {
+        error_set(err, "an account is given to be set");
+        return status_failed;
+    }
+    str key = be_key(a, in->account->account, nullptr, nullptr);
+    struct tmail_rec_account r;
+    uint64_t version = 0;
+    if (tmail_rec_account_get_on(node, a, key, &r, &version, err) != status_ok) {
+        return status_failed;
+    }
+    if (version != 0 && str_eq(r.state, in->account->state) && str_eq(r.why, in->account->why) &&
+        str_eq(r.pc, in->account->pc)) {
+        return status_ok; // as it was, since then
+    }
+    return tmail_rec_account_put_in(w, key, in->account, &version, err);
+}
+
+// tags with tag among them, or without: in order, each once, a space between.
+static str be_tags_with(struct allocator *a, str tags, str tag, bool on) {
+    struct buf out = be_text(a);
+    bool put = !on;
+    for (size_t at = 0; at <= tags.len;) {
+        size_t end = at;
+        while (end < tags.len && tags.ptr[end] != ' ') {
+            end++;
+        }
+        str one = str_slice(tags, at, end - at);
+        at = end + 1;
+        if (one.len == 0 || str_eq(one, tag)) {
+            continue;
+        }
+        if (!put && str_compare(tag, one) < 0) {
+            buf_format(&out, "%s%.*s", out.len > 0 ? " " : "", BE_S(tag));
+            put = true;
+        }
+        buf_format(&out, "%s%.*s", out.len > 0 ? " " : "", BE_S(one));
+    }
+    if (!put) {
+        buf_format(&out, "%s%.*s", out.len > 0 ? " " : "", BE_S(tag));
+    }
+    return buf_str(&out);
+}
+
+// What r changes of the messages it names, shown on them now; nothing for one that changes no flag.
+STATUS static enum status be_asked_shown(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                         const struct tmail_rec_asked *r, struct error *err) {
+    bool seen = str_eq(r->kind, STR("seen")), flagged = str_eq(r->kind, STR("flagged"));
+    bool answered = str_eq(r->kind, STR("answered")), tag = str_eq(r->kind, STR("tag"));
+    if (!seen && !flagged && !answered && !tag) {
+        return status_ok;
+    }
+    for (size_t i = 0; i < r->uids.len; i++) {
+        str key = be_key(a, r->account, &r->folder, &r->uids.items[i]);
+        struct tmail_rec_message m;
+        uint64_t version = 0;
+        if (tmail_rec_message_get_on(node, a, key, &m, &version, err) != status_ok) {
+            return status_failed;
+        }
+        if (version == 0) {
+            continue;
+        }
+        m.seen = seen ? r->on : m.seen;
+        m.flagged = flagged ? r->on : m.flagged;
+        m.answered = answered ? r->on : m.answered;
+        m.tags = tag ? be_tags_with(a, m.tags, r->tag, r->on) : m.tags;
+        if (tmail_rec_message_put_in(w, key, &m, &version, err) != status_ok) {
+            return status_failed;
+        }
+    }
+    return status_ok;
+}
+
+enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                             const struct tmail_rec_ask_ask *in, struct tmail_rec_ask_answer *out, struct error *err) {
+    if (in->asked == nullptr || in->asked->account.len == 0 || in->asked->kind.len == 0) {
+        error_set(err, "what is asked, and of which account, is given");
+        return status_failed;
+    }
+    if (in->asked->uids.len > BE_REMOVES) {
+        error_set(err, "one ask is of %u messages at most", (unsigned)BE_REMOVES);
+        return status_failed;
+    }
+    struct tmail_rec_asked r = *in->asked;
+    str folder = STR(TMAIL_ASKED_FOLDER);
+    if (r.id == 0) {
+        struct tmail_rec_next_uid_answer got = {};
+        if (tmail_rec_next_uid_on(node, w, a, &(struct tmail_rec_next_uid_ask){.account = r.account, .folder = folder},
+                                  &got, err) != status_ok) {
+            return status_failed;
+        }
+        r.id = got.uid;
+    }
+    r.state = r.state.len > 0 ? r.state : BE_WAITING;
+    str key = be_key(a, r.account, &folder, &r.id);
+    struct tmail_rec_asked old;
+    uint64_t version = 0;
+    if (tmail_rec_asked_get_on(node, a, key, &old, &version, err) != status_ok) {
+        return status_failed;
+    }
+    if (version != 0) {
+        error_set(err, "something is asked under that id already");
+        return status_failed;
+    }
+    out->id = r.id;
+    return tmail_rec_asked_put_in(w, key, &r, &version, err) == status_ok ? be_asked_shown(node, w, a, &r, err)
+                                                                          : status_failed;
+}
+
+// What follows from r made: the message it answers is marked so, and the draft it stands for goes.
+STATUS static enum status be_asked_follows(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                           const struct tmail_rec_asked *r, int64_t at, struct error *err) {
+    enum status st = status_ok;
+    if (str_eq(r->kind, STR("send")) && r->folder.len > 0 && r->uids.len > 0) {
+        struct tmail_rec_asked answered = {.account = r->account,
+                                           .at = at,
+                                           .pc = r->pc,
+                                           .who = r->who,
+                                           .kind = STR("answered"),
+                                           .folder = r->folder,
+                                           .uidvalidity = r->uidvalidity,
+                                           .uids = r->uids,
+                                           .on = true};
+        st = tmail_rec_ask_on(node, w, a, &(struct tmail_rec_ask_ask){.asked = &answered},
+                              &(struct tmail_rec_ask_answer){}, err);
+    }
+    if (st == status_ok && r->draft_uid != 0) {
+        uint32_t uid = r->draft_uid;
+        const struct tmail_rec_set_deletes_ask gone = {.account = r->account,
+                                                       .folder = r->draft_folder,
+                                                       .uidvalidity = r->draft_uidvalidity,
+                                                       .uids = {&uid, 1}};
+        const struct tmail_rec_remove_ask here = {
+            .account = r->account, .folder = r->draft_folder, .uids = {&uid, 1}, .at = at};
+        st = tmail_rec_set_deletes_on(node, w, a, &gone, &(struct tmail_rec_set_deletes_answer){}, err);
+        st = st == status_ok ? tmail_rec_remove_on(node, w, a, &here, &(struct tmail_rec_remove_answer){}, err) : st;
+    }
+    return st;
+}
+
+enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                   const struct tmail_rec_set_asked_ask *in, struct tmail_rec_set_asked_answer *out,
+                                   struct error *err) {
+    (void)out;
+    str folder = STR(TMAIL_ASKED_FOLDER);
+    str key = be_key(a, in->account, &folder, &in->id);
+    struct tmail_rec_asked r;
+    uint64_t version = 0;
+    if (tmail_rec_asked_get_on(node, a, key, &r, &version, err) != status_ok) {
+        return status_failed;
+    }
+    if (version == 0) {
+        return status_ok;
+    }
+    if (in->state.len > 0) {
+        r.state = in->state;
+        r.why = in->why;
+        return tmail_rec_asked_put_in(w, key, &r, &version, err);
+    }
+    if (!in->given_up && be_asked_follows(node, w, a, &r, in->at, err) != status_ok) {
+        return status_failed;
+    }
+    if (!in->given_up && !in->copied && str_eq(r.kind, STR("send")) && r.to.len > 0) {
+        // Sent: its copy is still to be put there.
+        const struct tmail_rec_asked copy = {.account = r.account,
+                                             .id = r.id,
+                                             .at = r.at,
+                                             .pc = r.pc,
+                                             .who = r.who,
+                                             .kind = STR("append"),
+                                             .folder = r.to,
+                                             .message_id = r.message_id,
+                                             .state = BE_WAITING};
+        return tmail_rec_asked_put_in(w, key, &copy, &version, err);
+    }
+    struct be_keys k = be_keys_page(a);
+    return tmail_rec_asked_remove_in(w, key, version, err) == status_ok ? be_body_gone(node, w, a, key, &k, err)
+                                                                        : status_failed;
+}
+
+// ---- what a check found
+
+struct be_checking {
+    const struct tmail_rec_checked_ask *in;
+    struct allocator *a;
+    struct tmail_rec_checked_answer *out;
+    size_t bytes;
+    uint32_t seen;
+};
+
+static bool be_checked(void *ctx, str key, uint64_t version, const struct tmail_rec_message *r) {
+    (void)key;
+    (void)version;
+    struct be_checking *c = ctx;
+    bool archiving = c->in->to_archive_below != 0;
+    if (!archiving) {
+        *(struct tmail_rec_message *)lang_list_push(c->a, &tmail_rec_message_desc, &c->out->messages) =
+            (struct tmail_rec_message){.uid = r->uid,
+                                       .seen = r->seen,
+                                       .flagged = r->flagged,
+                                       .answered = r->answered,
+                                       .draft = r->draft,
+                                       .tags = lang_str_copy(c->a, r->tags)};
+    } else if (r->kept_as == 0 && (r->passed == 0 || (r->passed == TMAIL_PASSED_BULK && c->in->bulk_too))) {
+        const struct tmail_rec_message *kept = lang_copy(c->a, &tmail_rec_message_desc, r);
+        *(struct tmail_rec_message *)lang_list_push(c->a, &tmail_rec_message_desc, &c->out->messages) = *kept;
+        c->bytes += be_message_bytes(r);
+    }
+    if (++c->seen < BE_SCAN && c->bytes < BE_GIVES && (!archiving || c->out->messages.len < c->in->most)) {
+        return true;
+    }
+    c->out->next = archiving ? r->uid : r->uid + 1; // 0 past the last there can be
+    return false;
+}
+
+enum status tmail_rec_checked_on(struct house_node *node, struct allocator *a, const struct tmail_rec_checked_ask *in,
+                                 struct tmail_rec_checked_answer *out, struct error *err) {
+    bool archiving = in->to_archive_below != 0;
+    uint32_t past = archiving ? in->to_archive_below : in->low - 1;
+    const struct tmail_rec_records_keys keys = {
+        .prefix = be_key(a, in->account, &in->folder, nullptr),
+        .after = archiving || in->low > 0 ? be_key(a, in->account, &in->folder, &past) : STR(""),
+        .descending = archiving};
+    struct be_checking c = {.in = in, .a = a, .out = out};
+    return tmail_rec_message_list_keys_on(node, alloc_heap(), &keys, be_checked, &c, err);
+}
+
+// The UIDs of folder that something still asked names, or a delete for good: what was fetched of them is of before it.
+STATUS static enum status be_named(struct house_node *node, struct allocator *a, str account, str folder,
+                                   struct lang_u32s *out, struct error *err) {
+    struct tmail_rec_asks_answer asked = {};
+    struct tmail_rec_deletes_answer deletes = {};
+    if (be_asked_of(node, a, account, true, &asked, err) != status_ok ||
+        be_deletes_of(node, a, account, &deletes, err) != status_ok) {
+        return status_failed;
+    }
+    static const char *const kinds[] = {"seen", "flagged", "answered", "tag", "move"};
+    for (size_t i = 0; i < asked.asked.len; i++) {
+        const struct tmail_rec_asked *r = &asked.asked.items[i];
+        bool names = false;
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+            names = names || str_eq(r->kind, str_from(kinds[k]));
+        }
+        for (size_t u = 0; names && str_eq(r->folder, folder) && u < r->uids.len; u++) {
+            BE_ROOM(a, out->items, out->len);
+            out->items[out->len++] = r->uids.items[u];
+        }
+    }
+    for (size_t i = 0; i < deletes.deletes.len; i++) {
+        if (str_eq(deletes.deletes.items[i].folder, folder)) {
+            BE_ROOM(a, out->items, out->len);
+            out->items[out->len++] = deletes.deletes.items[i].uid;
+        }
+    }
+    return status_ok;
+}
+
+enum status tmail_rec_put_fetched_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                     const struct tmail_rec_put_fetched_ask *in,
+                                     struct tmail_rec_put_fetched_answer *out, struct error *err) {
+    (void)out;
+    struct lang_u32s named = {};
+    const struct tmail_rec_put_headers_ask put = {
+        .account = in->account, .folder = in->folder, .messages = in->messages, .flags_alone = in->flags_alone};
+    if (be_named(node, a, in->account, in->folder, &named, err) != status_ok ||
+        be_headers(node, w, a, &put, &named, err) != status_ok) {
+        return status_failed;
+    }
+    return !in->reaches ? status_ok
+                        : be_folder_set(node, w, a,
+                                        &(struct tmail_rec_set_folder_ask){.account = in->account,
+                                                                           .folder = in->folder,
+                                                                           .uidvalidity = in->uidvalidity,
+                                                                           .low = in->low,
+                                                                           .high = in->high},
+                                        err);
+}
+
+// ---- the archive added to
+
+struct be_likeness {
+    str account;
+    uint32_t size;
+    struct tmail_rec_archive *out;
+};
+
+static bool be_alike(void *ctx, str key, uint64_t version, const struct tmail_rec_message *r) {
+    (void)key;
+    (void)version;
+    struct be_likeness *l = ctx;
+    if (str_eq(r->folder, STR(TMAIL_ARCHIVE_FOLDER)) && r->size == l->size) {
+        l->out->here = str_eq(r->account, l->account);
+        l->out->number = r->uid;
+    }
+    return !l->out->here;
+}
+
+enum status tmail_rec_in_archive_on(struct house_node *node, struct allocator *a,
+                                    const struct tmail_rec_in_archive_ask *in, struct tmail_rec_in_archive_answer *out,
+                                    struct error *err) {
+    for (size_t i = 0; i < in->messages.len; i++) {
+        const struct tmail_rec_likeness *one = &in->messages.items[i];
+        struct be_likeness l = {.account = in->account,
+                                .size = one->size,
+                                .out = lang_list_push(a, &tmail_rec_archive_desc, &out->found)};
+        if (one->message_id.len > 0 &&
+            tmail_rec_message_list_by_message_id_on(node, alloc_heap(), &one->message_id, &one->message_id, nullptr,
+                                                    be_alike, &l, err) != status_ok) {
+            return status_failed;
+        }
+    }
+    return status_ok;
+}
+
+// Where m was seen, among its places in r; those of the folder from before it was made again are gone.
+static void be_placed(struct allocator *a, struct tmail_rec_message *r, const struct tmail_rec_message *m,
+                      uint32_t uidvalidity, int64_t at) {
+    for (size_t i = 0; i < r->archived.len; i++) {
+        struct tmail_rec_archived_place *p = &r->archived.items[i];
+        if (!str_eq(p->folder, m->folder)) {
+            continue;
+        }
+        if (p->uidvalidity == uidvalidity && p->uid == m->uid) {
+            return;
+        }
+        p->gone_at = p->uidvalidity != uidvalidity && p->gone_at == 0 ? at : p->gone_at;
+    }
+    *(struct tmail_rec_archived_place *)lang_list_push(a, &tmail_rec_archived_place_desc, &r->archived) =
+        (struct tmail_rec_archived_place){
+            .folder = m->folder, .uidvalidity = uidvalidity, .uid = m->uid, .seen_at = at};
+}
+
+// The archive's record of m, which has none, with its body and words.
+STATUS static enum status be_archive_new(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                         const struct tmail_rec_keep_archived_ask *in, str key,
+                                         struct tmail_rec_message *kept, struct error *err) {
+    const struct tmail_rec_message *m = in->message;
+    if (in->archived == nullptr) {
+        error_set(err, "the archive has no message %u", (unsigned)in->number);
+        return status_failed;
+    }
+    struct buf place = be_text(a), order = be_text(a);
+    tmail_orders(in->account, STR(TMAIL_ARCHIVE_FOLDER), m->date, in->number, &place, &order);
+    *kept = (struct tmail_rec_message){.account = in->account,
+                                       .folder = STR(TMAIL_ARCHIVE_FOLDER),
+                                       .uid = in->number,
+                                       .message_id = m->message_id,
+                                       .in_reply_to = m->in_reply_to,
+                                       .refs = m->refs,
+                                       .date = m->date,
+                                       .from_name = m->from_name,
+                                       .from_addr = m->from_addr,
+                                       .to_list = m->to_list,
+                                       .cc_list = m->cc_list,
+                                       .subject = m->subject,
+                                       .attachments = in->archived->parsed ? in->archived->attachments : m->attachments,
+                                       .size = m->size,
+                                       .preview = in->archived->preview,
+                                       .place = buf_str(&place),
+                                       .account_order = buf_str(&order),
+                                       .kept_at = in->at};
+    struct tmail_rec_archived body = *in->archived;
+    body.key = key;
+    body.parsed = false; // its header is made here, whole
+    bool put = false;
+    return be_archived(node, w, a, &body, &put, err);
+}
+
+enum status tmail_rec_keep_archived_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                       const struct tmail_rec_keep_archived_ask *in,
+                                       struct tmail_rec_keep_archived_answer *out, struct error *err) {
+    (void)out;
+    const struct tmail_rec_message *m = in->message;
+    if (m == nullptr || in->number == 0) {
+        error_set(err, "a message is given to be archived, and its number");
+        return status_failed;
+    }
+    str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    str key = be_key(a, in->account, &folder, &in->number);
+    str live_key = be_key(a, in->account, &m->folder, &m->uid);
+    struct tmail_rec_message kept, live;
+    uint64_t version = 0, was = 0;
+    if (tmail_rec_message_get_on(node, a, key, &kept, &version, err) != status_ok ||
+        tmail_rec_message_get_on(node, a, live_key, &live, &was, err) != status_ok ||
+        (version == 0 && be_archive_new(node, w, a, in, key, &kept, err) != status_ok)) {
+        return status_failed;
+    }
+    be_placed(a, &kept, m, in->uidvalidity, in->at);
+    if (tmail_rec_message_put_in(w, key, &kept, &version, err) != status_ok) {
+        return status_failed;
+    }
+    if (was == 0) {
+        return status_ok;
+    }
+    live.kept_as = in->number;
+    live.passed = 0;
+    live.preview = live.preview.len > 0 ? live.preview : kept.preview;
+    return tmail_rec_message_put_in(w, live_key, &live, &was, err);
+}
+
+enum status tmail_rec_pass_archive_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                      const struct tmail_rec_pass_archive_ask *in,
+                                      struct tmail_rec_pass_archive_answer *out, struct error *err) {
+    (void)out;
+    for (size_t i = 0; i < in->uids.len; i++) {
+        str key = be_key(a, in->account, &in->folder, &in->uids.items[i]);
+        struct tmail_rec_message r;
+        uint64_t version = 0;
+        if (tmail_rec_message_get_on(node, a, key, &r, &version, err) != status_ok) {
+            return status_failed;
+        }
+        if (version == 0 || r.kept_as != 0 || r.passed == in->passed) {
+            continue;
+        }
+        r.passed = in->passed;
+        if (tmail_rec_message_put_in(w, key, &r, &version, err) != status_ok) {
+            return status_failed;
+        }
+    }
+    return status_ok;
+}
+
+enum status tmail_rec_spend_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                               const struct tmail_rec_spend_ask *in, struct tmail_rec_spend_answer *out,
+                               struct error *err) {
+    // The counter's number: the day, and under it the bytes, 40 bits.
+    const uint64_t most = (1ULL << 40U) - 1;
+    struct buf key = be_text(a);
+    buf_put(&key, STR("fetched:"));
+    buf_put(&key, be_key(a, in->account, nullptr, nullptr));
+    struct tmail_rec_counter r;
+    uint64_t version = 0;
+    if (tmail_rec_counter_get_on(node, a, buf_str(&key), &r, &version, err) != status_ok) {
+        return status_failed;
+    }
+    uint64_t spent = r.last >> 40U == in->day ? r.last & most : 0;
+    out->spent = in->bytes > most - spent ? most : spent + in->bytes;
+    r.last = ((uint64_t)in->day << 40U) | out->spent;
+    return in->bytes == 0 ? status_ok : tmail_rec_counter_put_in(w, buf_str(&key), &r, &version, err);
 }
 
 // ---- records from outside

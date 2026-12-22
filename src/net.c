@@ -245,6 +245,8 @@ enum status tmail_tls_trust(str certificate, struct netclient_tls_trust **out, s
 struct tmail_conn {
     struct platform_stream stream;
     struct netclient_tls *tls; // nullptr while plain
+    void (*using)(void *ctx, struct tmail_conn *conn, bool up); // the endpoint's
+    void *ctx;
 };
 
 // The class of a failed read or write on the TCP stream.
@@ -328,6 +330,9 @@ void tmail_conn_shutdown(struct tmail_conn *c) {
 void tmail_conn_close(struct tmail_conn *c) {
     if (c == nullptr) {
         return;
+    }
+    if (c->using != nullptr) {
+        c->using(c->ctx, c, false);
     }
     netclient_tls_free(c->tls);
     platform_stream_close(&c->stream);
@@ -461,7 +466,10 @@ enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, st
     struct tmail_conn *c = nullptr;
     if (result == status_ok) {
         c = ALLOC(alloc_heap(), struct tmail_conn, 1);
-        *c = (struct tmail_conn){.stream = stream};
+        *c = (struct tmail_conn){.stream = stream, .using = e->using, .ctx = e->ctx};
+        if (c->using != nullptr) {
+            c->using(c->ctx, c, true);
+        }
         if (e->security == tmail_security_tls && tmail_start_tls(c, e, err) != status_ok) {
             tmail_conn_close(c);
             c = nullptr;

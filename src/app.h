@@ -981,7 +981,6 @@ void tmail_demo_fill(struct tmail_store *store, const struct tmail_account *acco
 // --- Between the app's files ------------------------------------------------------------------------
 
 void tmail_u32s_push(struct tmail_u32s *list, uint32_t v, struct allocator *a);
-bool tmail_u32s_has(const struct tmail_u32s *list, uint32_t v);
 bool tmail_bufs_has(const struct tmail_bufs *list, str s);
 // Takes the first that is s out, keeping the order.
 void tmail_bufs_take(struct tmail_bufs *list, str s);
