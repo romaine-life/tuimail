@@ -170,6 +170,13 @@ static void read_all(str raw) {
     tmail_parsed_drop(&p);
 }
 
+// This process's processor time so far: what a message costs, whatever else the PC does meanwhile.
+static uint64_t cpu_ms(void) {
+    struct platform_usage u = {0};
+    CHECK(platform_own_usage(&u));
+    return u.cpu_ns / 1'000'000;
+}
+
 static void messages(void) {
     static const struct {
         const char *name;
@@ -196,12 +203,12 @@ static void messages(void) {
         cases[i].write(&raw);
         size_t before = atomic_load(&held);
         atomic_store(&most, before);
-        uint64_t began = platform_timer_ms();
+        uint64_t began = cpu_ms();
         read_all(buf_str(&raw));
-        uint64_t took = platform_timer_ms() - began;
+        uint64_t took = cpu_ms() - began;
         size_t memory = (atomic_load(&most) - before) >> 20U;
         if (took > 10'000 || memory > 64) {
-            fprintf(stderr, "%s: %llu ms, %zu MB\n", cases[i].name, (unsigned long long)took, memory);
+            fprintf(stderr, "%s: %llu ms of a processor, %zu MB\n", cases[i].name, (unsigned long long)took, memory);
         }
         CHECK(took <= 10'000);
         CHECK(memory <= 64);

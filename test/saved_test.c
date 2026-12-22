@@ -6,6 +6,7 @@
 #include "../src/app.h"
 #include "../src/store.h"
 
+#include <platform/test_waited.h>
 #include <save/kit.h>
 #include <stdio.h>
 #include <string.h>
@@ -749,13 +750,14 @@ static void a_silent_home_holds_up_no_key(void) {
     app.store = (struct tmail_store){
         .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
         .limit = limit};
-    uint64_t began = platform_timer_ms();
+    struct platform_waited w;
+    platform_waited_begin(&w);
     tmail_app_reload(&app);
-    CHECK(platform_timer_ms() - began < 10'000);
+    CHECK(platform_waited_end(&w) < 10'000);
     CHECK(app.list_failed && app.items.len == listed && tmail_limit_silent(limit));
     CHECK(shows(&app, "can't reach the mail"));
 
-    began = platform_timer_ms();
+    platform_waited_begin(&w);
     app.list_tried -= 10'000;
     unsigned asks = atomic_load(&silent.asks);
     for (int i = 0; i < 20; i++) {
@@ -768,7 +770,7 @@ static void a_silent_home_holds_up_no_key(void) {
     tmail_app_on_terminal_events(&app, &q, 1);
     CHECK(app.quit);
     tmail_app_drop(&app);
-    CHECK(platform_timer_ms() - began < 2'500);
+    CHECK(platform_waited_end(&w) < 2'500);
     CHECK(atomic_load(&silent.asks) <= asks + 1);
 
     // It answers again: the list is there, and what he does is asked for.
