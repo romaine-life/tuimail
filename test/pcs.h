@@ -14,10 +14,9 @@
 
 #include "tuimail/records.h"
 
-// ---- a PC: its house's member, tuimail's database open on its copy, and its line
+// ---- a PC: tuimail's database open on its copy, and its line
 
 struct pcs_pc {
-    struct buf dir;
     struct house_host *host; // nullptr once it is off
     struct lang_db *db;
     struct lang_trio *t;
@@ -36,24 +35,8 @@ static void pcs_well(enum status s, const struct tmail_err *err) { pcs_must(s, &
 
 static void pcs_up(struct pcs_pc *p, struct lang_trio *t, uint32_t at) {
     *p = (struct pcs_pc){.t = t, .asks_left = UINT32_MAX};
-    struct buf temp;
-    buf_init(&temp, alloc_heap());
-    buf_init(&p->dir, alloc_heap());
-    platform_temp_dir(&temp);
-    char leaf[48];
-    (void)snprintf(leaf, sizeof leaf, "tuimail-pcs-%u-%u", (unsigned)platform_process_id(), at);
-    platform_path_join(&p->dir, buf_str(&temp), str_from(leaf));
-    buf_drop(&temp);
     struct error err;
-    (void)platform_dir_remove_all(buf_str(&p->dir), &err);
-    pcs_must(platform_dir_create_all(buf_str(&p->dir), &err), &err);
-    struct house_host_options o = {.dir = buf_str(&p->dir)};
-    static const uint32_t ids[] = {0};
-    house_raft_options_default(&o.raft, 0, ids, 1);
-    o.raft.heartbeat = 10;
-    o.raft.election_min = 20;
-    o.raft.election_max = 40;
-    pcs_must(house_host_start(alloc_heap(), &o, &p->host, &err), &err);
+    p->host = lang_trio_host(t, at);
     const struct lang_db_options options = {.tables = &tmail_rec_records_tables, .backend = &t->of[at].kept};
     pcs_must(lang_db_open(p->host, &options, &p->db, &err), &err);
     pcs_must(tmail_rec_records_declare(p->host, &err), &err);
@@ -62,7 +45,6 @@ static void pcs_up(struct pcs_pc *p, struct lang_trio *t, uint32_t at) {
 static void pcs_off(struct pcs_pc *p) {
     struct error err;
     pcs_must(lang_db_close(p->db, &err), &err);
-    house_host_stop(p->host);
     p->host = nullptr;
     p->db = nullptr;
 }
@@ -71,9 +53,6 @@ static void pcs_drop(struct pcs_pc *p) {
     if (p->host != nullptr) {
         pcs_off(p);
     }
-    struct error err;
-    (void)platform_dir_remove_all(buf_str(&p->dir), &err);
-    buf_drop(&p->dir);
 }
 
 // As ix/roles' carrier does: the bytes to this PC, then to whichever PC leads, until an answer is given.

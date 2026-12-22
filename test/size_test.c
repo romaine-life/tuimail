@@ -236,17 +236,8 @@ static void sz_up(struct sz_pc *p, bool fresh, bool answers) {
     if (!answers) {
         return;
     }
-    struct buf dir;
-    buf_init(&dir, alloc_heap());
-    platform_path_join(&dir, buf_str(&p->dir), STR("asks"));
-    struct house_host_options o = {.dir = buf_str(&dir)};
-    static const uint32_t alone[] = {0};
-    house_raft_options_default(&o.raft, 0, alone, 1);
-    o.raft.heartbeat = 10;
-    o.raft.election_min = 20;
-    o.raft.election_max = 40;
-    sz_must(house_host_start(alloc_heap(), &o, &p->asks, &err), "its calls", &err);
-    buf_drop(&dir);
+    void *name = p; // what its database is opened with, and asked by
+    p->asks = name;
 }
 
 static void sz_open(struct sz_pc *p) {
@@ -268,7 +259,6 @@ static void sz_off(struct sz_pc *p) {
         p->db = nullptr;
     }
     if (p->asks != nullptr) {
-        house_host_stop(p->asks);
         p->asks = nullptr;
     }
     platform_mutex_lock(&sz_lock);

@@ -140,7 +140,9 @@ TEST(the_mail_is_there_from_another_pc_with_the_first_off) {
     // A birth's archive: the load cut off after some asks, then run again from the start, each message put once.
     struct buf born;
     buf_init(&born, alloc_heap());
-    platform_path_join(&born, buf_str(&pcs[0].dir), STR("born"));
+    platform_temp_dir(&born);
+    buf_format(&born, "/tuimail-born-%u", (unsigned)platform_process_id());
+    (void)platform_dir_remove_all(buf_str(&born), &err);
     pcs_must(platform_dir_create_all(buf_str(&born), &err), &err);
     pcs_born(buf_str(&born));
     size_t half = 0, rest = 0;
