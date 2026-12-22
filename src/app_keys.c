@@ -179,7 +179,6 @@ void tmail_app_sidebar_rows(const struct tmail_app *app, struct tmail_rows *out)
         }
     }
     tmail_folder_rows_drop(&folders);
-    *DECL_PUSH(*out, app->a) = (struct tmail_row){.kind = tmail_row_add};
 }
 
 void tmail_app_sync_sidebar(struct tmail_app *app) {
@@ -257,7 +256,6 @@ static void on_sidebar_key(struct tmail_app *app, struct tui_key_event key) {
         } else if (row->kind == tmail_row_folder) {
             open_folder_row(app, row->account, row->folder);
         }
-        // The add-account row opens the setup form (chunk 11).
     } else if (k == tui_key_esc || is_char(key, 'h') || k == tui_key_left) {
         if (row != nullptr && row->kind == tmail_row_folder) {
             size_t i = row->account;
@@ -563,7 +561,9 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
             break;
         }
         str to = buf_str(&p->targets.items[n]);
-        tmail_app_move_messages(app, p->account, folder, p->uids.items, p->uids.len, to);
+        if (!tmail_app_move_messages(app, p->account, folder, p->uids.items, p->uids.len, to)) {
+            break;
+        }
         struct buf name;
         buf_init(&name, app->a);
         tmail_app_folder_name(app, p->account, to, &name);
@@ -588,6 +588,7 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
         // On every one of them already: taken off; else put on.
         size_t count = 0;
         bool all = true;
+        bool read = true;
         for (size_t g = 0; g < p->groups.len && all; g++) {
             const struct tmail_group *group = &p->groups.items[g];
             str id = buf_str(&app->accounts.items[group->account].id);
@@ -596,9 +597,9 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
                 bool found = false;
                 struct tmail_err err;
                 count++;
-                if (tmail_store_message(&app->store, id, buf_str(&group->folder), group->uids.items[u], &m, &found,
-                                        app->a, &err) != status_ok ||
-                    !found) {
+                read = tmail_store_message(&app->store, id, buf_str(&group->folder), group->uids.items[u], &m, &found,
+                                           app->a, &err) == status_ok;
+                if (!read || !found) {
                     all = false;
                     continue;
                 }
@@ -606,7 +607,11 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
                 tmail_message_drop(&m);
             }
         }
-        tmail_app_tag(app, &p->groups, tag, !(all && count > 0));
+        if (read) {
+            tmail_app_tag(app, &p->groups, tag, !(all && count > 0));
+        } else {
+            tmail_app_unreached(app, "The tags stay as they are");
+        }
         break;
     }
     case tmail_picker_links:
@@ -624,7 +629,9 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
         struct tmail_change change;
         bool found = false;
         struct tmail_err err;
-        if (tmail_store_change(&app->store, p->ids.items[n], &change, &found, app->a, &err) == status_ok && found) {
+        if (tmail_store_change(&app->store, p->ids.items[n], &change, &found, app->a, &err) != status_ok) {
+            tmail_app_unreached(app, "Not undone");
+        } else if (found) {
             (void)tmail_app_undo(app, &change);
             tmail_change_drop(&change);
         } else {
@@ -649,7 +656,8 @@ static void on_picker_key(struct tmail_app *app, struct tui_key_event key) {
         p->selected = 0;
     } else if (is_char(key, 'G') || k == tui_key_end) {
         p->selected = last;
-    } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y')) {
+    } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y') ||
+               (is_char(key, 'S') && p->kind == tmail_picker_attachments)) {
         app->picker = nullptr; // taken: what it does may open another
         if (p->kind == tmail_picker_links || p->kind == tmail_picker_attachments) {
             tmail_app_picked(app, p, key);
@@ -677,7 +685,7 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
         switch (c->kind) {
         case tmail_confirm_delete_forever:
             if (tmail_app_still_means(app, c->account, folder, c->uidvalidity)) {
-                tmail_app_delete_forever(app, c->account, folder, c->uids.items, c->uids.len);
+                (void)tmail_app_delete_forever(app, c->account, folder, c->uidvalidity, c->uids.items, c->uids.len);
             }
             break;
         case tmail_confirm_delete:
@@ -688,8 +696,10 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
                     struct buf to;
                     buf_init(&to, app->a);
                     buf_put(&to, buf_str(&trash->name));
-                    tmail_app_move_messages(app, c->account, folder, c->uids.items, c->uids.len, buf_str(&to));
+                    (void)tmail_app_move_messages(app, c->account, folder, c->uids.items, c->uids.len, buf_str(&to));
                     buf_drop(&to);
+                } else {
+                    tmail_app_error(app, STR("Not deleted: the account has no Trash folder now"));
                 }
             }
             break;
@@ -1006,6 +1016,17 @@ static bool typed(struct tui_key_event key) {
 }
 
 void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *events, size_t n) {
+    // Nothing is read yet, nor where he was: only quitting means anything.
+    for (size_t i = 0; app->away && i < n; i++) {
+        const struct tui_key_event *k = &events[i].key;
+        if (events[i].kind != tui_event_key || k->kind == tui_key_release) {
+            continue;
+        }
+        app->quit = app->quit || is_char(*k, 'q') || (is_char(*k, 'c') && ctrl_of(*k));
+    }
+    if (app->away) {
+        return;
+    }
     size_t presses = 0;
     bool repeated = true;
     const struct tui_key_event *first = nullptr;

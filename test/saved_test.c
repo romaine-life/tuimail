@@ -4,12 +4,17 @@
 // a message is gone; the checkpoint: written, read back by the next start, refused to a second
 // tuimail; and a setting changed, kept. On the demo's account and a few made-up messages, connecting nowhere.
 #include "../src/app.h"
+#include "../src/store.h"
 
 #include <save/kit.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "alone.h"
+
+#include <language/line.h>
+#include <retry.h>
+#include <stdatomic.h>
 #include "check.h"
 #include "platform.h"
 #include "save/save.h"
@@ -279,6 +284,7 @@ static void what_is_gone_falls_back(void) {
     CHECK(app.focus == tmail_focus_list);
     CHECK(app.composer != nullptr && app.composer->account == 0 && !app.composer->replying.has);
     tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
 
     // A folder that is gone: all inboxes.
     struct tmail_saved_place no_folder = {.account = id, .folder = STR("Gone")};
@@ -349,6 +355,7 @@ static void the_checkpoint(void) {
 
     // The message written is sent or closed: the save holds none.
     tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
     tmail_saved_checkpoint(&app);
     tmail_app_drop(&app);
     app_new(&app);
@@ -396,6 +403,255 @@ static void a_setting_changed_is_kept(void) {
     buf_drop(&path);
 }
 
+// What the window shows, as text.
+static bool shows(struct tmail_app *app, const char *text) {
+    app->settings.preview = false; // the list has the width: no phrase is broken over two lines
+    struct tui_buffer cells;
+    tui_buffer_init(&cells, alloc_heap(), tui_rect(0, 0, 160, 24));
+    tmail_ui_draw(app, &cells);
+    struct buf drawn;
+    buf_init(&drawn, alloc_heap());
+    tui_buffer_lines(&cells, &drawn);
+    bool is = str_find(buf_str(&drawn), str_from(text)) < drawn.len;
+    buf_drop(&drawn);
+    tui_buffer_drop(&cells);
+    return is;
+}
+
+// The mail asked for again, its time come, and what that brings.
+static void home_asked_again(struct tmail_app *app) {
+    app->list_tried -= 10'000;
+    tmail_app_on_tick(app);
+    CHECK(app->home_asked != nullptr);
+    for (uint64_t until = platform_timer_ms() + 10'000; app->home_asked != nullptr && platform_timer_ms() < until;) {
+        (void)tmail_app_wait_event(app, 100);
+    }
+    CHECK(app->home_asked == nullptr);
+}
+
+static struct tmail_saved_save *came_back_to;
+
+static void came_back(struct tmail_app *app) {
+    tmail_saved_restore(app, came_back_to);
+}
+
+// The database not to be asked: what is listed stays, a folder not listed says why it's empty, and both come by
+// themselves. A window opened then waits, and is where he was once it can be.
+static void the_mail_away_is_said_and_comes_back(void) {
+    struct tmail_app app;
+    app_new(&app);
+    somewhere(&app);
+    struct tmail_saved_save was;
+    tmail_saved_fill(&app, app.a, &was);
+    size_t listed = app.items.len;
+    CHECK(listed > 0);
+    app.store = (struct tmail_store){.line = tmail_line()}; // none is set: each ask fails, with why
+    tmail_app_reload(&app);
+    CHECK(app.list_failed && app.items.len == listed);
+    tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
+    CHECK(shows(&app, "can't reach the mail"));
+    open_folder(&app, "Elsewhere");
+    CHECK(app.items.len == 0 && shows(&app, "can't be read now") && shows(&app, "this ix has no line"));
+    open_folder(&app, "INBOX");
+    CHECK(app.items.len == 0);
+    app.store = (struct tmail_store){.line = mail.line};
+    home_asked_again(&app);
+    CHECK(!app.list_failed && app.items.len > 0);
+
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, alloc_heap());
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, alloc_heap());
+    struct tmail_store store = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_open(&store, &err) != status_ok);
+    struct tmail_app late;
+    tmail_app_init(&late, alloc_heap(), &store, &settings, accounts.items, 1, false, nullptr, true);
+    tmail_accounts_drop(&accounts);
+    came_back_to = &was;
+    late.home_back = came_back;
+    CHECK(shows(&late, "can't be read now"));
+    struct tui_event c = {.kind = tui_event_key, .key = tui_key_new(tui_char('c'), 0)};
+    tmail_app_on_terminal_events(&late, &c, 1);
+    CHECK(late.composer == nullptr && !late.quit);
+    home_asked_again(&late);
+    CHECK(late.away);
+    tmail_line_set(mail.line);
+    late.store.line = mail.line;
+    home_asked_again(&late);
+    CHECK(!late.away);
+    CHECK(late.composer != nullptr && late.items.len == listed);
+    tmail_line_set((struct lang_line){0});
+    tmail_app_drop(&late);
+    lang_clear(app.a, &tmail_saved_save_desc, &was);
+    tmail_app_drop(&app);
+}
+
+// What the app asked of the servers, by kind, and the last one's folder.
+struct asked_of {
+    unsigned moves, deletes, appends, others;
+    uint32_t uidvalidity;
+    size_t folder; // its length
+};
+
+static void on_asked(void *self, size_t account, const struct tmail_request *r) {
+    (void)account;
+    struct asked_of *of = self;
+    of->moves += r->kind == tmail_request_move ? 1 : 0;
+    of->deletes += r->kind == tmail_request_delete ? 1 : 0;
+    of->appends += r->kind == tmail_request_append ? 1 : 0;
+    of->others += r->kind == tmail_request_flag || r->kind == tmail_request_tag ? 1 : 0;
+    of->uidvalidity = r->uidvalidity;
+    of->folder = r->folder.len;
+}
+
+static void press(struct tmail_app *app, char key) {
+    tmail_app_on_key(app, tui_key_new(tui_char((unsigned char)key), 0));
+}
+
+static bool says(const struct tmail_app *app, const char *text) {
+    str said = buf_str(&app->status.text);
+    return app->has_status && str_find(said, str_from(text)) < said.len;
+}
+
+// The server's list of folders comes: the inbox, and Trash if it has one.
+static void folders_come(struct tmail_app *app, bool trash) {
+    static const char *const names[] = {"INBOX", "Bin"};
+    struct tmail_event *e = ALLOC(alloc_heap(), struct tmail_event, 1);
+    tmail_event_init(e, tmail_event_folders, alloc_heap());
+    for (size_t i = 0; i < (trash ? 2 : 1); i++) {
+        struct tmail_folder *f = DECL_PUSH(e->folders, alloc_heap());
+        tmail_folder_init(f, alloc_heap());
+        buf_put(&f->name, str_from(names[i]));
+        buf_put(&f->shown, str_from(names[i]));
+        f->role = i == 0 ? tmail_folder_inbox : tmail_folder_trash;
+        f->selectable = true;
+    }
+    tmail_app_on_worker(app, 0, e);
+    ALLOC_DROP(alloc_heap(), e, 1);
+}
+
+// The mail not to be asked: no delete is offered for ever as Trash isn't known, nothing is moved or changed that z
+// couldn't take back, and z then takes back what was last done. A copy of what was sent goes to whatever folder the
+// server says is for it.
+static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
+    struct tmail_app app;
+    app_new(&app);
+    struct asked_of of = {0};
+    app.sent = (struct tmail_app_sent){.self = &of, .sent = on_asked};
+    app.demo = false; // the server is asked
+    open_folder(&app, "INBOX");
+    app.focus = tmail_focus_list;
+    size_t listed = app.items.len;
+    CHECK(listed >= 3);
+    bool starred = app.items.items[0].message.flags.flagged;
+    press(&app, 's');
+    CHECK(of.others == 1 && app.items.items[0].message.flags.flagged == !starred);
+
+    app.store = (struct tmail_store){.line = tmail_line()}; // none is set: each ask fails
+    folders_come(&app, true);
+    CHECK(tmail_app_folder_for(&app.accounts.items[0], tmail_folder_trash) != nullptr);
+    press(&app, 'd');
+    CHECK(app.confirm == nullptr && says(&app, "Not deleted: the mail can't be reached"));
+    press(&app, 'e');
+    CHECK(app.items.len == listed && of.moves == 0 && of.deletes == 0);
+    press(&app, 's');
+    CHECK(of.others == 1 && says(&app, "can't be reached"));
+    press(&app, 'z');
+    CHECK(of.others == 1 && says(&app, "Not undone: the mail can't be reached"));
+    press(&app, 'Z');
+    CHECK(app.picker == nullptr && !says(&app, "No changes"));
+    tmail_folders_drop(&app.accounts.items[0].folders);
+    app.accounts.items[0].folders = (struct tmail_folders){0};
+    press(&app, 'd');
+    CHECK(app.confirm == nullptr && of.deletes == 0 && says(&app, "Not deleted: the mail can't be reached"));
+    tmail_app_keep_sent_copy(&app, 0, STR("Subject: hello\r\n\r\nHello\r\n"));
+    CHECK(of.appends == 1 && of.folder == 0);
+
+    app.store = (struct tmail_store){.line = mail.line};
+    press(&app, 'z');
+    CHECK(of.others == 2 && app.items.items[0].message.flags.flagged == starred && app.items.len == listed);
+    folders_come(&app, false); // known to have no Trash
+    press(&app, 'd');
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_delete_forever && of.deletes == 0);
+    uint32_t uid = app.items.items[0].message.uid;
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &uid, 1));
+    CHECK(of.deletes == 1 && of.uidvalidity == 77);
+    tmail_app_drop(&app);
+}
+
+// A PC that is connected and answers nothing: an ask lasts until it is stopped, as long as one of ix's does at most.
+struct silent {
+    struct retry_stop *never;
+    atomic_uint asks;
+};
+
+STATUS static enum status silent_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer,
+                                       struct error *err) {
+    (void)ask;
+    (void)answer;
+    struct silent *s = ctx;
+    atomic_fetch_add(&s->asks, 1);
+    (void)retry_pause(stop != nullptr ? stop : s->never, 20'000);
+    error_set(err, "nobody answered");
+    return status_failed;
+}
+
+// The mail's PC connected and silent: the window is held a moment once, then not at all, whatever is asked; it is asked
+// for again on a job, one ask at a time, and q ends the window at once with that ask under way.
+static void a_silent_home_holds_up_no_key(void) {
+    struct silent silent = {.never = retry_stop_new()};
+    struct lang_told told = LANG_TOLD_INIT;
+    struct tmail_app app;
+    app_new(&app);
+    somewhere(&app);
+    tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list;
+    size_t listed = app.items.len;
+    struct tmail_limit *limit = tmail_limit_new();
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
+        .limit = limit};
+    uint64_t began = platform_timer_ms();
+    tmail_app_reload(&app);
+    CHECK(platform_timer_ms() - began < 10'000);
+    CHECK(app.list_failed && app.items.len == listed && tmail_limit_silent(limit));
+    CHECK(shows(&app, "can't reach the mail"));
+
+    began = platform_timer_ms();
+    app.list_tried -= 10'000;
+    unsigned asks = atomic_load(&silent.asks);
+    for (int i = 0; i < 20; i++) {
+        tmail_app_on_tick(&app);
+        app.list_tried -= 10'000;
+    }
+    open_folder(&app, "Elsewhere");
+    CHECK(app.home_asked != nullptr && app.list_failed);
+    struct tui_event q = {.kind = tui_event_key, .key = tui_key_new(tui_char('q'), 0)};
+    tmail_app_on_terminal_events(&app, &q, 1);
+    CHECK(app.quit);
+    tmail_app_drop(&app);
+    CHECK(platform_timer_ms() - began < 2'500);
+    CHECK(atomic_load(&silent.asks) <= asks + 1);
+
+    // It answers again: the list is there, and what he does is asked for.
+    app_new(&app);
+    size_t all = app.items.len;
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
+        .limit = limit};
+    tmail_limit_answers(limit);
+    open_folder(&app, "INBOX");
+    CHECK(tmail_limit_silent(limit));
+    app.store.line = mail.line;
+    home_asked_again(&app);
+    CHECK(!tmail_limit_silent(limit) && !app.list_failed && app.items.len > 0 && all > 0);
+    tmail_app_drop(&app);
+    tmail_limit_free(limit);
+    retry_stop_free(silent.never);
+}
+
 int main(void) {
     size_t before = alloc_live();
     alone_store(&mail);
@@ -412,6 +668,9 @@ int main(void) {
     what_is_gone_falls_back();
     the_checkpoint();
     a_setting_changed_is_kept();
+    the_mail_away_is_said_and_comes_back();
+    a_silent_home_holds_up_no_key();
+    with_the_mail_away_nothing_is_done_that_cant_be_undone();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");

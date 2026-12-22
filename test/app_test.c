@@ -388,7 +388,7 @@ static void a_delete_for_good_is_kept_until_the_server_has_made_it(void) {
     CHECK(tmail_store_messages(&app.store, id, STR("INBOX"), 1, &newest, app.a, &err) == status_ok);
     uint32_t uid = newest.len > 0 ? newest.items[0].uid : 0;
     tmail_messages_drop(&newest);
-    tmail_app_delete_forever(&app, 0, STR("INBOX"), &uid, 1);
+    CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 0, &uid, 1));
     struct tmail_pending_deletes pending = {0};
     CHECK(tmail_store_pending_deletes(&app.store, id, &pending, app.a, &err) == status_ok);
     CHECK(pending.len == 1 && str_eq(buf_str(&pending.items[0].folder), STR("INBOX")) &&
@@ -1121,6 +1121,69 @@ static void the_archive_is_searched_and_read_from_its_records(void) {
     tmail_app_drop(&app);
 }
 
+// Every file of a message saved at once: two of one name and one more, none over another, and it says how many.
+static void a_messages_files_are_saved_together(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.focus = tmail_focus_list;
+    app.selected = 0;
+    tmail_app_open_selected(&app, true);
+    wait_for_layout(&app);
+    struct tmail_app_reader *r = app.reader;
+    CHECK(r != nullptr);
+    const str raw = STR("From: ann@example.org\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+                        "--b\r\nContent-Type: text/plain\r\n\r\nThree files.\r\n"
+                        "--b\r\nContent-Disposition: attachment; filename=pier.txt\r\n\r\none\r\n"
+                        "--b\r\nContent-Disposition: attachment; filename=pier.txt\r\n\r\ntwo\r\n"
+                        "--b\r\nContent-Disposition: attachment; filename=boat.txt\r\n\r\nthree\r\n--b--\r\n");
+    buf_clear(&r->raw);
+    buf_put(&r->raw, raw);
+    r->has_raw = true;
+    tmail_parsed_drop(&r->parsed);
+    CHECK(tmail_parse(raw, &r->parsed, app.a) && r->parsed.attachments.len == 3);
+    r->has_parsed = true;
+    struct buf dir;
+    buf_init(&dir, app.a);
+    struct buf temp;
+    buf_init(&temp, app.a);
+    platform_temp_dir(&temp);
+    char leaf[40];
+    (void)snprintf(leaf, sizeof leaf, "tuimail-files-%u", (unsigned)platform_process_id());
+    platform_path_join(&dir, buf_str(&temp), str_from(leaf));
+    buf_drop(&temp);
+    struct error err;
+    (void)platform_dir_remove_all(buf_str(&dir), &err);
+    app.settings.downloads.some = true;
+    if (app.settings.downloads.value.a == nullptr) {
+        buf_init(&app.settings.downloads.value, app.a);
+    }
+    buf_put(&app.settings.downloads.value, buf_str(&dir));
+    app.demo = false;
+    tmail_app_pick_attachment(&app);
+    CHECK(app.picker != nullptr && app.picker->items.len == 3);
+    press(&app, 'S');
+    for (int i = 0; i < 100 && !status_starts(&app, "Saved "); i++) {
+        (void)tmail_app_wait_event(&app, 100);
+    }
+    CHECK(status_starts(&app, "Saved 3 files in ") && !app.status.error);
+    static const char *const files[][2] = {{"pier.txt", "one"}, {"pier (1).txt", "two"}, {"boat.txt", "three"}};
+    for (size_t i = 0; i < 3; i++) {
+        struct buf path;
+        struct buf got;
+        buf_init(&path, app.a);
+        buf_init(&got, app.a);
+        platform_path_join(&path, buf_str(&dir), str_from(files[i][0]));
+        CHECK(platform_file_read(buf_str(&path), &got, &err) == status_ok && str_eq(buf_str(&got), str_from(files[i][1])));
+        buf_drop(&got);
+        buf_drop(&path);
+    }
+    app.demo = true;
+    (void)platform_dir_remove_all(buf_str(&dir), &err);
+    buf_drop(&dir);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     // Unicode's patterns are compiled once and kept for the process's life (alloc_process).
     (void)tmail_is_alphanumeric(0xE9);
@@ -1159,6 +1222,7 @@ int main(void) {
     the_palette_finds_a_command_by_name_and_runs_it();
     keys_reach_fzt_as_it_names_them();
     the_archive_is_searched_and_read_from_its_records();
+    a_messages_files_are_saved_together();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("app_test");

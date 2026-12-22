@@ -843,9 +843,33 @@ STATUS static enum status wk_handle_move_back(struct tmail_gate *gate, struct tm
     return status_ok;
 }
 
-STATUS static enum status wk_handle_append(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
-                                        struct tmail_err *err) {
-    str folder = buf_str(&r->folder);
+// Where r puts its message: the folder it names, or, as the one asking doesn't know, the server's own for drafts or for
+// what was sent; one that has none gets it.
+STATUS static enum status wk_append_folder(struct tmail_credentials *creds, struct tmail_imap *im,
+                                        const struct tmail_request *r, struct buf *out, struct tmail_err *err) {
+    buf_put(out, buf_str(&r->folder));
+    if (out->len > 0) {
+        return status_ok;
+    }
+    struct tmail_folders all = {0};
+    if (tmail_imap_folders(im, tmail_credentials_account(creds), &all, err) != status_ok) {
+        return status_failed;
+    }
+    enum tmail_folder_role role = r->flags.draft ? tmail_folder_drafts : tmail_folder_sent;
+    for (size_t i = 0; i < all.len && out->len == 0; i++) {
+        if (all.items[i].role == role) {
+            buf_put(out, buf_str(&all.items[i].name));
+        }
+    }
+    tmail_folders_drop(&all);
+    if (out->len == 0) {
+        buf_put(out, r->flags.draft ? STR("Drafts") : STR("Sent"));
+    }
+    return status_ok;
+}
+
+STATUS static enum status wk_append_to(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
+                                        str folder, struct tmail_err *err) {
     if (tmail_imap_append(im, folder, buf_str(&r->raw), &r->flags, err) != status_ok) {
         // A folder that isn't there yet (Sent, Drafts) is made.
         if (!tmail_imap_said(err) || tmail_imap_create(im, folder, err) != status_ok ||
@@ -859,6 +883,18 @@ STATUS static enum status wk_handle_append(struct tmail_gate *gate, struct tmail
     e.id = r->id;
     tmail_gate_emit(gate, &e);
     return status_ok;
+}
+
+STATUS static enum status wk_handle_append(struct tmail_gate *gate, struct tmail_credentials *creds,
+                                        struct tmail_imap *im, const struct tmail_request *r, struct tmail_err *err) {
+    struct buf folder;
+    buf_init(&folder, alloc_heap());
+    enum status s = wk_append_folder(creds, im, r, &folder, err);
+    if (s == status_ok) {
+        s = wk_append_to(gate, im, r, buf_str(&folder), err);
+    }
+    buf_drop(&folder);
+    return s;
 }
 
 STATUS static enum status wk_handle_search(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
@@ -943,7 +979,7 @@ enum status tmail_imap_handle(struct tmail_gate *gate, struct tmail_credentials 
         return status_ok;
     }
     case tmail_request_append:
-        return wk_handle_append(gate, im, r, err);
+        return wk_handle_append(gate, creds, im, r, err);
     case tmail_request_headers: {
         if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
             return status_failed;

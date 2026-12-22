@@ -31,6 +31,7 @@ This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tu
 - **Tags.** Put `work`, `receipts` or any word on a message with `t`. They're kept on the server as keywords, spelled the way Thunderbird spells its tags, so the two show each other's. (Gmail keeps them too, but its website shows only its labels.)
 - **Search.** `/`, then `search` and `Enter`, finds mail by sender, recipients, subject or text: at once in what's on your computer, then on the server, which searches whole messages. `tag:work` finds what's tagged.
 - **AI agents, on your terms.** Claude Code, where ix runs it, can read and sort your mail: mark, star, tag, move, mark spam, move to Trash, save an attachment to your downloads folder, and unsubscribe you from mailing lists when you ask. Each change asks you first (unless you say not to), shows on the screen and undoes with `z`. Agents can't delete anything for good, write mail, or open links or files.
+- **Says why.** When the mail can't be read (no PC that keeps it can be reached), what is listed stays, an empty list says why, and it comes by itself; tuimail opened then waits for it, and is where you left it once it's there. An account that goes offline says the reason once.
 - **Works offline.** Headers and the messages you've opened are kept in a local cache, so the list and what you've read are there without a connection.
 - **Make it yours.** Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord and Rosé Pine themes (picked in the settings, `O`), and Nerd Font icons if your font has them.
 - **Private by design.** No account with anyone but your mail provider, no telemetry, no servers in between. Your mail, accounts and settings stay in one folder on your computer, readable only by you.
@@ -85,7 +86,7 @@ The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, s
 | `/` | The command palette; `/` `search` `Enter` searches, and `Esc` ends the search |
 | `J` / `K` (or `n` / `p`) | Reading: the next / previous message |
 | `Space` / `b` | Reading: a page down / up |
-| `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save) |
+| `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save, `S` save all) |
 | `H` | Reading: HTML or plain text |
 | `U` | Unsubscribe from a mailing list |
 | `R` | Check for mail now |

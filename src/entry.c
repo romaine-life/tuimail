@@ -241,6 +241,28 @@ static int run_command(enum tmail_entry entry) {
     return 0;
 }
 
+// The cache kept before the records, read in once; one that can't be is tried again next start.
+static bool start_import(struct tmail_store *store, str dir, struct tmail_err *err) {
+    struct buf old;
+    buf_init(&old, alloc_heap());
+    platform_path_join(&old, dir, STR("tuimail.db"));
+    bool ok = tmail_store_import_old(store, buf_str(&old), err) == status_ok;
+    buf_drop(&old);
+    if (!ok) {
+        tmail_log_failed(STR("importing the old cache"), TMAIL_NO_ACCOUNT, err->class);
+    }
+    return ok;
+}
+
+// Where the person was and what they were writing before a release or a crash (saved.c).
+static void start_restore(struct tmail_app *app) {
+    struct error unsaved;
+    if (tmail_saved_open(app, STR(""), &unsaved) != status_ok) {
+        tmail_log_failed(STR("opening the save"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
+        tmail_app_error(app, STR("Another tuimail holds the save: where you are won't be kept"));
+    }
+}
+
 // tuimail itself, on the terminal: settings are moved in.
 static int start_app(const struct buf *data_dir, struct tmail_settings *settings, const struct tmail_accounts *accounts,
                      const struct tmail_bufs *warnings, bool keychain) {
@@ -253,41 +275,36 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
         buf_format(&unlogged, "%s: %s", TMAIL_LOG_FILE, err.text);
     }
     // The cache is tuimail's database, asked over ix's line to it (tmail_line_set).
-    struct tmail_store store;
+    struct tmail_limit *limit = tmail_limit_new();
+    struct tmail_store store = {.limit = limit};
     struct tmail_err terr;
-    enum status opened = tmail_store_open(&store, &terr);
-    if (opened != status_ok) {
+    // One that can't be asked yet (a PC just started, home away) is waited for in the window, which says so.
+    const bool away = tmail_store_open(&store, &terr) != status_ok;
+    if (away) {
         tmail_log_failed(STR("opening the cache"), TMAIL_NO_ACCOUNT, terr.class);
-        print_error(tmail_err_text(&terr));
-        decl_drop(&tmail_settings_decl, settings);
-        buf_drop(&unlogged);
-        return 1;
     }
-    // The cache kept before the records, read in once; one that can't be is tried again next start.
-    struct buf old;
-    buf_init(&old, a);
-    platform_path_join(&old, dir, STR("tuimail.db"));
     struct tmail_err imported;
-    bool import_failed = tmail_store_import_old(&store, buf_str(&old), &imported) != status_ok;
-    buf_drop(&old);
-    if (import_failed) {
-        tmail_log_failed(STR("importing the old cache"), TMAIL_NO_ACCOUNT, imported.class);
-    }
+    store.limit = nullptr; // the old cache is many asks, each as long as it takes
+    bool import_failed = !away && !start_import(&store, dir, &imported);
+    store.limit = limit;
     // Piped, or from a script: there'd be nothing to draw on. In the world's process it draws in its
     // pane, which has no terminal (tui_init_native says where).
     if (lang_world_current() == nullptr && (!platform_tty_is_terminal() || !platform_tty_stdout_is_terminal())) {
         print_error(STR("tuimail needs a terminal to run in (tuimail --help says more)"));
+        tmail_limit_free(limit);
         decl_drop(&tmail_settings_decl, settings);
         buf_drop(&unlogged);
         return 1;
     }
     struct tmail_app app;
     tmail_app_init(&app, a, &store, settings, accounts->items, accounts->len, keychain, &dir, false);
-    // Where the person was and what they were writing before a release or a crash (saved.c).
-    struct error unsaved;
-    if (tmail_saved_open(&app, STR(""), &unsaved) != status_ok) {
-        tmail_log_failed(STR("opening the save"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
-        tmail_app_error(&app, STR("Another tuimail holds the save: where you are won't be kept"));
+    // What was saved is laid over the mail only once it is there.
+    app.home_first = start_import;
+    app.home_back = start_restore;
+    if (away) {
+        tmail_one_line(tmail_err_text(&terr), 300, &app.list_why);
+    } else {
+        start_restore(&app);
     }
     // What can't be said before the app is up: the first of them, as an error.
     struct buf note;
@@ -315,6 +332,7 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     buf_init(&moving, a);
     buf_put(&moving, buf_str(&app.release.moving));
     tmail_app_drop(&app);
+    tmail_limit_free(limit);
     if (s != status_ok) {
         tmail_log_failed(STR("running"), TMAIL_NO_ACCOUNT, TMAIL_CLASS(other));
     }

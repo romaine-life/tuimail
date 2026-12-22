@@ -326,6 +326,7 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     const struct tmail_fetch_servers servers = {
         .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
     const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
+    s->folders[2].name = "My drafts";
     for (uint32_t n = 1; n <= 5; n++) {
         (void)servers_deliver(s, "INBOX", letter(n, n == 5 ? "Precedence: bulk\r\n" : ""));
     }
@@ -431,6 +432,13 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     CHECK(str_eq(asked(1, id).state, STR("failed")));
     CHECK(str_eq(whole(1, TMAIL_ASKED_FOLDER, id), letter(21, "")));
     CHECK_EQ(servers_count(s, "Sent"), 1U);
+    // A draft whose folder the one asking doesn't know: the server's own for drafts.
+    id = asks_with(1,
+                   (struct tmail_rec_asked){
+                       .kind = STR("append"), .draft = true, .message_id = STR("letter-22@example.org")},
+                   letter(22, ""));
+    COMES(made(1, id));
+    CHECK_EQ(servers_count(s, "My drafts"), 1U);
     CHECK(job_ends(&jobs[0]));
 
     servers_free(s);

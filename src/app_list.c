@@ -112,28 +112,36 @@ static int newest_first(const void *x, const void *y) {
     return (a < b) - (a > b);
 }
 
-// Adds what one account's search or folder holds to the list.
-static void reload_from(struct tmail_app *app, size_t i, const str *folder) {
-    str id = buf_str(&app->accounts.items[i].id);
-    struct tmail_messages found = {0};
-    struct tmail_err err;
-    enum status s = status_ok;
-    if (app->has_search) {
-        s = tmail_store_search(&app->store, id, folder, buf_str(&app->search), TMAIL_MAX_LISTED, &found, app->a,
-                               &err);
-    } else if (folder != nullptr) {
-        s = tmail_store_messages(&app->store, id, *folder, TMAIL_MAX_LISTED, &found, app->a, &err);
+enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search,
+                                struct tmail_messages *found, struct allocator *a, struct tmail_err *err) {
+    if (search != nullptr) {
+        return tmail_store_search(store, id, folder, *search, TMAIL_MAX_LISTED, found, a, err);
     }
-    if (s == status_ok) {
-        for (size_t k = 0; k < found.len; k++) {
+    return folder == nullptr ? status_ok : tmail_store_messages(store, id, *folder, TMAIL_MAX_LISTED, found, a, err);
+}
+
+// Adds what one account's search or folder holds to the list, as given has it or as it is asked for now; why it couldn't
+// be asked, in list_why.
+static void reload_from(struct tmail_app *app, size_t i, const str *folder, struct tmail_home_ask *given) {
+    struct tmail_messages asked = {0};
+    struct tmail_messages *found = given != nullptr ? tmail_home_found(given, i) : &asked;
+    struct tmail_err err;
+    str search = buf_str(&app->search);
+    if (given != nullptr || tmail_app_list_read(&app->store, buf_str(&app->accounts.items[i].id), folder,
+                                                app->has_search ? &search : nullptr, found, app->a, &err) == status_ok) {
+        for (size_t k = 0; k < found->len; k++) {
             struct tmail_item *it = DECL_PUSH(app->items, app->a);
             it->account = i;
-            it->message = found.items[k]; // moved
+            it->message = found->items[k]; // moved
             buf_init(&it->tree, app->a);
         }
-        found.len = 0;
+        found->len = 0;
+    } else {
+        app->list_failed = true;
+        buf_clear(&app->list_why);
+        tmail_one_line(tmail_err_text(&err), 300, &app->list_why);
     }
-    tmail_messages_drop(&found);
+    tmail_messages_drop(&asked);
 }
 
 // In conversations (tmail_threads_arrange), each message numbered by its account and folder.
@@ -196,7 +204,27 @@ static void thread_items(struct tmail_app *app) {
     tmail_placed_list_drop(&order);
 }
 
+void tmail_app_list_name(const struct tmail_app *app, struct buf *out) {
+    if (app->has_search) {
+        buf_put(out, STR("search "));
+        list_put(out, &app->search);
+        buf_put_byte(out, '\n');
+    }
+    if (app->place.all_inboxes) {
+        buf_put(out, STR("all"));
+    } else {
+        buf_format(out, "%zu ", app->place.account);
+        list_put(out, &app->place.folder);
+    }
+}
+
 void tmail_app_reload(struct tmail_app *app) {
+    if (!app->away) {
+        tmail_app_list_show(app, nullptr);
+    }
+}
+
+void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *given) {
     // The cursor stays on its message, except at the top with nothing open: it stays at the top,
     // on the newest mail.
     struct tmail_key current = {0};
@@ -208,11 +236,13 @@ void tmail_app_reload(struct tmail_app *app) {
         buf_init(&current.folder, app->a);
         list_put(&current.folder, &it->message.folder);
     }
-    tmail_items_drop(&app->items);
+    struct tmail_items before = app->items;
+    app->items = (struct tmail_items){0};
+    app->list_failed = false;
     if (app->place.all_inboxes) {
         for (size_t i = 0; i < app->accounts.len; i++) {
             str inbox = tmail_app_inbox(&app->accounts.items[i]);
-            reload_from(app, i, &inbox);
+            reload_from(app, i, &inbox, given);
         }
         // With no account the list is empty and has no array: qsort's isn't to be null.
         if (app->items.len > 1) {
@@ -220,10 +250,27 @@ void tmail_app_reload(struct tmail_app *app) {
         }
     } else if (app->place.account < app->accounts.len) {
         str folder = buf_str(&app->place.folder);
-        reload_from(app, app->place.account, app->has_search ? nullptr : &folder);
+        reload_from(app, app->place.account, app->has_search ? nullptr : &folder, given);
     }
+    app->list_tried = platform_timer_ms();
+    struct buf name;
+    buf_init(&name, app->a);
+    tmail_app_list_name(app, &name);
+    // The database couldn't be asked: what is listed of this place stays, rather than an empty list.
+    bool stays = app->list_failed && str_eq(buf_str(&name), buf_str(&app->listed));
+    if (stays) {
+        tmail_items_drop(&app->items);
+        app->items = before;
+    } else {
+        tmail_items_drop(&before);
+        buf_clear(&app->listed);
+        if (!app->list_failed) {
+            list_put(&app->listed, &name);
+        }
+    }
+    buf_drop(&name);
     // In conversations; what a search finds stays newest first.
-    if (app->settings.threads && !app->has_search && app->items.len > 0) {
+    if (!stays && app->settings.threads && !app->has_search && app->items.len > 0) {
         thread_items(app);
     }
     if (has_current) {
@@ -378,7 +425,8 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     str id = buf_str(&app->accounts.items[account].id);
     bool found = false;
     struct tmail_err err;
-    if (tmail_store_body(&app->store, id, buf_str(&r->folder), r->uid, &r->raw, &found, &err) != status_ok) {
+    bool asked = tmail_store_body(&app->store, id, buf_str(&r->folder), r->uid, &r->raw, &found, &err) == status_ok;
+    if (!asked) {
         found = false;
         buf_clear(&r->raw);
     }
@@ -390,6 +438,10 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     r = app->reader;
     if (r->has_raw) {
         tmail_app_render(app);
+    } else if (!asked) {
+        buf_put(&r->error, STR("This message can't be read now (Enter tries again): "));
+        tmail_one_line(tmail_err_text(&err), 300, &r->error);
+        r->has_error = true;
     } else if (app->demo) {
         buf_put(&r->error, STR("This message's text isn't on this computer"));
         r->has_error = true;
@@ -615,49 +667,82 @@ void tmail_app_set_flag(struct tmail_app *app, const struct tmail_key *keys, siz
     tmail_groups_drop(&groups);
 }
 
-// A message's flags as the cache has them; false when it isn't cached.
-static bool flags_of(struct tmail_app *app, const struct tmail_key *key, struct tmail_flags *out) {
+// What the cache says of a message: it has it, it hasn't, or it can't be asked, which isn't the same.
+enum cached {
+    cached_here,
+    cached_none,
+    cached_unread,
+};
+
+static enum cached message_of(struct tmail_app *app, const struct tmail_key *key, struct tmail_message *out) {
     if (key->account >= app->accounts.len) {
-        return false;
+        return cached_none;
     }
-    struct tmail_message m;
     bool found = false;
     struct tmail_err err;
     if (tmail_store_message(&app->store, buf_str(&app->accounts.items[key->account].id), buf_str(&key->folder),
-                            key->uid, &m, &found, app->a, &err) != status_ok ||
-        !found) {
-        return false;
+                            key->uid, out, &found, app->a, &err) != status_ok) {
+        return cached_unread;
     }
-    *out = m.flags;
-    m.flags = (struct tmail_flags){0};
-    tmail_message_drop(&m);
-    return true;
+    return found ? cached_here : cached_none;
 }
 
-// What a change keeps of a message: its account by id, and what its UID means now. out is
-// initialized here; false when it isn't cached (out then owns nothing).
-static bool changed_of(struct tmail_app *app, const struct tmail_key *key, struct tmail_changed *out) {
-    if (key->account >= app->accounts.len) {
-        return false;
-    }
-    str id = buf_str(&app->accounts.items[key->account].id);
+// A message's flags as the cache has them.
+static enum cached flags_of(struct tmail_app *app, const struct tmail_key *key, struct tmail_flags *out) {
     struct tmail_message m;
-    bool found = false;
-    struct tmail_err err;
-    if (tmail_store_message(&app->store, id, buf_str(&key->folder), key->uid, &m, &found, app->a, &err) !=
-            status_ok ||
-        !found) {
-        return false;
+    enum cached is = message_of(app, key, &m);
+    if (is == cached_here) {
+        *out = m.flags;
+        m.flags = (struct tmail_flags){0};
+        tmail_message_drop(&m);
     }
-    tmail_changed_init(out, app->a);
-    buf_put(&out->account, id);
-    list_put(&out->folder, &key->folder);
-    out->uidvalidity = tmail_app_uidvalidity(app, key->account, buf_str(&key->folder));
-    out->uid = key->uid;
-    list_put(&out->message_id, &m.summary.message_id);
-    out->size = m.size;
+    return is;
+}
+
+// Adds what a change keeps of a message (its account by id, and what its UID means now) to list, with whether it has
+// what's changed (has: nullptr for a move, what then being where to). False when it can't be read: z would undo the
+// change before it instead, so it isn't made. One that isn't cached is left out.
+static bool change_keeps(struct tmail_app *app, const struct tmail_key *key,
+                         bool (*has)(const struct tmail_flags *flags, str what), str what,
+                         struct tmail_changed_list *list) {
+    struct tmail_message m;
+    enum cached is = message_of(app, key, &m);
+    if (is != cached_here) {
+        return is == cached_none;
+    }
+    uint32_t uidvalidity = 0;
+    bool read = tmail_app_uidvalidity_read(app, key->account, buf_str(&key->folder), &uidvalidity);
+    if (read) {
+        struct tmail_changed *c = DECL_PUSH(*list, app->a);
+        tmail_changed_init(c, app->a);
+        list_put(&c->account, &app->accounts.items[key->account].id);
+        list_put(&c->folder, &key->folder);
+        c->uidvalidity = uidvalidity;
+        c->uid = key->uid;
+        list_put(&c->message_id, &m.summary.message_id);
+        c->size = m.size;
+        if (has != nullptr) {
+            c->had = has(&m.flags, what);
+        } else {
+            buf_put(&c->moved_to, what);
+        }
+    }
     tmail_message_drop(&m);
-    return true;
+    return read;
+}
+
+static bool had_seen(const struct tmail_flags *flags, str what) {
+    (void)what;
+    return flags->seen;
+}
+
+static bool had_flagged(const struct tmail_flags *flags, str what) {
+    (void)what;
+    return flags->flagged;
+}
+
+static bool had_tag(const struct tmail_flags *flags, str what) {
+    return tmail_bufs_has(&flags->tags, what);
 }
 
 static void changed_list_drop(struct tmail_changed_list *list) {
@@ -677,6 +762,10 @@ bool tmail_app_keep_change(struct tmail_app *app, int64_t *id) {
     app->has_change = false;
     struct tmail_err err;
     bool kept = tmail_store_add_change(&app->store, &app->change, unix_now(), id, &err) == status_ok;
+    app->change_unkept = !kept;
+    if (!kept) {
+        tmail_app_error(app, STR("Done, but z can't undo it: the mail can't be reached now, so it wasn't kept"));
+    }
     tmail_change_drop(&app->change);
     tmail_change_init(&app->change, app->a);
     return kept;
@@ -712,28 +801,22 @@ static void note_change(struct tmail_app *app, enum tmail_what what, bool on, st
     app->has_change = true;
 }
 
-void tmail_app_change_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
+bool tmail_app_change_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
                            bool on) {
     if (flag == tmail_flag_answered) {
-        return;
+        return true;
     }
     struct tmail_changed_list changed = {0};
     for (size_t k = 0; k < n; k++) {
-        struct tmail_flags flags;
-        if (!flags_of(app, &keys[k], &flags)) {
-            continue;
+        if (!change_keeps(app, &keys[k], flag == tmail_flag_seen ? had_seen : had_flagged, STR(""), &changed)) {
+            changed_list_drop(&changed);
+            tmail_app_unreached(app, "Not changed");
+            return false;
         }
-        struct tmail_changed *c = DECL_PUSH(changed, app->a);
-        if (!changed_of(app, &keys[k], c)) {
-            changed.len--;
-            tmail_flags_drop(&flags);
-            continue;
-        }
-        c->had = flag == tmail_flag_seen ? flags.seen : flags.flagged;
-        tmail_flags_drop(&flags);
     }
     note_change(app, flag == tmail_flag_seen ? tmail_what_seen : tmail_what_flagged, on, STR(""), &changed);
     tmail_app_set_flag(app, keys, n, flag, on);
+    return true;
 }
 
 void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag) {
@@ -743,13 +826,22 @@ void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag) {
     struct tmail_keys targets = {0};
     tmail_app_targets(app, &targets);
     struct tmail_flags flags;
-    if (targets.len == 0 || !flags_of(app, &targets.items[0], &flags)) {
+    enum cached is = targets.len == 0 ? cached_none : flags_of(app, &targets.items[0], &flags);
+    if (is != cached_here) {
+        if (is == cached_unread) {
+            tmail_app_unreached(app, "Not changed");
+        } else if (targets.len > 0) {
+            tmail_app_error(app, STR("Not changed: that message isn't here any more"));
+        }
         tmail_keys_drop(&targets);
         return;
     }
     bool on = flag == tmail_flag_seen ? !flags.seen : flag == tmail_flag_flagged ? !flags.flagged : !flags.answered;
     tmail_flags_drop(&flags);
-    tmail_app_change_flag(app, targets.items, targets.len, flag, on);
+    if (!tmail_app_change_flag(app, targets.items, targets.len, flag, on)) {
+        tmail_keys_drop(&targets);
+        return;
+    }
     if (flag == tmail_flag_seen && app->reader != nullptr) {
         // Marked unread by hand: the reader doesn't mark it read again.
         app->reader->marked_read = true;
@@ -760,12 +852,16 @@ void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag) {
 
 // --- Tags -----------------------------------------------------------------------------------------
 
-// Each tag on these messages (tags), and on how many (counts, as long as tags).
-static void tags_of(struct tmail_app *app, const struct tmail_key *keys, size_t n, struct tmail_bufs *tags,
+// Each tag on these messages (tags), and on how many (counts, as long as tags); false when they can't be read.
+static bool tags_of(struct tmail_app *app, const struct tmail_key *keys, size_t n, struct tmail_bufs *tags,
                     struct tmail_u32s *counts) {
     for (size_t k = 0; k < n; k++) {
         struct tmail_flags flags;
-        if (!flags_of(app, &keys[k], &flags)) {
+        enum cached is = flags_of(app, &keys[k], &flags);
+        if (is == cached_unread) {
+            return false;
+        }
+        if (is == cached_none) {
             continue;
         }
         for (size_t t = 0; t < flags.tags.len; t++) {
@@ -785,6 +881,7 @@ static void tags_of(struct tmail_app *app, const struct tmail_key *keys, size_t 
         }
         tmail_flags_drop(&flags);
     }
+    return true;
 }
 
 static int buf_order(const void *x, const void *y) {
@@ -812,9 +909,10 @@ void tmail_app_pick_tag(struct tmail_app *app) {
     tmail_app_grouped(targets.items, targets.len, &groups, a);
     str *accounts = ALLOC(a, str, groups.len + 1);
     size_t n_accounts = 0;
-    for (size_t g = 0; g < groups.len; g++) {
+    bool read = true;
+    for (size_t g = 0; g < groups.len && read; g++) {
         struct tmail_group *group = &groups.items[g];
-        group->uidvalidity = tmail_app_uidvalidity(app, group->account, buf_str(&group->folder));
+        read = tmail_app_uidvalidity_read(app, group->account, buf_str(&group->folder), &group->uidvalidity);
         str id = buf_str(&app->accounts.items[group->account].id);
         if (n_accounts == 0 || !str_eq(accounts[n_accounts - 1], id)) {
             accounts[n_accounts++] = id;
@@ -822,13 +920,20 @@ void tmail_app_pick_tag(struct tmail_app *app) {
     }
     struct tmail_bufs on = {0};
     struct tmail_u32s counts = {0};
-    tags_of(app, targets.items, targets.len, &on, &counts);
     struct tmail_bufs known = {0};
     struct tmail_err err;
-    if (tmail_store_all_tags(&app->store, accounts, n_accounts, &known, a, &err) != status_ok) {
-        tmail_bufs_drop(&known);
-    }
+    read = read && tags_of(app, targets.items, targets.len, &on, &counts) &&
+           tmail_store_all_tags(&app->store, accounts, n_accounts, &known, a, &err) == status_ok;
     ALLOC_DROP(a, accounts, groups.len + 1);
+    if (!read) {
+        tmail_app_unreached(app, "Not tagged");
+        tmail_groups_drop(&groups);
+        tmail_u32s_drop(&counts);
+        tmail_bufs_drop(&on);
+        tmail_bufs_drop(&known);
+        tmail_keys_drop(&targets);
+        return;
+    }
     for (size_t t = 0; t < on.len; t++) {
         if (!tmail_bufs_has(&known, buf_str(&on.items[t]))) {
             tmail_bufs_push(&known, buf_str(&on.items[t]), a);
@@ -909,35 +1014,37 @@ static size_t apply_tag(struct tmail_app *app, const struct tmail_groups *groups
     return count;
 }
 
-size_t tmail_app_change_tag(struct tmail_app *app, const struct tmail_groups *groups, str tag, bool on) {
+bool tmail_app_change_tag(struct tmail_app *app, const struct tmail_groups *groups, str tag, bool on, size_t *count) {
+    *count = 0;
     struct tmail_changed_list changed = {0};
-    for (size_t g = 0; g < groups->len; g++) {
+    bool read = true;
+    for (size_t g = 0; g < groups->len && read; g++) {
         const struct tmail_group *group = &groups->items[g];
-        uint32_t now = tmail_app_uidvalidity(app, group->account, buf_str(&group->folder));
+        uint32_t now = 0;
+        read = tmail_app_uidvalidity_read(app, group->account, buf_str(&group->folder), &now);
         if (now != group->uidvalidity && group->uidvalidity != 0) {
             continue;
         }
-        for (size_t u = 0; u < group->uids.len; u++) {
+        for (size_t u = 0; u < group->uids.len && read; u++) {
             struct tmail_key key = {.account = group->account, .folder = group->folder, .uid = group->uids.items[u]};
-            struct tmail_flags flags;
-            if (!flags_of(app, &key, &flags)) {
-                continue;
-            }
-            struct tmail_changed *c = DECL_PUSH(changed, app->a);
-            if (changed_of(app, &key, c)) {
-                c->had = tmail_bufs_has(&flags.tags, tag);
-            } else {
-                changed.len--;
-            }
-            tmail_flags_drop(&flags);
+            read = change_keeps(app, &key, had_tag, tag, &changed);
         }
     }
+    if (!read) {
+        changed_list_drop(&changed);
+        tmail_app_unreached(app, on ? "Not tagged" : "The tag stays");
+        return false;
+    }
     note_change(app, tmail_what_tag, on, tag, &changed);
-    return apply_tag(app, groups, tag, on);
+    *count = apply_tag(app, groups, tag, on);
+    return true;
 }
 
 void tmail_app_tag(struct tmail_app *app, const struct tmail_groups *groups, str tag, bool on) {
-    size_t count = tmail_app_change_tag(app, groups, tag, on);
+    size_t count = 0;
+    if (!tmail_app_change_tag(app, groups, tag, on, &count)) {
+        return;
+    }
     if (count > 0) {
         struct buf said;
         buf_init(&said, app->a);
@@ -1192,12 +1299,20 @@ bool tmail_app_undo(struct tmail_app *app, const struct tmail_change *change) {
             unplaced = unplaced || m->moved_floor == 0 || m->moved_uidvalidity == 0;
         }
     }
+    bool read = true;
+    for (size_t j = 0; j < n_groups && read; j++) {
+        uint32_t now = 0;
+        read = tmail_app_uidvalidity_read(app, groups[j].account, groups[j].folder, &now);
+    }
+    struct tmail_err err;
+    bool ok = false;
     if (unplaced) {
         tmail_app_error(app, STR("That move hasn't reached the server yet, or where it put the mail isn't known: "
                                  "undo it once it has, or move them back by hand"));
+    } else if (!read || tmail_store_set_undone(&app->store, change->id, &err) != status_ok) {
+        tmail_app_unreached(app, "Not undone");
     } else {
-        struct tmail_err err;
-        tmail_app_stored(STR("set_undone"), tmail_store_set_undone(&app->store, change->id, &err), &err);
+        ok = true;
         tmail_app_infof(app, "Undone: %.*s", (int)what.len, what.ptr);
         for (size_t j = 0; j < n_groups; j++) {
             struct undo_group *g = &groups[j];
@@ -1249,21 +1364,36 @@ bool tmail_app_undo(struct tmail_app *app, const struct tmail_change *change) {
     }
     ALLOC_DROP(a, groups, change->messages.len + 1);
     buf_drop(&what);
-    return !unplaced;
+    return ok;
 }
 
-static void load_changes(struct tmail_app *app, size_t limit, struct tmail_changes *out) {
+// The changes kept, the last key's too; false when they can't be read.
+static bool load_changes(struct tmail_app *app, size_t limit, struct tmail_changes *out) {
     int64_t id = 0;
     (void)tmail_app_keep_change(app, &id);
     struct tmail_err err;
     if (tmail_store_changes(&app->store, limit, out, app->a, &err) != status_ok) {
         tmail_changes_drop(out);
+        *out = (struct tmail_changes){0};
+        return false;
     }
+    return true;
 }
 
 void tmail_app_undo_last(struct tmail_app *app) {
     struct tmail_changes changes = {0};
-    load_changes(app, 50, &changes);
+    bool read = load_changes(app, 50, &changes);
+    if (app->change_unkept) {
+        app->change_unkept = false; // said once: z again undoes the one before
+        tmail_app_error(app, STR("The last change can't be undone: the mail couldn't be reached to keep it. z again "
+                                 "undoes the one before it"));
+        tmail_changes_drop(&changes);
+        return;
+    }
+    if (!read) {
+        tmail_app_unreached(app, "Not undone");
+        return;
+    }
     const struct tmail_change *last = nullptr;
     for (size_t k = 0; k < changes.len && last == nullptr; k++) {
         if (!changes.items[k].undone) {
@@ -1289,7 +1419,10 @@ static size_t chars_in(str s) {
 void tmail_app_pick_change(struct tmail_app *app) {
     struct allocator *a = app->a;
     struct tmail_changes changes = {0};
-    load_changes(app, 100, &changes);
+    if (!load_changes(app, 100, &changes)) {
+        tmail_app_unreached(app, "The changes can't be shown");
+        return;
+    }
     if (changes.len == 0) {
         tmail_app_info(app, STR("No changes yet"));
         tmail_changes_drop(&changes);
@@ -1346,7 +1479,7 @@ uint32_t tmail_app_unread_among(struct tmail_app *app, size_t account, str folde
     for (size_t k = 0; k < n; k++) {
         key.uid = uids[k];
         struct tmail_flags flags;
-        if (flags_of(app, &key, &flags)) {
+        if (flags_of(app, &key, &flags) == cached_here) {
             count += flags.seen ? 0 : 1;
             tmail_flags_drop(&flags);
         }
@@ -1376,25 +1509,28 @@ void tmail_app_note_removed(struct tmail_app *app, size_t account, str folder, s
     }
 }
 
-void tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n,
+bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n,
                              str to) {
     struct allocator *a = app->a;
+    struct tmail_keys keys = {0};
+    keys_of(account, folder, uids, n, &keys, a);
+    struct tmail_changed_list changed = {0};
+    uint32_t uidvalidity = 0;
+    bool read = tmail_app_uidvalidity_read(app, account, folder, &uidvalidity);
+    for (size_t k = 0; k < keys.len && read; k++) {
+        read = change_keeps(app, &keys.items[k], nullptr, to, &changed);
+    }
+    if (!read) {
+        changed_list_drop(&changed);
+        tmail_keys_drop(&keys);
+        tmail_app_unreached(app, "Not moved");
+        return false;
+    }
     struct buf idb;
     buf_init(&idb, a);
     list_put(&idb, &app->accounts.items[account].id);
     str id = buf_str(&idb);
-    struct tmail_keys keys = {0};
-    keys_of(account, folder, uids, n, &keys, a);
     uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
-    struct tmail_changed_list changed = {0};
-    for (size_t k = 0; k < keys.len; k++) {
-        struct tmail_changed *c = DECL_PUSH(changed, a);
-        if (changed_of(app, &keys.items[k], c)) {
-            buf_put(&c->moved_to, to);
-        } else {
-            changed.len--;
-        }
-    }
     struct tmail_err err;
     if (app->demo) {
         struct tmail_moves moved = {0};
@@ -1425,7 +1561,7 @@ void tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
             tmail_u32s_push(&r.uids, uids[k], a);
         }
         buf_put(&r.to, to);
-        r.uidvalidity = tmail_app_uidvalidity(app, account, folder);
+        r.uidvalidity = uidvalidity;
         tmail_app_send(app, account, &r);
     }
     tmail_app_note_removed(app, account, folder, n, unread);
@@ -1433,6 +1569,7 @@ void tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
     note_change(app, tmail_what_move, false, STR(""), &changed);
     tmail_keys_drop(&keys);
     buf_drop(&idb);
+    return true;
 }
 
 void tmail_app_ask(struct tmail_app *app, struct tmail_confirm *c) {
@@ -1473,6 +1610,13 @@ void tmail_app_delete(struct tmail_app *app) {
         size_t account = group->account;
         str folder = buf_str(&group->folder);
         const struct tmail_folder *trash = tmail_app_folder_for(&app->accounts.items[account], tmail_folder_trash);
+        uint32_t uidvalidity = 0;
+        // For ever only from Trash, or when there is known to be none.
+        if (!tmail_app_folders_known(&app->accounts.items[account]) ||
+            !tmail_app_uidvalidity_read(app, account, folder, &uidvalidity)) {
+            tmail_app_unreached(app, "Not deleted");
+            continue;
+        }
         bool forever = trash == nullptr || str_eq(buf_str(&trash->name), folder);
         if (forever || app->settings.confirm_delete) {
             struct tmail_confirm *c = DECL_PUSH(app->deletes_waiting, a);
@@ -1480,7 +1624,7 @@ void tmail_app_delete(struct tmail_app *app) {
             c->account = account;
             buf_init(&c->folder, a);
             buf_put(&c->folder, folder);
-            c->uidvalidity = tmail_app_uidvalidity(app, account, folder);
+            c->uidvalidity = uidvalidity;
             c->uids = group->uids; // moved
             group->uids = (struct tmail_u32s){0};
             continue;
@@ -1488,8 +1632,11 @@ void tmail_app_delete(struct tmail_app *app) {
         struct buf to;
         buf_init(&to, a);
         list_put(&to, &trash->name);
-        tmail_app_move_messages(app, account, folder, group->uids.items, group->uids.len, buf_str(&to));
+        bool moved = tmail_app_move_messages(app, account, folder, group->uids.items, group->uids.len, buf_str(&to));
         buf_drop(&to);
+        if (!moved) {
+            continue;
+        }
         struct buf said;
         buf_init(&said, a);
         tmail_plural(group->uids.len, STR("message"), &said);
@@ -1501,16 +1648,24 @@ void tmail_app_delete(struct tmail_app *app) {
     tmail_app_ask_next_delete(app);
 }
 
-void tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n) {
+bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity,
+                              const uint32_t *uids, size_t n) {
     struct allocator *a = app->a;
     struct buf idb;
     buf_init(&idb, a);
     list_put(&idb, &app->accounts.items[account].id);
     str id = buf_str(&idb);
+    struct tmail_err err;
+    // Kept until the server says it's done, so quitting first doesn't lose it; with any still
+    // pending in the folder, which a plain EXPUNGE must count as ours.
+    if (tmail_store_add_pending_deletes(&app->store, id, folder, uidvalidity, uids, n, &err) != status_ok) {
+        tmail_app_unreached(app, "Not deleted");
+        buf_drop(&idb);
+        return false;
+    }
     struct tmail_keys keys = {0};
     keys_of(account, folder, uids, n, &keys, a);
     uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
-    struct tmail_err err;
     // Gone for good: the changes kept about them keep nothing of them.
     tmail_app_stored(STR("forget_changed"), tmail_store_forget_changed(&app->store, id, folder, uids, n, &err), &err);
     tmail_app_stored(STR("remove"), tmail_store_remove(&app->store, id, folder, uids, n, &err), &err);
@@ -1518,10 +1673,6 @@ void tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
     for (size_t k = 0; k < n; k++) {
         tmail_keys_at_put(&app->local_removed, account, folder, uids[k], now, a);
     }
-    // Kept until the server says it's done, so quitting first doesn't lose it; with any still
-    // pending in the folder, which a plain EXPUNGE must count as ours.
-    uint32_t uidvalidity = tmail_app_uidvalidity(app, account, folder);
-    (void)tmail_store_add_pending_deletes(&app->store, id, folder, uidvalidity, uids, n, &err);
     struct tmail_request r;
     tmail_request_init(&r, tmail_request_delete, a);
     buf_put(&r.folder, folder);
@@ -1553,6 +1704,7 @@ void tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
     buf_drop(&said);
     tmail_keys_drop(&keys);
     buf_drop(&idb);
+    return true;
 }
 
 void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) {
@@ -1572,12 +1724,16 @@ void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) 
         if (target == nullptr && role == tmail_folder_archive) { // Gmail archives to All Mail.
             target = tmail_app_folder_for(acc, tmail_folder_all);
         }
+        if (!tmail_app_folders_known(acc)) {
+            tmail_app_unreached(app, "Not moved");
+            break;
+        }
         if (target == nullptr) {
             const char *what = role == tmail_folder_junk ? "junk" : "archive";
             struct buf name;
             buf_init(&name, a);
             tmail_app_account_name(app, account, &name);
-            tmail_app_errorf(app, "%.*s has no %s folder: set %s_folder in accounts.toml", (int)name.len, name.ptr,
+            tmail_app_errorf(app, "%.*s has no %s folder: %s_folder in ix's secret home/tuimail/accounts names it", (int)name.len, name.ptr,
                              what, what);
             buf_drop(&name);
             break;
@@ -1588,9 +1744,12 @@ void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) 
         struct buf to;
         buf_init(&to, a);
         list_put(&to, &target->name);
-        tmail_app_move_messages(app, account, buf_str(&group->folder), group->uids.items, group->uids.len,
-                                buf_str(&to));
+        bool moved = tmail_app_move_messages(app, account, buf_str(&group->folder), group->uids.items,
+                                             group->uids.len, buf_str(&to));
         buf_drop(&to);
+        if (!moved) {
+            break;
+        }
         struct buf said;
         buf_init(&said, a);
         tmail_plural(group->uids.len, STR("message"), &said);
@@ -1620,6 +1779,13 @@ void tmail_app_pick_folder(struct tmail_app *app) {
         return;
     }
     struct tmail_group *group = &groups.items[0];
+    uint32_t uidvalidity = 0;
+    if (!tmail_app_folders_known(&app->accounts.items[group->account]) ||
+        !tmail_app_uidvalidity_read(app, group->account, buf_str(&group->folder), &uidvalidity)) {
+        tmail_app_unreached(app, "Not moved");
+        tmail_groups_drop(&groups);
+        return;
+    }
     struct tmail_picker *p = ALLOC_ZEROED(a, struct tmail_picker, 1);
     p->kind = tmail_picker_move_to;
     p->account = group->account;
@@ -1627,7 +1793,7 @@ void tmail_app_pick_folder(struct tmail_app *app) {
     list_put(&p->folder, &group->folder);
     p->uids = group->uids; // moved
     group->uids = (struct tmail_u32s){0};
-    p->uidvalidity = tmail_app_uidvalidity(app, p->account, buf_str(&p->folder));
+    p->uidvalidity = uidvalidity;
     const struct tmail_folders *folders = &app->accounts.items[p->account].folders;
     struct buf label;
     buf_init(&label, a);
