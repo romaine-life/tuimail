@@ -903,6 +903,16 @@ static void asks_state(struct tmail_app *app, size_t i, enum tmail_state_kind ki
         tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len, name.ptr);
         buf_drop(&name);
     }
+    // Why it's offline, once, until it was back.
+    if (kind == tmail_state_offline && !acc->said_offline) {
+        struct buf name;
+        buf_init(&name, app->a);
+        tmail_app_account_name(app, i, &name);
+        tmail_app_errorf(app, "%.*s is offline, and tried again by itself: %.*s", (int)name.len, name.ptr, (int)why.len,
+                         why.ptr);
+        buf_drop(&name);
+    }
+    acc->said_offline = kind == tmail_state_offline;
     acc->state.kind = kind;
     buf_clear(&acc->state.why);
     buf_put(&acc->state.why, why);

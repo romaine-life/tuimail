@@ -823,6 +823,7 @@ struct tmail_narrow {
 struct tmail_store {
     struct lang_line line;
     struct retry_stop *stop; // ends the wait of each ask at once, as a failure; nullptr: nothing does
+    bool away;               // the database couldn't be asked when it was opened
 };
 
 // The store over the line tmail_line_set gave: changes past TMAIL_KEEP_CHANGES_FOR dropped.

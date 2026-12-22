@@ -28,6 +28,18 @@ static size_t pane_sub(size_t a, size_t b) {
     return a > b ? a - b : 0;
 }
 
+// Words of any length on lines of at most width, each after lead: said whole, however narrow the pane.
+static void pane_wrapped(struct tmail_ui *u, struct buf *said, size_t width, str lead, struct tui_style style,
+                         struct tui_text *out) {
+    struct tmail_strs lines = {0};
+    tmail_wrap(tmail_ui_keep_buf(u, said), width > 10 ? width : 10, &lines);
+    for (size_t i = 0; i < lines.len; i++) {
+        struct tui_span spans[] = {tui_span(lead), tui_span_styled(lines.items[i], style)};
+        tmail_ui_push(out, u->a, spans, 2);
+    }
+    tmail_strs_drop(&lines);
+}
+
 // Scrolled as little as keeps the cursor in view.
 static size_t pane_scroll(size_t scroll, size_t selected, size_t height) {
     scroll = scroll < selected ? scroll : selected;
@@ -87,7 +99,7 @@ static void sidebar_line(struct tmail_ui *u, const struct tmail_row *row, bool s
         icon = icons->account;
         tmail_app_account_name(app, row->account, &label);
         if (a->state.kind == tmail_state_need_password) {
-            buf_put(&label, STR(" (password?)"));
+            buf_put(&label, STR(" (sign in)"));
         } else if (a->state.kind == tmail_state_offline) {
             buf_put(&label, STR(" (offline)"));
         }
@@ -256,12 +268,19 @@ static void list_titles(const struct tmail_app *app, struct buf *title, struct b
 }
 
 static str list_empty_text(const struct tmail_app *app) {
+    if (app->list_failed || app->away) {
+        return STR("The mail can't be read now. It's tried again by itself: ");
+    }
+    if (app->has_search && app->place.all_inboxes) {
+        return STR("Nothing found in the inboxes as this PC has them. In a folder, the server is searched too. Esc ends the "
+                   "search.");
+    }
     if (app->has_search) {
         return STR("Nothing found. Esc ends the search.");
     }
     if (app->accounts.len == 0) {
         // The add-account form isn't ported (ORD-362): accounts are added in the file.
-        return STR("No account yet: add one to accounts.toml (tuimail --check says where).");
+        return STR("No account yet: they come from ix's secret home/tuimail/accounts.");
     }
     bool checking = false;
     for (size_t i = 0; i < app->accounts.len; i++) {
@@ -493,17 +512,17 @@ void tmail_ui_list(struct tmail_ui *u, struct tui_rect area) {
     tui_text_init(&text, u->a);
     if (app->items.len == 0) {
         struct buf empty = pane_buf(u);
-        buf_put(&empty, STR("  "));
-        size_t before = empty.len;
-        if (app->has_search) {
+        if (app->has_search && !app->list_failed) {
             tmail_app_searching_said(app, true, &empty);
         }
-        if (empty.len == before) {
+        if (empty.len == 0) {
             buf_put(&empty, list_empty_text(app));
         }
+        if (app->list_failed || app->away) {
+            buf_put(&empty, buf_str(&app->list_why));
+        }
         tmail_ui_push(&text, u->a, nullptr, 0);
-        struct tui_span span = pane_span(u, &empty, tmail_ui_fg(c->dim));
-        tmail_ui_push(&text, u->a, &span, 1);
+        pane_wrapped(u, &empty, pane_sub(inner.width, 2), STR("  "), tmail_ui_fg(c->dim), &text);
         tmail_ui_paragraph(u, &text, inner, 0);
         return;
     }
@@ -763,8 +782,9 @@ static void reader_body(struct tmail_ui *u, const struct tmail_app_reader *reade
     const struct tmail_colors *c = &u->app->colors;
     if (reader->has_error) {
         tmail_ui_push(out, u->a, nullptr, 0);
-        struct tui_span span = tui_span_styled(buf_str(&reader->error), tmail_ui_fg(c->red));
-        tmail_ui_push(out, u->a, &span, 1);
+        struct buf why = pane_buf(u);
+        buf_put(&why, buf_str(&reader->error));
+        pane_wrapped(u, &why, width, STR(""), tmail_ui_fg(c->red), out);
         return;
     }
     if (!reader->has_body) {

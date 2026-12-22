@@ -559,6 +559,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
                     const str *data_dir, bool demo) {
     *app = (struct tmail_app){
         .a = a,
+        .away = store->away,
         .store = *store,
         .settings = *settings,
         .keychain = keychain,
@@ -594,6 +595,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     buf_init(&app->search, a);
     buf_init(&app->searching.folder, a);
     app->searching.uids.a = a;
+    buf_init(&app->listed, a);
+    buf_init(&app->list_why, a);
     buf_init(&app->status.text, a);
     tmail_change_init(&app->change, a);
     app->confirm_at = platform_timer_ms();
@@ -694,6 +697,8 @@ void tmail_app_drop(struct tmail_app *app) {
     buf_drop(&app->search);
     buf_drop(&app->searching.folder);
     tmail_u32s_drop(&app->searching.uids);
+    buf_drop(&app->listed);
+    buf_drop(&app->list_why);
     tmail_app_reader_close(app);
     tmail_app_prompt_close(app);
     tmail_groups_drop(&app->tagging);
@@ -716,7 +721,7 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
     tmail_account_id(account, &acc->id);
     str id = buf_str(&acc->id);
     struct tmail_err err;
-    if (tmail_store_folders(&app->store, id, &acc->folders, a, &err) != status_ok) {
+    if (!app->away && tmail_store_folders(&app->store, id, &acc->folders, a, &err) != status_ok) {
         tmail_folders_drop(&acc->folders);
     }
     acc->expanded = true;
@@ -781,6 +786,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
+    tmail_app_retry_list(app);
     tmail_app_searching_look(app);
     tmail_app_follow_place(app); // the list may have been scrolled
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was

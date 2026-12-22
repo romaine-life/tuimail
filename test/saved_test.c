@@ -4,6 +4,7 @@
 // a message is gone; the checkpoint: written, read back by the next start, refused to a second
 // tuimail; and a setting changed, kept. On the demo's account and a few made-up messages, connecting nowhere.
 #include "../src/app.h"
+#include "../src/store.h"
 
 #include <save/kit.h>
 #include <stdio.h>
@@ -277,6 +278,7 @@ static void what_is_gone_falls_back(void) {
     CHECK(app.focus == tmail_focus_list);
     CHECK(app.composer != nullptr && app.composer->account == 0 && !app.composer->replying.has);
     tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
 
     // A folder that is gone: all inboxes.
     struct tmail_saved_place no_folder = {.account = id, .folder = STR("Gone")};
@@ -347,6 +349,7 @@ static void the_checkpoint(void) {
 
     // The message written is sent or closed: the save holds none.
     tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
     tmail_saved_checkpoint(&app);
     tmail_app_drop(&app);
     app_new(&app);
@@ -394,6 +397,80 @@ static void a_setting_changed_is_kept(void) {
     buf_drop(&path);
 }
 
+// What the window shows, as text.
+static bool shows(struct tmail_app *app, const char *text) {
+    app->settings.preview = false; // the list has the width: no phrase is broken over two lines
+    struct tui_buffer cells;
+    tui_buffer_init(&cells, alloc_heap(), tui_rect(0, 0, 160, 24));
+    tmail_ui_draw(app, &cells);
+    struct buf drawn;
+    buf_init(&drawn, alloc_heap());
+    tui_buffer_lines(&cells, &drawn);
+    bool is = str_find(buf_str(&drawn), str_from(text)) < drawn.len;
+    buf_drop(&drawn);
+    tui_buffer_drop(&cells);
+    return is;
+}
+
+static struct tmail_saved_save *came_back_to;
+
+static void came_back(struct tmail_app *app) {
+    tmail_saved_restore(app, came_back_to);
+}
+
+// The database not to be asked: what is listed stays, a folder not listed says why it's empty, and both come by
+// themselves. A window opened then waits, and is where he was once it can be.
+static void the_mail_away_is_said_and_comes_back(void) {
+    struct tmail_app app;
+    app_new(&app);
+    somewhere(&app);
+    struct tmail_saved_save was;
+    tmail_saved_fill(&app, app.a, &was);
+    size_t listed = app.items.len;
+    CHECK(listed > 0);
+    app.store = (struct tmail_store){.line = tmail_line()}; // none is set: each ask fails, with why
+    tmail_app_reload(&app);
+    CHECK(app.list_failed && app.items.len == listed);
+    tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
+    CHECK(shows(&app, "can't reach the mail"));
+    open_folder(&app, "Elsewhere");
+    CHECK(app.items.len == 0 && shows(&app, "can't be read now") && shows(&app, "this ix has no line"));
+    open_folder(&app, "INBOX");
+    CHECK(app.items.len == 0);
+    app.store = (struct tmail_store){.line = mail.line};
+    app.list_tried -= 10'000;
+    tmail_app_on_tick(&app);
+    CHECK(!app.list_failed && app.items.len > 0);
+
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, alloc_heap());
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, alloc_heap());
+    struct tmail_store store;
+    struct tmail_err err;
+    CHECK(tmail_store_open(&store, &err) != status_ok);
+    struct tmail_app late;
+    tmail_app_init(&late, alloc_heap(), &store, &settings, accounts.items, 1, false, nullptr, true);
+    tmail_accounts_drop(&accounts);
+    came_back_to = &was;
+    late.home_back = came_back;
+    CHECK(shows(&late, "can't be read now"));
+    struct tui_event c = {.kind = tui_event_key, .key = tui_key_new(tui_char('c'), 0)};
+    tmail_app_on_terminal_events(&late, &c, 1);
+    CHECK(late.composer == nullptr && !late.quit);
+    late.list_tried -= 10'000;
+    CHECK(!tmail_app_try_home(&late) && late.away);
+    tmail_line_set(mail.line);
+    late.list_tried -= 10'000;
+    CHECK(tmail_app_try_home(&late) && !late.away);
+    CHECK(late.composer != nullptr && late.items.len == listed);
+    tmail_line_set((struct lang_line){0});
+    tmail_app_drop(&late);
+    lang_clear(app.a, &tmail_saved_save_desc, &was);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     size_t before = alloc_live();
     alone_store(&mail);
@@ -410,6 +487,7 @@ int main(void) {
     what_is_gone_falls_back();
     the_checkpoint();
     a_setting_changed_is_kept();
+    the_mail_away_is_said_and_comes_back();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");

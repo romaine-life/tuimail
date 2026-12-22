@@ -114,7 +114,7 @@ static int newest_first(const void *x, const void *y) {
     return (a < b) - (a > b);
 }
 
-// Adds what one account's search or folder holds to the list.
+// Adds what one account's search or folder holds to the list; why it couldn't be asked, in list_why.
 static void reload_from(struct tmail_app *app, size_t i, const str *folder) {
     str id = buf_str(&app->accounts.items[i].id);
     struct tmail_messages found = {0};
@@ -134,6 +134,10 @@ static void reload_from(struct tmail_app *app, size_t i, const str *folder) {
             buf_init(&it->tree, app->a);
         }
         found.len = 0;
+    } else {
+        app->list_failed = true;
+        buf_clear(&app->list_why);
+        tmail_one_line(tmail_err_text(&err), 300, &app->list_why);
     }
     tmail_messages_drop(&found);
 }
@@ -230,7 +234,25 @@ static void thread_items(struct tmail_app *app) {
     tmail_placed_list_drop(&order);
 }
 
+// Which place or search the list is to be of.
+static void list_name(const struct tmail_app *app, struct buf *out) {
+    if (app->has_search) {
+        buf_put(out, STR("search "));
+        list_put(out, &app->search);
+        buf_put_byte(out, '\n');
+    }
+    if (app->place.all_inboxes) {
+        buf_put(out, STR("all"));
+    } else {
+        buf_format(out, "%zu ", app->place.account);
+        list_put(out, &app->place.folder);
+    }
+}
+
 void tmail_app_reload(struct tmail_app *app) {
+    if (app->away) {
+        return;
+    }
     // The cursor stays on its message, except at the top with nothing open: it stays at the top,
     // on the newest mail.
     struct tmail_key current = {0};
@@ -242,7 +264,9 @@ void tmail_app_reload(struct tmail_app *app) {
         buf_init(&current.folder, app->a);
         list_put(&current.folder, &it->message.folder);
     }
-    tmail_items_drop(&app->items);
+    struct tmail_items before = app->items;
+    app->items = (struct tmail_items){0};
+    app->list_failed = false;
     app->older_came = false;
     if (app->place.all_inboxes) {
         for (size_t i = 0; i < app->accounts.len; i++) {
@@ -258,8 +282,25 @@ void tmail_app_reload(struct tmail_app *app) {
         reload_from(app, app->place.account, app->has_search ? nullptr : &folder);
         reload_found(app, app->place.account);
     }
+    app->list_tried = platform_timer_ms();
+    struct buf name;
+    buf_init(&name, app->a);
+    list_name(app, &name);
+    // The database couldn't be asked: what is listed of this place stays, rather than an empty list.
+    bool stays = app->list_failed && str_eq(buf_str(&name), buf_str(&app->listed));
+    if (stays) {
+        tmail_items_drop(&app->items);
+        app->items = before;
+    } else {
+        tmail_items_drop(&before);
+        buf_clear(&app->listed);
+        if (!app->list_failed) {
+            list_put(&app->listed, &name);
+        }
+    }
+    buf_drop(&name);
     // In conversations; what a search finds stays newest first.
-    if (app->settings.threads && !app->has_search && app->items.len > 0) {
+    if (!stays && app->settings.threads && !app->has_search && app->items.len > 0) {
         thread_items(app);
     }
     if (has_current) {
@@ -284,6 +325,57 @@ void tmail_app_reload(struct tmail_app *app) {
             (void)tmail_keys_take(&app->marked, m->account, buf_str(&m->folder), m->uid);
         }
     }
+}
+
+// How long after a try that failed the database is asked again.
+#define LIST_AGAIN_MS 3000u
+
+static bool list_again_due(const struct tmail_app *app) {
+    return platform_timer_ms() - app->list_tried >= LIST_AGAIN_MS;
+}
+
+// The accounts' folders that couldn't be read when the app started.
+static void folders_again(struct tmail_app *app) {
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        struct tmail_app_account *acc = &app->accounts.items[i];
+        struct tmail_err err;
+        if (acc->folders.len == 0 &&
+            tmail_store_folders(&app->store, buf_str(&acc->id), &acc->folders, app->a, &err) != status_ok) {
+            tmail_folders_drop(&acc->folders);
+        }
+    }
+}
+
+void tmail_app_retry_list(struct tmail_app *app) {
+    if (app->list_failed && !app->away && list_again_due(app)) {
+        folders_again(app);
+        tmail_app_reload(app);
+    }
+}
+
+bool tmail_app_try_home(struct tmail_app *app) {
+    if (!app->away || !list_again_due(app)) {
+        return false;
+    }
+    struct tmail_err err;
+    app->away = tmail_store_open(&app->store, &err) != status_ok;
+    app->list_tried = platform_timer_ms();
+    if (app->away) {
+        buf_clear(&app->list_why);
+        tmail_one_line(tmail_err_text(&err), 300, &app->list_why);
+        return false;
+    }
+    app->list_failed = false;
+    folders_again(app);
+    if (app->accounts.len > 0) {
+        tmail_app_place_set(app, false, 0, tmail_app_inbox(&app->accounts.items[0]));
+        tmail_app_sync_sidebar(app);
+    }
+    tmail_app_reload(app);
+    if (app->home_back != nullptr) {
+        app->home_back(app);
+    }
+    return true;
 }
 
 void tmail_app_open_place(struct tmail_app *app, struct tmail_app_place *place) {
@@ -386,7 +478,8 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     str id = buf_str(&app->accounts.items[account].id);
     bool found = false;
     struct tmail_err err;
-    if (tmail_store_body(&app->store, id, buf_str(&r->folder), r->uid, &r->raw, &found, &err) != status_ok) {
+    bool asked = tmail_store_body(&app->store, id, buf_str(&r->folder), r->uid, &r->raw, &found, &err) == status_ok;
+    if (!asked) {
         found = false;
         buf_clear(&r->raw);
     }
@@ -398,6 +491,10 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     r = app->reader;
     if (r->has_raw) {
         tmail_app_render(app);
+    } else if (!asked) {
+        buf_put(&r->error, STR("This message can't be read now (Enter tries again): "));
+        tmail_one_line(tmail_err_text(&err), 300, &r->error);
+        r->has_error = true;
     } else if (app->demo) {
         buf_put(&r->error, STR("This message's text isn't on this computer"));
         r->has_error = true;
@@ -757,6 +854,9 @@ void tmail_app_toggle_flag(struct tmail_app *app, enum tmail_flag_kind flag) {
     tmail_app_targets(app, &targets);
     struct tmail_flags flags;
     if (targets.len == 0 || !flags_of(app, &targets.items[0], &flags)) {
+        if (targets.len > 0) {
+            tmail_app_error(app, STR("Not changed: that message can't be read from the database now"));
+        }
         tmail_keys_drop(&targets);
         return;
     }
@@ -1565,7 +1665,7 @@ void tmail_app_move_to_role(struct tmail_app *app, enum tmail_folder_role role) 
             struct buf name;
             buf_init(&name, a);
             tmail_app_account_name(app, account, &name);
-            tmail_app_errorf(app, "%.*s has no %s folder: set %s_folder in accounts.toml", (int)name.len, name.ptr,
+            tmail_app_errorf(app, "%.*s has no %s folder: %s_folder in ix's secret home/tuimail/accounts names it", (int)name.len, name.ptr,
                              what, what);
             buf_drop(&name);
             break;

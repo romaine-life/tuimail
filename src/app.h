@@ -136,6 +136,7 @@ struct tmail_app_account {
     bool expanded;
     struct tmail_bufs syncing; // folders whose check, asked for by him, isn't made yet
     size_t waiting;            // changes not yet made on the server
+    bool said_offline;         // why it is offline was said, and it has not been back since
 };
 struct tmail_app_accounts {
     struct allocator *a;
@@ -705,6 +706,11 @@ struct tmail_app {
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
+    struct buf listed;      // which place or search items is of
+    struct buf list_why;    // when list_failed: why the database couldn't be asked for the list
+    uint64_t list_tried;    // when it was asked last
+    // Called once the database can be asked, when it couldn't at the start (away): what else a start reads (entry.c).
+    void (*home_back)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
     struct tmail_app_searching searching; // and on the server
@@ -734,6 +740,8 @@ struct tmail_app {
     enum tmail_focus focus;
     bool older_came;       // older mail than the list holds has come to its folder
     bool wide;             // the message shows beside the list
+    bool list_failed;      // the list is as it was read last, or empty: the database couldn't be asked
+    bool away;             // it couldn't at the start: nothing is read yet, and keys only quit
     bool has_moved_at;
     bool has_change;
     bool has_status;
@@ -998,6 +1006,10 @@ void tmail_app_folder_name(const struct tmail_app *app, size_t i, str folder, st
 void tmail_app_reload(struct tmail_app *app);
 // The list read again when older mail has come and the cursor is near what it ends with.
 void tmail_app_older_shown(struct tmail_app *app);
+// The start's reading again, while the app is away: true once it came, the app then as a start leaves it.
+bool tmail_app_try_home(struct tmail_app *app);
+// The list read again when it couldn't be, a while after the last try.
+void tmail_app_retry_list(struct tmail_app *app);
 // Shows place (moved in).
 void tmail_app_open_place(struct tmail_app *app, struct tmail_app_place *place);
 const struct tmail_item *tmail_app_selected_item(const struct tmail_app *app);
