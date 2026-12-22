@@ -17,6 +17,8 @@
 #define ASKED_LOOK_FOR 60
 // Deletes the server left marked only (another program's wait there too) are made again this much later.
 #define ASKED_DELETE_AGAIN_MS ((uint64_t)60 * 60 * 1000)
+// And one whose message was still listed as it was looked at: its window takes it off in a moment, or never meant it.
+#define ASKED_NOT_YET_MS ((uint64_t)60 * 1000)
 
 #define ASKED_UNSURE                                                                                                   \
     STR("It may have been sent: the connection was lost as the server took it. Look in Sent before sending it again; " \
@@ -176,6 +178,29 @@ STATUS static enum status asked_raw(struct tmail_fetch_account *a, const struct 
     return tmail_store_body(&a->store, buf_str(&a->id), STR(TMAIL_ASKED_FOLDER), r->id, raw, found, &err);
 }
 
+// The folder r's message is put in: the one it names or, as the window didn't know it, the server's own for drafts or
+// for what was sent (tmail_imap_handle's too, which makes one the server hasn't).
+static enum tmail_fetch_end asked_folder(struct tmail_fetch_account *a, const struct tmail_rec_asked *r,
+                                         struct buf *out) {
+    buf_put(out, r->folder);
+    if (out->len > 0) {
+        return tmail_fetch_more;
+    }
+    struct tmail_folders all = {0};
+    struct tmail_err err;
+    if (tmail_imap_folders(&a->im, &a->account, &all, &err) != status_ok) {
+        return tmail_fetch_failed(&err);
+    }
+    const enum tmail_folder_role role = r->draft ? tmail_folder_drafts : tmail_folder_sent;
+    for (size_t i = 0; i < all.len && out->len == 0; i++) {
+        if (all.items[i].role == role) {
+            buf_put(out, buf_str(&all.items[i].name));
+        }
+    }
+    tmail_folders_drop(&all);
+    return tmail_fetch_more;
+}
+
 static enum tmail_fetch_end asked_change(struct tmail_fetch_account *a, const struct tmail_rec_asked *r) {
     struct tmail_request q;
     asked_request(r, &q);
@@ -183,7 +208,15 @@ static enum tmail_fetch_end asked_change(struct tmail_fetch_account *a, const st
     bool there = false, found = true;
     if (asked_is(r, "append")) {
         // Put once: one that may have been is looked for first.
-        end = str_eq(r->state, STR("begun")) ? asked_there(a, r, r->folder, &there) : tmail_fetch_more;
+        struct buf in;
+        buf_init(&in, alloc_heap());
+        end = asked_folder(a, r, &in);
+        if (end == tmail_fetch_more && in.len > 0) {
+            buf_clear(&q.folder);
+            buf_put(&q.folder, buf_str(&in)); // the same it is looked for in, should it be cut off
+            end = str_eq(r->state, STR("begun")) ? asked_there(a, r, buf_str(&in), &there) : end;
+        }
+        buf_drop(&in);
         if (end == tmail_fetch_more && !there &&
             (asked_raw(a, r, &q.raw, &found) != status_ok ||
              (found && asked_set(a, r, STR("begun"), STR("")) != status_ok))) {
@@ -374,6 +407,28 @@ static enum tmail_fetch_end asked_delete(struct tmail_fetch_account *a, const st
     str account = buf_str(&a->id);
     struct tmail_request q;
     struct tmail_err err;
+    // One whose message is still listed wasn't meant, or not yet: the window that asked for it takes the message off
+    // its list once it knows the delete is kept, and says "Not deleted" when it doesn't.
+    struct tmail_u32s listed = {0};
+    if (tmail_store_uids(&a->store, account, d->folder, uids.items[0], uids.items[uids.len - 1], &listed, alloc_heap(),
+                         &err) != status_ok) {
+        return tmail_fetch_home;
+    }
+    size_t meant = 0;
+    for (size_t i = 0; i < uids.len; i++) {
+        if (!tmail_u32s_has(&listed, uids.items[i])) {
+            uids.items[meant++] = uids.items[i];
+        }
+    }
+    tmail_u32s_drop(&listed);
+    if (meant < uids.len) {
+        a->deletes_at = platform_timer_ms() + ASKED_NOT_YET_MS;
+        asked_later(a, ASKED_NOT_YET_MS);
+    }
+    uids.len = meant;
+    if (meant == 0) {
+        return tmail_fetch_more;
+    }
     tmail_request_init(&q, tmail_request_delete, alloc_heap());
     buf_put(&q.folder, d->folder);
     q.uidvalidity = d->uidvalidity;

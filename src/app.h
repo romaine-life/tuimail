@@ -369,6 +369,13 @@ struct tmail_confirm {
     struct tmail_bufs recipients; // a send's, Bcc too
     struct tmail_bufs files;      // a send's files, by name
 };
+// Changes' ids.
+struct tmail_undoing {
+    struct allocator *a;
+    int64_t *items;
+    size_t len;
+    size_t cap;
+};
 struct tmail_confirms {
     struct allocator *a;
     struct tmail_confirm *items;
@@ -738,6 +745,10 @@ struct tmail_app {
     struct buf search;        // the search in effect, when has_search
     struct tmail_groups tagging; // what a new tag being typed is for
     struct tmail_confirms deletes_waiting; // d's questions still to ask
+    // What the mail stopped answering over, so it may have been kept or not.
+    struct tmail_change unkept;           // the last change made: z looks whether it was, and undoes no other in its place
+    struct tmail_undoing undoing;         // changes being undone, said as not undone: z undoes them, marked so or not
+    struct tmail_confirms deletes_unsure; // deletes for ever, said as not done: taken back before another is asked for
     struct tmail_keys_at local_flags;   // flags changed here, and when
     struct tmail_keys_at local_removed; // moved or deleted here, and when
     struct tmail_jobs jobs; // layouts and previews made in the background
@@ -765,7 +776,7 @@ struct tmail_app {
     bool away;             // it couldn't at the start: nothing is read yet, and keys only quit
     bool has_moved_at;
     bool has_change;
-    bool change_unkept; // the last change made couldn't be kept: z says so, and undoes no other in its place
+    bool change_unkept; // unkept is one
     bool has_status;
     bool pending_g;
     bool agents_failed; // listening for agents failed, and was said
@@ -1284,6 +1295,10 @@ bool tmail_app_role_of(const struct tmail_app *app, size_t account, str folder, 
 void tmail_app_targets(const struct tmail_app *app, struct tmail_keys *out);
 // keys by account and folder, in the order each first comes.
 void tmail_app_grouped(const struct tmail_key *keys, size_t n, struct tmail_groups *out, struct allocator *a);
+// Account i's deletes for good that are to be made. One whose message is still listed here isn't: the window that asked
+// for it was told of none, or ended, before it took the message off its list; it is taken back. False when that can't be
+// known now.
+bool tmail_app_deletes_meant(struct tmail_app *app, size_t i, struct tmail_pending_deletes *out);
 // Keeps the change the last key made in the store; false when there was none, or it failed (change_unkept).
 bool tmail_app_keep_change(struct tmail_app *app, int64_t *id);
 // False, with why said and nothing changed, when the messages can't be read now: z couldn't undo it.
