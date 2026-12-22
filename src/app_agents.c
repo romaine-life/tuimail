@@ -2572,7 +2572,7 @@ static bool agents_apply(struct tmail_app *app, str who, struct agents_plan *p, 
     }
     tmail_app_infof(app, "%.*s: %.*s%s", (int)who.len, who.ptr, (int)done.len, done.ptr,
                     kept                 ? " · z undoes"
-                    : app->change_unkept ? " · z can't undo it: the mail couldn't be reached to keep it"
+                    : app->change_unkept ? " · z may not undo it: the mail stopped answering as it was to be kept"
                                          : "");
     decl_json_writer_init(&w, out, decl_json_compact);
     decl_json_object_begin(&w);
