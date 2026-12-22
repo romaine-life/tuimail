@@ -771,7 +771,6 @@ void tmail_app_drop(struct tmail_app *app) {
     if (app->undoing.a != nullptr) {
         ALLOC_DROP(app->undoing.a, app->undoing.items, app->undoing.cap);
     }
-    confirms_drop(&app->deletes_unsure);
     tmail_app_picker_close(app);
     tmail_app_palette_close(app);
     tmail_app_confirm_close(app);
@@ -1783,7 +1782,7 @@ void tmail_app_redo_deletes(struct tmail_app *app, size_t i) {
     str id = buf_str(&idb);
     struct tmail_err err;
     struct tmail_pending_deletes pending = {0};
-    if (tmail_app_deletes_meant(app, i, &pending)) {
+    if (tmail_store_pending_deletes(&app->store, id, &pending, app->a, &err) == status_ok) {
         for (size_t k = 0; k < pending.len; k++) {
             const struct tmail_pending_delete *p = &pending.items[k];
             str folder = buf_str(&p->folder);
