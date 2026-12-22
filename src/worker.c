@@ -457,11 +457,11 @@ static void wk_emit_state(struct tmail_worker *w, enum tmail_state_kind kind, bo
     wk_emit(w, &e);
 }
 
-static void wk_emit_folder(struct tmail_worker *w, enum tmail_event_kind kind, str folder) {
+static void wk_emit_folder(struct tmail_gate *gate, enum tmail_event_kind kind, str folder) {
     struct tmail_event e;
     tmail_event_init(&e, kind, alloc_heap());
     buf_put(&e.folder, folder);
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
 }
 
 // An error's words as the app shows them: one line, at most 300 characters.
@@ -656,10 +656,11 @@ STATUS static enum status wk_sync(struct tmail_imap *im, str folder, struct tmai
     return s;
 }
 
-STATUS static enum status wk_handle_folders(struct tmail_worker *w, struct tmail_imap *im, struct tmail_err *err) {
+STATUS static enum status wk_handle_folders(struct tmail_gate *gate, struct tmail_credentials *creds,
+                                           struct tmail_imap *im, struct tmail_err *err) {
     struct tmail_event e;
     tmail_event_init(&e, tmail_event_folders, alloc_heap());
-    if (tmail_imap_folders(im, tmail_credentials_account(w->creds), &e.folders, err) != status_ok) {
+    if (tmail_imap_folders(im, tmail_credentials_account(creds), &e.folders, err) != status_ok) {
         tmail_event_drop(&e);
         return status_failed;
     }
@@ -678,11 +679,11 @@ STATUS static enum status wk_handle_folders(struct tmail_worker *w, struct tmail
             f->total = total;
         }
     }
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
-STATUS static enum status wk_handle_older(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
+STATUS static enum status wk_handle_older(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
                                        struct tmail_err *err) {
     struct tmail_imap_selected selected;
     if (tmail_imap_select(im, buf_str(&r->folder), &selected, err) != status_ok) {
@@ -719,12 +720,12 @@ STATUS static enum status wk_handle_older(struct tmail_worker *w, struct tmail_i
     buf_put(&e.folder, buf_str(&r->folder));
     e.low = uids.len > keep ? older[0] : 1;
     tmail_u32s_drop(&uids);
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
-STATUS static enum status wk_handle_body(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
-                                      struct tmail_err *err) {
+STATUS static enum status wk_handle_body(struct tmail_gate *gate, struct tmail_credentials *creds,
+                                        struct tmail_imap *im, const struct tmail_request *r, struct tmail_err *err) {
     struct tmail_event e;
     tmail_event_init(&e, tmail_event_body, alloc_heap());
     buf_put(&e.folder, buf_str(&r->folder));
@@ -739,14 +740,14 @@ STATUS static enum status wk_handle_body(struct tmail_worker *w, struct tmail_im
         return status_failed;
     }
     if (s != status_ok) {
-        tmail_log_failed(STR("downloading the message"), tmail_credentials_number(w->creds), err->class);
+        tmail_log_failed(STR("downloading the message"), tmail_credentials_number(creds), err->class);
         e.answer = tmail_answer_failed;
         buf_clear(&e.bytes);
         wk_said(err, &e.bytes);
     } else {
         e.answer = found ? tmail_answer_found : tmail_answer_gone;
     }
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
@@ -782,7 +783,7 @@ STATUS static enum status wk_handle_tag(struct tmail_imap *im, const struct tmai
     return s;
 }
 
-STATUS static enum status wk_handle_move(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
+STATUS static enum status wk_handle_move(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
                                       struct tmail_err *err) {
     if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
         return status_failed;
@@ -809,12 +810,12 @@ STATUS static enum status wk_handle_move(struct tmail_worker *w, struct tmail_im
     buf_put(&e.to, buf_str(&r->to));
     e.to_uidvalidity = to_uidvalidity;
     e.floor = floor;
-    wk_emit(w, &e);
-    wk_emit_folder(w, tmail_event_done, buf_str(&r->to));
+    tmail_gate_emit(gate, &e);
+    wk_emit_folder(gate, tmail_event_done, buf_str(&r->to));
     return status_ok;
 }
 
-STATUS static enum status wk_handle_move_back(struct tmail_worker *w, struct tmail_imap *im,
+STATUS static enum status wk_handle_move_back(struct tmail_gate *gate, struct tmail_imap *im,
                                            const struct tmail_request *r, struct tmail_err *err) {
     // The folder as it was when they were moved there.
     if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
@@ -838,11 +839,11 @@ STATUS static enum status wk_handle_move_back(struct tmail_worker *w, struct tma
     buf_put(&e.folder, buf_str(&r->folder));
     buf_put(&e.to, buf_str(&r->to));
     e.count = r->moved.len;
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
-STATUS static enum status wk_handle_append(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
+STATUS static enum status wk_handle_append(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
                                         struct tmail_err *err) {
     str folder = buf_str(&r->folder);
     if (tmail_imap_append(im, folder, buf_str(&r->raw), &r->flags, err) != status_ok) {
@@ -856,11 +857,11 @@ STATUS static enum status wk_handle_append(struct tmail_worker *w, struct tmail_
     tmail_event_init(&e, tmail_event_appended, alloc_heap());
     buf_put(&e.folder, folder);
     e.id = r->id;
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
-STATUS static enum status wk_handle_search(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
+STATUS static enum status wk_handle_search(struct tmail_gate *gate, struct tmail_imap *im, const struct tmail_request *r,
                                         struct tmail_err *err) {
     struct buf criteria;
     buf_init(&criteria, alloc_heap());
@@ -891,15 +892,15 @@ STATUS static enum status wk_handle_search(struct tmail_worker *w, struct tmail_
     }
     buf_put(&e.folder, buf_str(&r->folder));
     buf_put(&e.query, buf_str(&r->query));
-    wk_emit(w, &e);
+    tmail_gate_emit(gate, &e);
     return status_ok;
 }
 
-STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_imap *im, const struct tmail_request *r,
-                                      struct tmail_err *err) {
+enum status tmail_imap_handle(struct tmail_gate *gate, struct tmail_credentials *creds, struct tmail_imap *im,
+                              const struct tmail_request *r, struct tmail_err *err) {
     switch (r->kind) {
     case tmail_request_folders:
-        return wk_handle_folders(w, im, err);
+        return wk_handle_folders(gate, creds, im, err);
     case tmail_request_sync: {
         struct tmail_event e;
         tmail_event_init(&e, tmail_event_synced, alloc_heap());
@@ -907,13 +908,13 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
             tmail_event_drop(&e);
             return status_failed;
         }
-        wk_emit(w, &e);
+        tmail_gate_emit(gate, &e);
         return status_ok;
     }
     case tmail_request_older:
-        return wk_handle_older(w, im, r, err);
+        return wk_handle_older(gate, im, r, err);
     case tmail_request_body:
-        return wk_handle_body(w, im, r, err);
+        return wk_handle_body(gate, creds, im, r, err);
     case tmail_request_flag:
         if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
             return status_failed;
@@ -922,9 +923,9 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
     case tmail_request_tag:
         return wk_handle_tag(im, r, err);
     case tmail_request_move:
-        return wk_handle_move(w, im, r, err);
+        return wk_handle_move(gate, im, r, err);
     case tmail_request_move_back:
-        return wk_handle_move_back(w, im, r, err);
+        return wk_handle_move_back(gate, im, r, err);
     case tmail_request_delete: {
         if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
             return status_failed;
@@ -938,11 +939,11 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
         buf_put(&e.folder, buf_str(&r->folder));
         wk_u32s_copy(&e.uids, &r->uids, alloc_heap());
         e.all = all;
-        wk_emit(w, &e);
+        tmail_gate_emit(gate, &e);
         return status_ok;
     }
     case tmail_request_append:
-        return wk_handle_append(w, im, r, err);
+        return wk_handle_append(gate, im, r, err);
     case tmail_request_headers: {
         if (wk_select_only(im, buf_str(&r->folder), r->uidvalidity, err) != status_ok) {
             return status_failed;
@@ -954,11 +955,11 @@ STATUS static enum status wk_handle_imap(struct tmail_worker *w, struct tmail_im
             return status_failed;
         }
         buf_put(&e.folder, buf_str(&r->folder));
-        wk_emit(w, &e);
+        tmail_gate_emit(gate, &e);
         return status_ok;
     }
     case tmail_request_search:
-        return wk_handle_search(w, im, r, err);
+        return wk_handle_search(gate, im, r, err);
     }
     return status_ok;
 }
@@ -1001,7 +1002,7 @@ static enum retry_try wk_watch_once(void *ctx, uint32_t attempt, struct error *e
             bool changed = false;
             s = tmail_imap_idle(&im, IDLE_FOR_MS, &changed, &terr);
             if (s == status_ok && changed) {
-                wk_emit_folder(w, tmail_event_changed, STR("INBOX"));
+                wk_emit_folder(w->gate, tmail_event_changed, STR("INBOX"));
                 // Changes come in bursts (a message, then its flags).
                 if (!wk_pause_ms(w, 1000)) {
                     break;
@@ -1160,7 +1161,7 @@ static bool wk_imap_connect(struct wk_imap_run *run, struct wk_helds *requests, 
 static void wk_imap_run_one(struct wk_imap_run *run, struct tmail_request *r, uint32_t tries) {
     struct tmail_worker *w = run->w;
     struct tmail_err err;
-    if (wk_handle_imap(w, &run->im, r, &err) == status_ok) {
+    if (tmail_imap_handle(w->gate, w->creds, &run->im, r, &err) == status_ok) {
         tmail_request_drop(r);
         return;
     }
@@ -1313,20 +1314,36 @@ void tmail_worker_stop(struct tmail_worker *w) {
     worker_unref(w);
 }
 
-enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpoint *smtp, str from, const str *to,
-                       size_t n, str raw, struct tmail_err *err) {
+enum status tmail_smtp_login_with(struct tmail_credentials *creds, const struct tmail_endpoint *smtp,
+                                  struct tmail_smtp *out, struct tmail_err *err) {
     struct buf secret;
     buf_init(&secret, alloc_heap());
     enum status s = tmail_credentials_get(creds, &secret, err);
     const struct tmail_account *a = tmail_credentials_account(creds);
     if (s == status_ok) {
-        s = tmail_smtp_send(smtp, tmail_account_smtp_username(a), buf_str(&secret), a->auth, from, to, n, raw, err);
+        s = tmail_smtp_open(smtp, tmail_account_smtp_username(a), buf_str(&secret), a->auth, out, err);
         if (s != status_ok && err->class.kind == tmail_class_login_refused &&
             str_eq(tmail_account_smtp_username(a), tmail_account_username(a))) {
             tmail_credentials_refused(creds, buf_str(&secret));
         }
     }
     tmail_secret_drop(&secret);
+    return s;
+}
+
+enum status tmail_send(struct tmail_credentials *creds, const struct tmail_endpoint *smtp, str from, const str *to,
+                       size_t n, str raw, struct tmail_err *err) {
+    struct tmail_smtp session;
+    enum status s = tmail_smtp_login_with(creds, smtp, &session, err);
+    if (s == status_ok) {
+        s = tmail_smtp_send_mail(&session, from, to, n, raw, err);
+        if (s == status_ok) {
+            // The server has it: a failed QUIT is ignored, or the user would send it again.
+            struct tmail_err ignored;
+            (void)tmail_smtp_quit(&session, &ignored);
+        }
+        tmail_smtp_drop(&session);
+    }
     if (s != status_ok) {
         tmail_log_failed(STR("sending"), tmail_credentials_number(creds), err->class);
     }

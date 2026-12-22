@@ -144,6 +144,17 @@ static void born_words(struct allocator *a, str text, struct lang_strs *pieces) 
     }
 }
 
+void tmail_archived_of(const struct tmail_archive_made *made, struct allocator *a, struct tmail_rec_archived *m) {
+    born_words(a, lang_str_copy(a, buf_str(&made->words)), &m->words);
+    m->parsed = made->parsed;
+    m->in_reply_to = lang_str_copy(a, buf_str(&made->summary.in_reply_to));
+    m->refs = lang_str_copy(a, buf_str(&made->summary.references));
+    m->to_list = lang_str_copy(a, buf_str(&made->summary.to));
+    m->cc_list = lang_str_copy(a, buf_str(&made->summary.cc));
+    m->attachments = made->summary.attachments;
+    m->preview = lang_str_copy(a, buf_str(&made->preview));
+}
+
 // ---- bodies put
 
 struct born_bodies {
@@ -204,14 +215,7 @@ STATUS static enum status born_body(struct born_bodies *b, const struct tmail_re
         struct tmail_rec_archived *m = lang_list_push(a, &tmail_rec_archived_desc, &b->ask.messages);
         m->key = lang_str_copy(a, k->key);
         m->body = body;
-        born_words(a, lang_str_copy(a, buf_str(&made.words)), &m->words);
-        m->parsed = made.parsed;
-        m->in_reply_to = lang_str_copy(a, buf_str(&made.summary.in_reply_to));
-        m->refs = lang_str_copy(a, buf_str(&made.summary.references));
-        m->to_list = lang_str_copy(a, buf_str(&made.summary.to));
-        m->cc_list = lang_str_copy(a, buf_str(&made.summary.cc));
-        m->attachments = made.summary.attachments;
-        m->preview = lang_str_copy(a, buf_str(&made.preview));
+        tmail_archived_of(&made, a, m);
         b->bytes += k->bytes.len + made.words.len;
     }
     tmail_archive_made_drop(&made);

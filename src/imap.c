@@ -1896,6 +1896,74 @@ enum status tmail_imap_uids_at(struct tmail_imap *im, uint32_t start, uint32_t e
     return result;
 }
 
+static bool imap_named(str line, str name) {
+    return line.len > name.len && line.ptr[name.len] == ':' && imap_eq_nocase(str_slice(line, 0, name.len), name);
+}
+
+// The rule genesis's wad left bulk mail out of the archive by (genesis-wad's tm_bulk), over the header's lines.
+bool tmail_bulk(str raw) {
+    struct buf value;
+    buf_init(&value, alloc_heap());
+    bool bulk = false, precedence = false;
+    for (size_t at = 0; !bulk && at < raw.len;) {
+        str rest = str_slice(raw, at, raw.len - at);
+        size_t end = str_find(rest, STR("\n"));
+        end = end < rest.len ? end : rest.len;
+        str line = str_slice(rest, 0, end > 0 && rest.ptr[end - 1] == '\r' ? end - 1 : end);
+        at += end + 1;
+        bool folded = line.len > 0 && (line.ptr[0] == ' ' || line.ptr[0] == '\t');
+        if (folded && precedence) {
+            buf_put(&value, line);
+            continue;
+        }
+        // The one before is whole.
+        str said = tmail_trim(buf_str(&value));
+        bulk = precedence && (imap_eq_nocase(said, STR("bulk")) || imap_eq_nocase(said, STR("list")));
+        precedence = !folded && imap_named(line, STR("Precedence"));
+        buf_clear(&value);
+        if (precedence) {
+            buf_put(&value, str_slice(line, 11, line.len - 11));
+        }
+        bulk = bulk || (!folded && imap_named(line, STR("List-Unsubscribe")));
+        if (line.len == 0) {
+            break;
+        }
+    }
+    str said = tmail_trim(buf_str(&value));
+    bulk = bulk || (precedence && (imap_eq_nocase(said, STR("bulk")) || imap_eq_nocase(said, STR("list"))));
+    buf_drop(&value);
+    return bulk;
+}
+
+enum status tmail_imap_bulk(struct tmail_imap *im, const uint32_t *uids, size_t n, struct tmail_u32s *out,
+                            struct tmail_err *err) {
+    imap_u32s_clear(out);
+    struct tmail_bufs sets = {0};
+    tmail_imap_uid_sets(uids, n, &sets);
+    struct buf command;
+    buf_init(&command, alloc_heap());
+    enum status result = status_ok;
+    for (size_t s = 0; s < sets.len && result == status_ok; s++) {
+        buf_clear(&command);
+        buf_format(&command, "UID FETCH %.*s (UID BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE PRECEDENCE)])",
+                   (int)sets.items[s].len, sets.items[s].ptr);
+        struct imap_fetches fetched = {0};
+        result = imap_collect(im, "FETCH", TMAIL_IMAP_TIMEOUT_MS, buf_str(&command), n + 16, (size_t)8 << 20U, &fetched,
+                              err);
+        for (size_t i = 0; i < fetched.len && result == status_ok; i++) {
+            const struct imap_fetch *f = &fetched.items[i];
+            if (f->has_uid && f->has_header && tmail_bulk(f->header)) {
+                *DECL_PUSH(*out, alloc_heap()) = f->uid;
+            }
+        }
+        imap_fetches_drop(&fetched);
+    }
+    buf_drop(&command);
+    tmail_bufs_drop(&sets);
+    imap_sort_unique(out);
+    return result;
+}
+
 void tmail_uid_flags_list_drop(struct tmail_uid_flags_list *list) {
     for (size_t i = 0; i < list->len; i++) {
         tmail_flags_drop(&list->items[i].flags);

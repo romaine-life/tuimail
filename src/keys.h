@@ -7,6 +7,14 @@
 
 // The folder of each account that holds its archive: tuimail's alone (tmail.h).
 #define TMAIL_ARCHIVE_FOLDER "Archive \xC2\xB7 kept"
+// The first number ix itself gives a message there. Its session's were its store's rows', from 1 on, far below: so none
+// is given twice, whether the session's archive is loaded before ix archives its first or after.
+#define TMAIL_ARCHIVE_FIRST 1'000'000'000U
+// And the one that keys what the mail servers are still to be asked (tuimail.asked), tuimail's alone too.
+#define TMAIL_ASKED_FOLDER "Asked \xC2\xB7 waiting"
+// Why the archive leaves a message out (tuimail.message's passed).
+#define TMAIL_PASSED_BULK 1U
+#define TMAIL_PASSED_REFUSED 2U
 // Changes are kept this long (seconds), and at most TMAIL_MAX_CHANGES.
 #define TMAIL_KEEP_CHANGES_FOR ((int64_t)30 * 24 * 3600)
 #define TMAIL_MAX_CHANGES 1000

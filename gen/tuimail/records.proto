@@ -1,6 +1,7 @@
 // tuimail's records, in a database of its own that ix's backend keeps (backend plan 5.7; src/backend.c, which alone
 // writes them): each account's folders, the headers of their messages, the messages opened (so they read offline), the
-// deletes for good still to make, the addresses written to, and the changes made, to undo. Every type is keyed by the
+// deletes for good still to make, the addresses written to, the changes made, to undo, and what the mail servers are
+// still to be asked, by the one PC that fetches for the house (src/fetch.h). Every type is keyed by the
 // key backend.c gives it: an account and a folder are each written as their length, a colon and their bytes, so any name
 // keys exactly, and a UID as ten digits, so a folder's messages list in UID order. The archive's messages are messages
 // and bodies too, in each account's archive folder (tmail.h's TMAIL_ARCHIVE_FOLDER), which a birth or a release brings
@@ -76,6 +77,10 @@ message Message {
   repeated ArchivedPlace archived = 23;
   // An archived message's: when tuimail's session kept it (Unix seconds), as its store held it.
   int64 kept_at = 24;
+  // Its number in the archive (its UID in the account's archive folder), which has it whole; 0 while it isn't there.
+  uint32 kept_as = 25;
+  // Why the archive leaves it out: 1 it is bulk mail, 2 the server or tuimail wouldn't have it downloaded; 0 for neither.
+  uint32 passed = 26;
 }
 
 // tuimail.body: a whole message kept, keyed as its headers are. One that fits is held here (parts
@@ -171,4 +176,59 @@ message Change {
   bool turned_on = 6;
   bool undone = 7;
   repeated Changed messages = 8;
+}
+
+// A moved message, as a move back finds it again: its Message-ID, and its size (0 when it isn't known).
+message AskedMoved {
+  string message_id = 1;
+  uint32 size = 2;
+}
+
+// tuimail.asked: what an account's mail servers are still to be asked, made in order by the PC that fetches for the house,
+// so what he did on any PC outlives its window and that PC. Keyed as a message is, in a folder that is tuimail's alone
+// (keys.h's TMAIL_ASKED_FOLDER), its id for a UID; the message to send, or to put in a folder, is the body at that key.
+// It goes once it is made; one refused stays, failed, until a window has said why. A delete for good is a
+// tuimail.pending-delete.
+message Asked {
+  option (record) = true;
+  option (given_key) = true;
+  string account = 1;
+  uint32 id = 2; // never given twice in the account
+  int64 at = 3;  // Unix seconds
+  string pc = 4; // where he asked it
+  string who = 5; // as a change's
+  // "seen", "flagged", "answered", "tag", "move", "move back", "append" (a message put in folder), "send", "body" (one
+  // opened before it is here: uids has it), "check" (folder, or, with none, every one and the accounts), or "delete",
+  // which is there to say why it failed.
+  string kind = 6;
+  // What it is about: the messages under this uidvalidity. A send's is the message it answers.
+  string folder = 7;
+  uint32 uidvalidity = 8;
+  repeated uint32 uids = 9;
+  string to = 10; // move, move back: the folder they go to. send: the one its copy goes to; empty for none
+  string tag = 11;
+  bool on = 12;
+  repeated AskedMoved moved = 13; // move back: these, in folder, from the UID floor on
+  uint32 floor = 14;
+  string from = 15; // send
+  repeated string recipients = 16;
+  string message_id = 17; // send, append: its own, by which one that may have been made is looked for
+  bool draft = 18;        // append: it is a draft
+  // send, append: the draft it stands for, which is deleted for good once it is made.
+  string draft_folder = 19;
+  uint32 draft_uidvalidity = 20;
+  uint32 draft_uid = 21;
+  string state = 22; // "waiting", "begun" (the server may have been asked) or "failed"
+  string why = 23;   // when it failed, for him to read
+}
+
+// tuimail.account: how an account's mail servers were last found by the PC that fetches, keyed as the account is.
+message Account {
+  option (record) = true;
+  option (given_key) = true;
+  string account = 1;
+  string state = 2; // "online", "offline" or "sign in" (it needs him to)
+  string why = 3;   // offline: the reason, for him to read
+  int64 since = 4;  // Unix seconds
+  string pc = 5;    // which fetches
 }
