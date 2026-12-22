@@ -198,10 +198,12 @@ message Asked {
   string pc = 4; // where he asked it
   string who = 5; // as a change's
   // "seen", "flagged", "answered", "tag", "move", "move back", "append" (a message put in folder), "send", "body" (one
-  // opened before it is here: uids has it), "check" (folder, or, with none, every one and the accounts), or "delete",
-  // which is there to say why it failed.
+  // opened before it is here: uids has it), "check" (folder, or, with none, every one and the accounts), "search"
+  // (folder, for the messages that have query's words anywhere in them), "unsubscribe" (one click at link, which uids'
+  // message gives), or "delete", which is there to say why it failed.
   string kind = 6;
-  // What it is about: the messages under this uidvalidity. A send's is the message it answers.
+  // What it is about: the messages under this uidvalidity. A send's is the message it answers; a search's, once it is
+  // "found", the newest that it found.
   string folder = 7;
   uint32 uidvalidity = 8;
   repeated uint32 uids = 9;
@@ -218,8 +220,12 @@ message Asked {
   string draft_folder = 19;
   uint32 draft_uidvalidity = 20;
   uint32 draft_uid = 21;
-  string state = 22; // "waiting", "begun" (the server may have been asked) or "failed"
-  string why = 23;   // when it failed, for him to read
+  // "waiting", "begun" (the server may have been asked), "failed", or, of a search, "found", until the window that asked
+  // has it
+  string state = 22;
+  string why = 23; // when it failed, for him to read
+  string query = 24;
+  string link = 25;
 }
 
 // tuimail.account: how an account's mail servers were last found by the PC that fetches, keyed as the account is.

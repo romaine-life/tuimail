@@ -385,6 +385,7 @@ static void on_list_key(struct tmail_app *app, struct tui_key_event key) {
     } else if (k == tui_key_esc && app->has_search) {
         app->has_search = false;
         buf_clear(&app->search);
+        tmail_app_search_server_end(app);
         tmail_app_reload(app);
     } else if (k == tui_key_esc || is_char(key, 'h') || k == tui_key_left || k == tui_key_backspace) {
         app->focus = tmail_focus_sidebar;
@@ -459,6 +460,7 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
 // --- The prompt -----------------------------------------------------------------------------------
 
 void tmail_app_run_search(struct tmail_app *app, str query) {
+    tmail_app_search_server_end(app);
     if (query.len == 0) {
         app->has_search = false;
         buf_clear(&app->search);
@@ -472,6 +474,7 @@ void tmail_app_run_search(struct tmail_app *app, str query) {
     app->list_scroll = 0;
     tmail_app_reload(app);
     app->focus = tmail_focus_list;
+    tmail_app_search_server(app);
 }
 
 static void prompt_enter(struct tmail_app *app) {

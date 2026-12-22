@@ -445,7 +445,7 @@ enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, st
     bool timed_out = false;
     struct tmail_class class;
     struct error cause;
-    if (net_dial(host, e->port, way, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
+    if (net_dial(e->at.len > 0 ? e->at : host, e->port, way, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
         if (timed_out) {
             tmail_fail(err, TMAIL_CLASS(timeout), "%.*s didn't answer", (int)shown.len, shown.ptr);
         } else {

@@ -2,13 +2,11 @@
 // (List-Unsubscribe, RFC 2369): with one click where List-Unsubscribe-Post offers it (RFC 8058),
 // else by mail to its one address. A web page to open is left to the user, as is a link tuimail
 // won't POST to. tmail.h's section says what's checked and why.
-//
-// Not as the Rust (ORD-362): the time limit is the connection's own, then what's left of
-// TMAIL_UNSUBSCRIBE_MS for the request and its answer, where the Rust's one timeout covered both.
 #include "base/ascii.h"
 #include "tmail.h"
 
 #include <platform/core.h>
+#include <platform/ipc.h>
 
 void tmail_unsub_target_drop(struct tmail_unsub_target *t) {
     buf_drop(&t->host);
@@ -66,6 +64,19 @@ static bool unsub_named(str host) {
     return labels > 1 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
 }
 
+// Names the house and its PCs go by, or that no public site has.
+static bool unsub_of_a_house(str host) {
+    static const char *const ends[] = {"localhost", "local", "internal",      "lan",   "home",
+                                       "corp",      "home.arpa", "ts.net", "romaine.life"};
+    for (size_t i = 0; i < sizeof ends / sizeof ends[0]; i++) {
+        str end = str_from(ends[i]);
+        if (str_ends_with(host, end) && (host.len == end.len || host.ptr[host.len - end.len - 1] == '.')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool unsub_target_host(str url, str authority, struct buf *host) {
     // Browsers read '\' as '/', and '%' decoded: neither in the host.
     if (unsub_has_any(authority, STR("@\\%"))) {
@@ -85,7 +96,7 @@ static bool unsub_target_host(str url, str authority, struct buf *host) {
     ascii_to_lower(host, name);
     str h = buf_str(host);
     if (!unsub_named(h) || !tmail_valid_host(h) || unsub_has_any(h, STR(":[]")) || tmail_is_local(h) ||
-        str_ends_with(h, STR(".localhost"))) {
+        unsub_of_a_house(h)) {
         return false;
     }
     struct buf shown;
@@ -208,43 +219,121 @@ void tmail_unsub_way_drop(struct tmail_unsub_way *w) {
     buf_drop(&w->url);
 }
 
-enum status tmail_one_click(const struct tmail_unsub_target *target, struct tmail_err *err) {
-    str host = buf_str(&target->host);
-    uint64_t deadline = platform_timer_ms() + TMAIL_UNSUBSCRIBE_MS;
-    struct netclient_tls_trust *trust = nullptr;
-    if (tmail_tls_trust(STR(""), &trust, err) != status_ok) {
-        return status_failed;
+bool tmail_public_ipv4(str ip) {
+    uint32_t v = 0;
+    size_t at = 0;
+    for (unsigned part = 0; part < 4; part++) {
+        uint32_t n = 0;
+        size_t from = at;
+        while (at < ip.len && at - from < 3 && ip.ptr[at] >= '0' && ip.ptr[at] <= '9') {
+            n = (n * 10) + (uint32_t)(ip.ptr[at++] - '0');
+        }
+        bool dot = at < ip.len && ip.ptr[at] == '.';
+        if (at == from || n > 255 || dot != (part < 3)) {
+            return false;
+        }
+        at += dot;
+        v = (v << 8U) | n;
     }
-    struct tmail_endpoint e = {.host = host, .port = 443, .security = tmail_security_tls, .trust = trust};
-    struct tmail_conn *conn = nullptr;
-    if (tmail_connect(&e, tmail_way_unsubscribe, &conn, err) != status_ok) {
-        netclient_tls_trust_free(trust);
-        return status_failed;
-    }
-    uint64_t now = platform_timer_ms();
-    uint16_t status = 0;
-    enum status st = status_failed;
-    if (now >= deadline) {
-        tmail_fail(err, TMAIL_CLASS(timeout), "%.*s didn't answer in time", (int)host.len, host.ptr);
-    } else {
-        st = tmail_http_post_for_status(tmail_conn_io(conn), host, buf_str(&target->path), STR(TMAIL_ONE_CLICK),
-                                        deadline - now, &status, err);
-        if (st != status_ok && err->class.kind == tmail_class_timeout) {
-            tmail_fail(err, TMAIL_CLASS(timeout), "%.*s didn't answer in time", (int)host.len, host.ptr);
+    // What IANA keeps from the internet at large: this network, private ones, carriers' (the tailnet's), this computer,
+    // the link's, the protocols', documentation's, benchmarks', and all from multicast up.
+    static const struct {
+        uint32_t net;
+        unsigned bits;
+    } kept[] = {{0x00000000, 8},  {0x0a000000, 8},  {0x64400000, 10}, {0x7f000000, 8},  {0xa9fe0000, 16},
+                {0xac100000, 12}, {0xc0000000, 24}, {0xc0000200, 24}, {0xc0586300, 24}, {0xc0a80000, 16},
+                {0xc6120000, 15}, {0xc6336400, 24}, {0xcb007100, 24}, {0xe0000000, 3}};
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        if ((v ^ kept[i].net) >> (32 - kept[i].bits) == 0) {
+            return false;
         }
     }
-    tmail_conn_close(conn);
+    return at == ip.len;
+}
+
+// The address host is asked at: its first IPv4 one, when all of those are the internet's. Its IPv6 ones aren't used, as
+// nothing tells the house's own from others'.
+STATUS static enum status unsub_address(str host, struct buf *out, struct tmail_err *err) {
+    struct platform_buf_list found = {0};
+    enum platform_lookup_failure why = platform_lookup_other;
+    struct error e;
+    if (platform_net_lookup(host, &found, &why, &e) != status_ok) {
+        tmail_fail(err, TMAIL_CLASS(other), "%.*s can't be found: %s", (int)host.len, host.ptr, e.text);
+        platform_buf_list_drop(&found);
+        return status_failed;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < found.len; i++) {
+        str ip = buf_str(&found.items[i]);
+        if (str_find(ip, STR(":")) < ip.len) {
+            continue;
+        }
+        ok = ok && tmail_public_ipv4(ip);
+        if (out->len == 0) {
+            buf_put(out, ip);
+        }
+    }
+    platform_buf_list_drop(&found);
+    if (!ok || out->len == 0) {
+        tmail_fail(err, TMAIL_CLASS(other),
+                   ok ? "%.*s has no IPv4 address" : "%.*s isn't on the internet: its address is a private one",
+                   (int)host.len, host.ptr);
+        return status_failed;
+    }
+    return status_ok;
+}
+
+STATUS static enum status unsub_connect(str host, const struct tmail_one_click_way *way, struct tmail_conn **conn,
+                                        struct tmail_err *err) {
+    struct tmail_endpoint e = {.host = host, .port = 443, .security = tmail_security_tls};
+    struct netclient_tls_trust *trust = nullptr;
+    struct buf at;
+    buf_init(&at, alloc_heap());
+    enum status st = status_ok;
+    if (way->to != nullptr) {
+        e = *way->to;
+    } else {
+        st = unsub_address(host, &at, err);
+        st = st == status_ok ? tmail_tls_trust(STR(""), &trust, err) : st;
+        e.at = buf_str(&at);
+        e.trust = trust;
+    }
+    e.using = way->using;
+    e.ctx = way->using_ctx;
+    st = st == status_ok ? tmail_connect(&e, tmail_way_unsubscribe, conn, err) : st;
     netclient_tls_trust_free(trust);
+    buf_drop(&at);
+    return st;
+}
+
+enum status tmail_one_click(const struct tmail_unsub_target *target, const struct tmail_one_click_way *way,
+                            bool *answered, struct tmail_err *err) {
+    str host = buf_str(&target->host);
+    *answered = false;
+    struct tmail_conn *conn = nullptr;
+    if (unsub_connect(host, way, &conn, err) != status_ok) {
+        return status_failed;
+    }
+    if (!way->begin(way->begin_ctx)) {
+        tmail_fail(err, TMAIL_CLASS(other), "it can't be asked now");
+        tmail_conn_close(conn);
+        return status_failed;
+    }
+    uint16_t status = 0;
+    enum status st = tmail_http_post_for_status(tmail_conn_io(conn), host, buf_str(&target->path), STR(TMAIL_ONE_CLICK),
+                                                TMAIL_UNSUBSCRIBE_MS, &status, err);
+    tmail_conn_close(conn);
     if (st != status_ok) {
         return status_failed;
     }
+    *answered = true;
     if (status >= 200 && status <= 299) {
         return status_ok;
     }
     struct tmail_class class = tmail_class_number(tmail_class_http, status);
     if (status >= 300 && status <= 399) {
-        tmail_fail(err, class, "%.*s answered with a redirect (HTTP %u), which isn't followed", (int)host.len,
-                   host.ptr, (unsigned)status);
+        tmail_fail(err, class, "%.*s answered with a redirect (HTTP %u), which isn't followed", (int)host.len, host.ptr,
+                   (unsigned)status);
     } else {
         tmail_fail(err, class, "%.*s answered HTTP %u", (int)host.len, host.ptr, (unsigned)status);
     }

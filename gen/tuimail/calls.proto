@@ -437,7 +437,7 @@ message BringAnswer {
 
 message AsksAsk {
   string account = 1; // empty: every one's
-  bool to_make = 2;   // but those that failed
+  bool to_make = 2;   // but those that failed or were found
 }
 
 message AsksAnswer {
@@ -503,6 +503,9 @@ message SetAskedAsk {
   bool given_up = 5; // nothing follows from it
   bool copied = 6;   // send: its copy is there already
   int64 at = 7;      // Unix seconds: now
+  // "found": the messages, under this uidvalidity
+  repeated uint32 uids = 8;
+  uint32 uidvalidity = 9;
 }
 
 message SetAskedAnswer {}

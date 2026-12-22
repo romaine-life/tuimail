@@ -68,6 +68,7 @@ struct job {
 };
 static struct job jobs[2];
 static uint64_t job_again_ms = 100; // after a failure
+static struct tmail_endpoint job_lists = {.host = {"127.0.0.1", 9}, .security = tmail_security_none};
 
 static bool job_may(void *ctx, uint64_t *until_ms) {
     bool may = atomic_load(&((struct job *)ctx)->may);
@@ -84,13 +85,13 @@ static void job_begins(struct job *j, const struct lang_line *line, const struct
     *j = (struct job){.line = *line, .stop = retry_stop_new()};
     atomic_store(&j->may, true);
     // Looked at again only when told: what comes within a test is what it was told of.
-    j->f = tmail_fetch_new(&(struct tmail_fetch_options){.servers = servers,
-                                                         .line = &j->line,
-                                                         .may = job_may,
-                                                         .may_ctx = j,
-                                                         .paces = {.again_ms = job_again_ms,
-                                                                   .again_most_ms = 4 * job_again_ms,
-                                                                   .first = 2}});
+    j->f = tmail_fetch_new(&(struct tmail_fetch_options){
+        .servers = servers,
+        .line = &j->line,
+        .may = job_may,
+        .may_ctx = j,
+        .lists = &job_lists,
+        .paces = {.again_ms = job_again_ms, .again_most_ms = 4 * job_again_ms, .first = 2}});
     struct error err;
     if (platform_thread_start(job_run, j, 0, "a PC's job", &j->thread, &err) != status_ok) {
         fault("the job: %s", err.text);
@@ -286,8 +287,8 @@ TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold)
 
     // All the session kept, loaded with the job running: what is new under its own numbers, and what ix has by then
     // once, under ix's, with where the session saw it.
-    const struct archived_letter all[] = {
-        session_kept(7, 1, "INBOX"), session_kept(8, 9, "Old"), session_kept(9, 2, "Old"), session_kept(10, 3, "INBOX")};
+    const struct archived_letter all[] = {session_kept(7, 1, "INBOX"), session_kept(8, 9, "Old"),
+                                          session_kept(9, 2, "Old"), session_kept(10, 3, "INBOX")};
     CHECK_EQ(session_loaded(1, all, 4), 2U);
     CHECK_EQ(archive_len(0), 6U);
     CHECK(row(0, TMAIL_ARCHIVE_FOLDER, 9).uid == 0 && row(0, TMAIL_ARCHIVE_FOLDER, 10).uid == 0);
@@ -612,6 +613,174 @@ TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) 
     pcs_end(t);
 }
 
+// ---- a search on the server, and a list told once
+
+static void windows_go_on(struct tmail_app w[2]) {
+    tmail_app_on_tick(&w[0]);
+    tmail_app_on_tick(&w[1]);
+}
+
+TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
+    struct lang_trio *t = pcs_begin(107);
+    struct servers *s = servers_new();
+    struct made_up ports = {s->imap_port, s->smtp_port};
+    const struct tmail_fetch_servers servers = {
+        .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
+    const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
+    for (uint32_t n = 1; n <= 4; n++) {
+        (void)servers_deliver(s, "INBOX", letter(n, n == 2 ? "X-Cargo: herring\r\n" : ""));
+    }
+    struct tmail_app w[2];
+    window_begins(&w[0], 0, &ports);
+    window_begins(&w[1], 1, &ports);
+    // Asked while no PC fetches: it waits, and says why.
+    struct tmail_app_place inbox = {.account = 0};
+    buf_init(&inbox.folder, alloc_heap());
+    buf_put(&inbox.folder, STR("INBOX"));
+    tmail_app_open_place(&w[1], &inbox);
+    tmail_app_run_search(&w[1], STR("herring"));
+    SHOWS((windows_go_on(w), says(&w[1], "once a PC fetches the mail: none does now")));
+    CHECK(w[1].items.len == 0 && w[1].accounts.items[0].waiting == 0);
+
+    // The server takes its time: new mail comes, and a star is made, all the same.
+    atomic_store(&s->holds, true);
+    job_begins(&jobs[0], &lines[0], &servers);
+    SHOWS(atomic_load(&s->searches) == 1 && w[0].items.len == 4);
+    (void)servers_deliver(s, "INBOX", letter(5, ""));
+    SHOWS(shown(&w[0], 5) != nullptr);
+    const struct tmail_key five = {.account = 0, .folder = w[0].items.items[0].message.folder, .uid = 5};
+    CHECK(tmail_app_set_flag(&w[0], &five, 1, tmail_flag_flagged, true));
+    SHOWS(servers_look(s, "INBOX", 5).flagged);
+    CHECK(w[1].searching.state == tmail_searching_asked && w[1].items.len == 0);
+    atomic_store(&s->holds, false);
+    SHOWS(says(&w[1], "The server found 1 message in Inbox"));
+    CHECK(w[1].items.len == 1 && shown(&w[1], 2) != nullptr);
+
+    // Let go of before the server answers: nothing of it is left, and nothing is shown.
+    atomic_store(&s->holds, true);
+    tmail_app_run_search(&w[1], STR("pier"));
+    SHOWS(atomic_load(&s->searches) == 2);
+    press(&w[1], tui_key_code(tui_key_esc));
+    CHECK(!w[1].has_search && w[1].searching.state == tmail_searching_none);
+    atomic_store(&s->holds, false);
+    struct tmail_rec_asks_answer left = {};
+    SHOWS((on(0, &tmail_rec_asks_call, &(struct tmail_rec_asks_ask){}, &left), left.asked.len == 0));
+    SHOWS(w[1].items.len == 5);
+
+    tmail_app_drop(&w[0]);
+    tmail_app_drop(&w[1]);
+    CHECK(job_ends(&jobs[0]));
+    servers_free(s);
+    pcs_end(t);
+}
+
+#define LIST STR("https://lists.example.org/off?who=1")
+
+static bool clicks(struct tmail_app *w, str link) {
+    struct buf why;
+    buf_init(&why, A);
+    return tmail_app_click(w, 0, STR("INBOX"), 1, link, 0, 0, &why);
+}
+
+TEST(a_list_is_told_once_to_unsubscribe_him) {
+    struct lang_trio *t = pcs_begin(109);
+    struct servers *s = servers_new();
+    struct made_up ports = {s->imap_port, s->smtp_port};
+    const struct tmail_fetch_servers servers = {
+        .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
+    const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
+    job_lists.port = s->list_port;
+    (void)servers_deliver(s, "INBOX", letter(1, ""));
+    struct tmail_app w[2];
+    window_begins(&w[0], 0, &ports);
+    window_begins(&w[1], 1, &ports);
+    // Asked in both while no PC fetches: once, when one does, and both hear it.
+    CHECK(clicks(&w[1], LIST) && clicks(&w[0], LIST));
+    SHOWS(w[0].accounts.items[0].waiting == 1 && w[1].accounts.items[0].waiting == 1);
+    CHECK_EQ(atomic_load(&s->clicks), 0);
+    job_begins(&jobs[0], &lines[0], &servers);
+    SHOWS(says(&w[0], "Unsubscribed with one click") && says(&w[1], "Unsubscribed with one click"));
+    CHECK_EQ(atomic_load(&s->clicks), 1);
+    platform_mutex_lock(&s->mu);
+    EXPECT_STR_EQ(buf_str(&s->clicked),
+                  STR("POST /off?who=1 HTTP/1.1\nHost: lists.example.org\nUser-Agent: tuimail\nAccept: */*\n"
+                      "Content-Type: application/x-www-form-urlencoded\nContent-Length: 26\nConnection: close\n\n"
+                      "List-Unsubscribe=One-Click"));
+    platform_mutex_unlock(&s->mu);
+
+    // A redirect isn't followed; and while it is listed the list isn't asked again.
+    atomic_store(&s->list_says, 302);
+    CHECK(clicks(&w[1], LIST));
+    SHOWS(says(&w[1], "Not unsubscribed at lists.example.org") && says(&w[1], "isn't followed"));
+    SHOWS(tmail_app_not_done(&w[0]) == 1);
+    CHECK(!clicks(&w[0], LIST) && says(&w[0], "asked before"));
+    CHECK_EQ(atomic_load(&s->clicks), 2);
+
+    // The connection lost once it was told, or its job ended then: it may have been, and it is never told again, by
+    // this PC or the next.
+    atomic_store(&s->list_says, 0);
+    CHECK(clicks(&w[1], STR("https://lists.example.org/off?who=2")));
+    SHOWS(says(&w[1], "The list may have been told") && atomic_load(&s->clicks) == 3);
+    atomic_store(&s->list_says, 200);
+    CHECK(job_ends(&jobs[0]));
+    const uint32_t begun = asks(0, (struct tmail_rec_asked){.kind = STR("unsubscribe"),
+                                                            .link = STR("https://lists.example.org/off?who=3"),
+                                                            .state = STR("begun")});
+    job_begins(&jobs[1], &lines[1], &servers);
+    COMES(str_eq(asked(0, begun).state, STR("failed")) && servers_has(asked(0, begun).why, "may have been told"));
+
+    // The link is somebody else's words: none of the house's, a PC's, or without TLS is asked.
+    static const char *const never[] = {"https://192.168.1.5/off",
+                                        "https://127.0.0.1/off",
+                                        "https://nas.home.romaine.life/off",
+                                        "https://upstairspc/off",
+                                        "https://box.tail1.ts.net/off",
+                                        "http://lists.example.org/off",
+                                        "https://lists.example.org:8443/off",
+                                        "https://me@lists.example.org/off",
+                                        "https://localhost/off",
+                                        "https://[::1]/off"};
+    for (size_t i = 0; i < sizeof never / sizeof never[0]; i++) {
+        const uint32_t id = asks(0, (struct tmail_rec_asked){.kind = STR("unsubscribe"), .link = str_from(never[i])});
+        COMES(str_eq(asked(0, id).state, STR("failed")) && servers_has(asked(0, id).why, "isn't one tuimail asks"));
+    }
+    CHECK_EQ(atomic_load(&s->clicks), 3);
+
+    tmail_app_drop(&w[0]);
+    tmail_app_drop(&w[1]);
+    CHECK(job_ends(&jobs[1]));
+    servers_free(s);
+    pcs_end(t);
+}
+
+TEST(a_lists_site_is_asked_at_the_internets_addresses_alone) {
+    static const char *const no[] = {"10.1.2.3",
+                                     "172.16.0.1",
+                                     "172.31.255.255",
+                                     "192.168.1.1",
+                                     "127.0.0.1",
+                                     "0.0.0.0",
+                                     "169.254.1.1",
+                                     "100.64.0.1",
+                                     "100.127.9.9",
+                                     "224.0.0.1",
+                                     "255.255.255.255",
+                                     "198.18.0.1",
+                                     "::1",
+                                     "8.8.8",
+                                     "8.8.8.8.8",
+                                     "8.8.8.300",
+                                     ""};
+    for (size_t i = 0; i < sizeof no / sizeof no[0]; i++) {
+        EXPECT(!tmail_public_ipv4(str_from(no[i])));
+    }
+    static const char *const yes[] = {"8.8.8.8",     "172.15.0.1",  "172.32.0.1",
+                                      "100.128.0.1", "192.167.1.1", "223.255.255.1"};
+    for (size_t i = 0; i < sizeof yes / sizeof yes[0]; i++) {
+        EXPECT(tmail_public_ipv4(str_from(yes[i])));
+    }
+}
+
 // ---- signed in again
 
 static struct tmail_credentials *signs_in; // the account's, for the test to give it its password
@@ -676,11 +845,9 @@ TEST(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
     const struct lang_line line = pcs_store(&pcs[0]).line;
     job_begins(&jobs[0], &line, &servers);
     a_moment(500);
-    EXPECT(job_stops(&jobs[0]));
-    // Its thread there waits for that server's word still, and does nothing after: the server gone ends it.
+    EXPECT(job_ends(&jobs[0]));
     platform_tcp_listener_stop(&silent);
     platform_tcp_listener_close(&silent);
-    EXPECT(tmail_fetch_wait(20'000));
 
     struct servers *s = servers_new();
     ports = (struct made_up){s->imap_port, s->smtp_port};

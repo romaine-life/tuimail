@@ -423,6 +423,7 @@ struct tmail_app_unsub_result {
     struct buf outcome; // when has_outcome
     bool has_outcome;
     bool downloading;
+    bool asked; // its list, with one click, of the PC that fetches
     struct tmail_key key;
 };
 struct tmail_app_unsub_results {
@@ -463,8 +464,6 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
-    tmail_app_unsubscribed, // job, batch, n: an agent's one click, or message to a list (mailed), done (ok) or
-                            // why not (error)
     tmail_app_drafted,      // job: a reply, forward or saved draft to write, for account (its id):
                             // draft (has_draft; else it couldn't be read), compose_kind, replying,
                             // draft_of
@@ -651,6 +650,24 @@ struct tmail_jobs {
     size_t cap;
 };
 
+// The server's part of the search: the folder's whole messages, which the PC that fetches looks through.
+enum tmail_searching_state : uint8_t {
+    tmail_searching_none,
+    tmail_searching_asked,
+    tmail_searching_found, // uids
+    tmail_searching_failed,
+};
+struct tmail_app_searching {
+    enum tmail_searching_state state;
+    size_t account;
+    uint32_t id;    // what is asked
+    uint64_t at_ms; // since when
+    bool begun;     // a PC has taken it
+    bool told;      // that it waits, and why
+    struct buf folder;
+    struct tmail_u32s uids;
+};
+
 struct tmail_app {
     struct allocator *a;
     struct tmail_store store;
@@ -690,6 +707,7 @@ struct tmail_app {
     struct tmail_items items;
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
+    struct tmail_app_searching searching; // and on the server
     struct tmail_groups tagging; // what a new tag being typed is for
     struct tmail_confirms deletes_waiting; // d's questions still to ask
     struct tmail_jobs jobs; // layouts and previews made in the background
@@ -900,6 +918,19 @@ size_t tmail_app_send(struct tmail_app *app, size_t i, struct tmail_rec_asked *r
 void tmail_app_check(struct tmail_app *app, size_t i, str folder);
 // Asks for a message whose text isn't here yet: tmail_app_body_came follows. False with why on the status line.
 bool tmail_app_want_body(struct tmail_app *app, size_t i, str folder, uint32_t uid);
+// Asks for the search in effect on the server, in the folder on screen (in no inbox of several), in place of the last.
+void tmail_app_search_server(struct tmail_app *app);
+// That is over: what is asked of it is given up.
+void tmail_app_search_server_end(struct tmail_app *app);
+// How it is doing, for the list's title ("searching the server"), and with why it waits or what follows; nothing when
+// it isn't, or is done.
+void tmail_app_searching_said(const struct tmail_app *app, bool why, struct buf *out);
+// Says on the status line, once, that it waits and why.
+void tmail_app_searching_look(struct tmail_app *app);
+// Asks the list link names, once, to unsubscribe him, for message uid of folder: tmail_app_agent_clicked follows for
+// batch's nth. False with why.
+bool tmail_app_click(struct tmail_app *app, size_t i, str folder, uint32_t uid, str link, uint64_t batch, size_t n,
+                     struct buf *why);
 // It is here (bytes), gone, or can't be had (bytes says why).
 void tmail_app_body_came(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
                          str bytes);
@@ -939,6 +970,8 @@ void tmail_app_put_elsewhere(struct tmail_app *app, size_t i, const struct tmail
                              const struct tmail_kept *draft_of);
 // An agent's message to a list, sent or not (why).
 void tmail_app_agent_mailed(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why);
+// A list asked with one click, done or not (why).
+void tmail_app_agent_clicked(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why);
 
 // How many things a server refused, in every account, that he hasn't dealt with.
 size_t tmail_app_not_done(const struct tmail_app *app);
@@ -1138,8 +1171,6 @@ void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uin
 // (tmail_app_job_done_post) when it's done, so it's joined. id from tmail_app_job_id. False when no
 // thread could be started (arg is then still the caller's).
 uint64_t tmail_app_job_id(struct tmail_app *app);
-// An agent's one click or message to a list, done or not (a tmail_app_unsubscribed event).
-void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e);
 // An agent's attachment saved, or not: said, and answered.
 void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_event *e);
 // The demo's copy of what was sent, in Sent (raw).

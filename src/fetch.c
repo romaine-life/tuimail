@@ -156,6 +156,8 @@ bool tmail_fetch_may(struct tmail_fetch_account *a) {
 
 const struct tmail_fetch_paces *tmail_fetch_paces_of(const struct tmail_fetch_account *a) { return &a->run->o.paces; }
 
+const struct tmail_endpoint *tmail_fetch_lists(const struct tmail_fetch_account *a) { return a->run->o.lists; }
+
 str tmail_fetch_pc(const struct tmail_fetch_account *a) { return buf_str(&a->run->pc); }
 
 void tmail_fetch_accounts_again(struct tmail_fetch_account *a) {
@@ -203,8 +205,7 @@ enum tmail_fetch_end tmail_fetch_failed(const struct tmail_err *err) {
 
 // ---- an account
 
-// tmail_endpoint's: each connection is known from its first moment to its last, so the account's end shuts it.
-static void account_using(void *ctx, struct tmail_conn *conn, bool up) {
+void tmail_fetch_using(void *ctx, struct tmail_conn *conn, bool up) {
     struct tmail_fetch_account *a = ctx;
     platform_mutex_lock(&a->lock);
     for (size_t i = 0; i < TMAIL_FETCH_CONNS; i++) {
@@ -244,13 +245,13 @@ static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const 
                                           .port = tmail_account_port(&a->account),
                                           .security = a->account.security,
                                           .trust = a->trust,
-                                          .using = account_using,
+                                          .using = tmail_fetch_using,
                                           .ctx = a};
     a->smtp = (struct tmail_endpoint){.host = tmail_trim(buf_str(&a->account.smtp_host)),
                                       .port = tmail_account_smtp_port(&a->account),
                                       .security = a->account.smtp_security,
                                       .trust = a->trust,
-                                      .using = account_using,
+                                      .using = tmail_fetch_using,
                                       .ctx = a};
     return a;
 }
@@ -272,6 +273,7 @@ static void account_end(struct tmail_fetch_account *a) {
 static void account_tell(struct tmail_fetch_account *a, bool asked, bool changed) {
     platform_mutex_lock(&a->lock);
     a->asked = a->asked || asked;
+    a->aside = a->aside || asked;
     a->changed = a->changed || changed;
     platform_mutex_unlock(&a->lock);
     retry_ready_tell(a->told);
@@ -308,6 +310,12 @@ static void account_inbox(void *arg) {
             (void)retry_pause(a->stop, pace.at_ms - now);
         }
     }
+    thread_end(a);
+}
+
+static void account_aside(void *arg) {
+    struct tmail_fetch_account *a = arg;
+    tmail_fetch_aside(a);
     thread_end(a);
 }
 
@@ -509,6 +517,7 @@ static void accounts_read(struct tmail_fetch_run *r, struct run_accounts *list) 
         tmail_credentials_retry(a->creds);
         platform_mutex_lock(&a->lock);
         a->now = true;
+        a->aside = true;
         platform_mutex_unlock(&a->lock);
         retry_ready_tell(a->told);
     }
@@ -517,7 +526,11 @@ static void accounts_read(struct tmail_fetch_run *r, struct run_accounts *list) 
             continue;
         }
         struct tmail_fetch_account *a = account_new(r, &now.items[k], k + 1);
+        a->aside = true;
         if (thread_start(account_run, a, "mail account")) {
+            if (!thread_start(account_aside, a, "mail aside")) {
+                platform_log(logline_level_error, STR("fetching the mail: searches and unsubscribes couldn't be started"));
+            }
             *DECL_PUSH(*list, alloc_heap()) = a;
         } else {
             account_unref(a);

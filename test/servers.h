@@ -1,6 +1,6 @@
 // A made-up account's mail servers on 127.0.0.1: IMAP (IDLE, MOVE, UIDPLUS) and SMTP, as much of them as tuimail asks,
-// their mail in memory. Each counts what was asked of it, and can be told to refuse a move or a delete, or to take a
-// message and end the connection without a word.
+// their mail in memory; and the site of a mailing list (HTTP). Each counts what was asked of it, and can be told to refuse
+// a move or a delete, to wait before it searches, or to take what it is given and end the connection without a word.
 #ifndef TMAIL_TEST_SERVERS_H
 #define TMAIL_TEST_SERVERS_H
 
@@ -33,7 +33,7 @@ struct servers_conn {
     struct servers *s;
     struct platform_stream c;
     struct platform_thread *thread;
-    bool smtp;
+    void (*run)(void *conn);
     char in[4096]; // read and not yet used
     size_t at, len;
 };
@@ -42,13 +42,16 @@ struct servers {
     struct platform_mutex mu; // guards the folders and sent
     struct servers_folder folders[SERVERS_FOLDERS];
     struct buf sent; // what SMTP took last
-    struct platform_tcp_listener imap, smtp;
-    uint16_t imap_port, smtp_port;
-    struct platform_thread *imap_thread, *smtp_thread;
+    struct buf clicked; // what the list's site was sent last
+    struct platform_tcp_listener imap, smtp, list;
+    uint16_t imap_port, smtp_port, list_port;
+    struct platform_thread *imap_thread, *smtp_thread, *list_thread;
     struct servers_conn conns[SERVERS_CONNS];
     size_t conns_len;
     atomic_uint changes; // made to the mail: what IDLE tells
-    atomic_int logins, idles, headers, bodies, stores, moves, appends, taken;
+    atomic_int logins, idles, headers, bodies, stores, moves, appends, taken, searches, clicks;
+    atomic_int list_says; // the HTTP status the list's site answers; 0: nothing, the connection ended
+    atomic_bool holds;    // a search for words waits
     atomic_bool refuses; // a move and a delete: NO
     atomic_bool cuts;    // the message taken, the connection ended
 };
@@ -248,6 +251,11 @@ static void servers_search(struct servers_folder *f, str criteria, struct buf *o
                 ids = str_slice(ids, end + 1, ids.len - end - 1);
             }
         }
+        for (str words = rest; is && (id = str_find(words, STR("TEXT \""))) < words.len;) {
+            words = str_slice(words, id + 6, words.len - id - 6);
+            size_t end = str_find(words, STR("\""));
+            is = str_find(buf_str(&m->raw), str_slice(words, 0, end)) < m->raw.len;
+        }
         if (is) {
             buf_format(out, " %u", (unsigned)m->uid);
         }
@@ -426,6 +434,12 @@ static void servers_imap(void *arg) {
                 break;
             }
         } else {
+            if (servers_has(rest, "TEXT \"")) {
+                atomic_fetch_add(&s->searches, 1);
+                while (atomic_load(&s->holds)) {
+                    platform_retry_pause_ms(10);
+                }
+            }
             platform_mutex_lock(&s->mu);
             said = servers_do(s, &at, verb, rest, &out);
             platform_mutex_unlock(&s->mu);
@@ -482,9 +496,49 @@ static void servers_smtp(void *arg) {
     buf_drop(&line);
 }
 
-// ---- both
+// ---- the list's site
 
-static void servers_accept(struct servers *s, struct platform_tcp_listener *l, bool smtp) {
+static void servers_list(void *arg) {
+    struct servers_conn *c = arg;
+    struct servers *s = c->s;
+    struct buf line, all;
+    buf_init(&line, alloc_heap());
+    buf_init(&all, alloc_heap());
+    size_t length = 0;
+    bool up = true;
+    while ((up = servers_line(c, &line, 0, nullptr)) && line.len > 0) {
+        str said = buf_str(&line);
+        size_t at = 16;
+        length = str_starts_with(said, STR("Content-Length: ")) ? servers_number(said, &at) : length;
+        buf_put(&all, said);
+        buf_put_byte(&all, '\n');
+    }
+    struct buf body;
+    buf_init(&body, alloc_heap());
+    if (up && servers_bytes(c, length, &body)) {
+        platform_mutex_lock(&s->mu);
+        buf_clear(&s->clicked);
+        buf_put(&s->clicked, buf_str(&all));
+        buf_put_byte(&s->clicked, '\n');
+        buf_put(&s->clicked, buf_str(&body));
+        platform_mutex_unlock(&s->mu);
+        atomic_fetch_add(&s->clicks, 1);
+        int status = atomic_load(&s->list_says);
+        if (status != 0) {
+            buf_clear(&line);
+            buf_format(&line, "HTTP/1.1 %d made up\r\nLocation: https://elsewhere.example.org/\r\n\r\n", status);
+            servers_say(c, buf_str(&line));
+        }
+    }
+    platform_stream_shutdown(c->c);
+    buf_drop(&body);
+    buf_drop(&all);
+    buf_drop(&line);
+}
+
+// ---- all
+
+static void servers_accept(struct servers *s, struct platform_tcp_listener *l, void (*run)(void *conn)) {
     struct platform_stream c;
     struct error err;
     while (platform_tcp_accept(l, &c, &err) == status_ok) {
@@ -493,8 +547,8 @@ static void servers_accept(struct servers *s, struct platform_tcp_listener *l, b
             fault("the made-up servers have had too many connections");
         }
         struct servers_conn *to = &s->conns[s->conns_len++];
-        *to = (struct servers_conn){.s = s, .c = c, .smtp = smtp};
-        if (platform_thread_start(smtp ? servers_smtp : servers_imap, to, 0, "made-up server", &to->thread, &err) !=
+        *to = (struct servers_conn){.s = s, .c = c, .run = run};
+        if (platform_thread_start(run, to, 0, "made-up server", &to->thread, &err) !=
             status_ok) {
             fault("the made-up server: %s", err.text);
         }
@@ -504,18 +558,25 @@ static void servers_accept(struct servers *s, struct platform_tcp_listener *l, b
 
 static void servers_imap_run(void *arg) {
     struct servers *s = arg;
-    servers_accept(s, &s->imap, false);
+    servers_accept(s, &s->imap, servers_imap);
 }
 
 static void servers_smtp_run(void *arg) {
     struct servers *s = arg;
-    servers_accept(s, &s->smtp, true);
+    servers_accept(s, &s->smtp, servers_smtp);
+}
+
+static void servers_list_run(void *arg) {
+    struct servers *s = arg;
+    servers_accept(s, &s->list, servers_list);
 }
 
 static struct servers *servers_new(void) {
     struct servers *s = ALLOC_ZEROED(alloc_heap(), struct servers, 1);
     platform_mutex_init(&s->mu);
     buf_init(&s->sent, alloc_heap());
+    buf_init(&s->clicked, alloc_heap());
+    atomic_store(&s->list_says, 200);
     static const char *const names[SERVERS_FOLDERS][2] = {
         {"INBOX", ""}, {"Sent", " \\Sent"}, {"Drafts", " \\Drafts"}, {"Trash", " \\Trash"}, {"Boat", ""}};
     for (size_t i = 0; i < SERVERS_FOLDERS; i++) {
@@ -528,6 +589,8 @@ static struct servers *servers_new(void) {
     bool in_use = false;
     if (platform_tcp_listen(0, &s->imap, &s->imap_port, &in_use, &err) != status_ok ||
         platform_tcp_listen(0, &s->smtp, &s->smtp_port, &in_use, &err) != status_ok ||
+        platform_tcp_listen(0, &s->list, &s->list_port, &in_use, &err) != status_ok ||
+        platform_thread_start(servers_list_run, s, 0, "made-up list", &s->list_thread, &err) != status_ok ||
         platform_thread_start(servers_imap_run, s, 0, "made-up IMAP", &s->imap_thread, &err) != status_ok ||
         platform_thread_start(servers_smtp_run, s, 0, "made-up SMTP", &s->smtp_thread, &err) != status_ok) {
         fault("the made-up servers: %s", err.text);
@@ -538,10 +601,13 @@ static struct servers *servers_new(void) {
 static void servers_free(struct servers *s) {
     platform_tcp_listener_stop(&s->imap);
     platform_tcp_listener_stop(&s->smtp);
+    platform_tcp_listener_stop(&s->list);
     platform_thread_join(s->imap_thread);
     platform_thread_join(s->smtp_thread);
+    platform_thread_join(s->list_thread);
     platform_tcp_listener_close(&s->imap);
     platform_tcp_listener_close(&s->smtp);
+    platform_tcp_listener_close(&s->list);
     for (size_t i = 0; i < s->conns_len; i++) {
         platform_stream_shutdown(s->conns[i].c);
         platform_thread_join(s->conns[i].thread);
@@ -553,6 +619,7 @@ static void servers_free(struct servers *s) {
         }
     }
     buf_drop(&s->sent);
+    buf_drop(&s->clicked);
     platform_mutex_finish(&s->mu);
     ALLOC_DROP(alloc_heap(), s, 1);
 }

@@ -1491,67 +1491,6 @@ static void agents_unsubscribe_done(struct tmail_app *app, uint64_t batch, size_
     agents_batch_remove(app, at);
 }
 
-// A one-click POST, sent on a thread of its own (blocking, with its own time limits), said by a tmail_app_unsubscribed
-// event.
-struct agents_unsub_job {
-    struct platform_queue *q;
-    uint64_t job;
-    uint64_t batch;
-    size_t n;
-    struct buf account; // its id
-    size_t number;      // its place in accounts.toml, for the log
-    struct tmail_unsub_target target;
-};
-
-static struct agents_unsub_job *agents_unsub_job_new(struct tmail_app *app, uint64_t batch, size_t n, size_t i) {
-    struct allocator *a = alloc_heap();
-    struct agents_unsub_job *j = ALLOC_ZEROED(a, struct agents_unsub_job, 1);
-    j->q = platform_queue_ref(app->events);
-    j->job = tmail_app_job_id(app);
-    j->batch = batch;
-    j->n = n;
-    j->number = i + 1;
-    buf_init(&j->account, a);
-    buf_put(&j->account, buf_str(&app->accounts.items[i].id));
-    buf_init(&j->target.host, a);
-    buf_init(&j->target.path, a);
-    return j;
-}
-
-static void agents_unsub_job_free(struct agents_unsub_job *j) {
-    platform_queue_unref(j->q);
-    buf_drop(&j->account);
-    tmail_unsub_target_drop(&j->target);
-    ALLOC_DROP(alloc_heap(), j, 1);
-}
-
-static void agents_unsub_run(void *arg) {
-    struct agents_unsub_job *j = arg;
-    struct tmail_err err;
-    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
-    tmail_app_event_init(e, tmail_app_unsubscribed);
-    e->job = j->job;
-    e->batch = j->batch;
-    e->n = j->n;
-    buf_put(&e->account, buf_str(&j->account));
-    e->ok = tmail_one_click(&j->target, &err) == status_ok;
-    if (!e->ok) {
-        tmail_log_failed(STR("unsubscribing"), j->number, err.class);
-        tmail_one_line(tmail_err_text(&err), 300, &e->error);
-    }
-    tmail_app_post(j->q, e);
-    agents_unsub_job_free(j);
-}
-
-static void agents_unsub_start(struct tmail_app *app, struct agents_unsub_job *j) {
-    uint64_t batch = j->batch;
-    size_t n = j->n;
-    if (!tmail_app_job_start(app, j->job, agents_unsub_run, j)) {
-        agents_unsub_job_free(j);
-        agents_unsubscribe_done(app, batch, n, false, STR("Not sent: tuimail couldn't start a thread for it"));
-    }
-}
-
 // Sends the unsubscribe message a list's mailto: asks for, from the account it came to, to that
 // one address and nobody else; a copy goes to Sent once it's sent.
 static void agents_unsubscribe_by_mail(struct tmail_app *app, uint64_t batch, size_t n, size_t i,
@@ -1656,10 +1595,19 @@ static void agents_unsubscribe_one(struct tmail_app *app, uint64_t batch, size_t
         if (app->demo) {
             agents_unsubscribe_done(app, batch, n, false, STR("The demo connects nowhere: nothing was sent"));
         } else {
-            struct agents_unsub_job *j = agents_unsub_job_new(app, batch, n, i);
-            buf_put(&j->target.host, buf_str(&way.target.host));
-            buf_put(&j->target.path, buf_str(&way.target.path));
-            agents_unsub_start(app, j);
+            struct buf link, why;
+            buf_init(&link, app->a);
+            buf_init(&why, app->a);
+            buf_format(&link, "https://%.*s%.*s", (int)way.target.host.len, way.target.host.ptr,
+                       (int)way.target.path.len, way.target.path.ptr);
+            result->asked = true;
+            if (!tmail_app_click(app, i, buf_str(&result->key.folder), result->key.uid, buf_str(&link), batch, n,
+                                 &why)) {
+                buf_format(&outcome, "Not unsubscribed: %.*s", (int)why.len, why.ptr);
+                agents_unsubscribe_done(app, batch, n, false, buf_str(&outcome));
+            }
+            buf_drop(&why);
+            buf_drop(&link);
         }
         break;
     case tmail_unsub_email:
@@ -1817,7 +1765,7 @@ static void agents_unsubscribes_late(struct tmail_app *app) {
     struct agents_late {
         uint64_t batch;
         size_t n;
-        bool downloading;
+        bool downloading, asked;
     };
     struct agents_late *late = ALLOC(app->a, struct agents_late, count);
     size_t len = 0;
@@ -1828,7 +1776,8 @@ static void agents_unsubscribes_late(struct tmail_app *app) {
         for (size_t n = 0; n < u->results.len; n++) {
             bool downloading = u->results.items[n].downloading && age >= TMAIL_AGENT_READ_WAIT_MS;
             if (downloading || age >= (uint64_t)TMAIL_AGENT_ASK_FOR_MS) {
-                late[len++] = (struct agents_late){.batch = u->batch, .n = n, .downloading = downloading};
+                late[len++] = (struct agents_late){
+                    .batch = u->batch, .n = n, .downloading = downloading, .asked = u->results.items[n].asked};
             }
         }
     }
@@ -1838,22 +1787,25 @@ static void agents_unsubscribes_late(struct tmail_app *app) {
                 agents_unsubscribe_done(app, late[k].batch, late[k].n, false,
                                         STR("The message didn't download in time: tuimail may be offline"));
             } else if (pass == 1) {
-                agents_unsubscribe_done(app, late[k].batch, late[k].n, false, STR("It didn't finish in time"));
+                agents_unsubscribe_done(app, late[k].batch, late[k].n, false,
+                                        late[k].asked ? STR("It waits for the PC that fetches the mail, and is done once "
+                                                            "when one does: don't ask again")
+                                                      : STR("It didn't finish in time"));
             }
         }
     }
     ALLOC_DROP(app->a, late, count);
 }
 
-void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e) {
+void tmail_app_agent_clicked(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why) {
     struct buf outcome;
     buf_init(&outcome, app->a);
-    if (e->ok) {
+    if (ok) {
         buf_put(&outcome, STR("Unsubscribed with one click"));
     } else {
-        buf_format(&outcome, "Not unsubscribed: %.*s", (int)e->error.len, e->error.ptr);
+        buf_format(&outcome, "Not unsubscribed: %.*s", (int)why.len, why.ptr);
     }
-    agents_unsubscribe_done(app, e->batch, e->n, e->ok, buf_str(&outcome));
+    agents_unsubscribe_done(app, batch, n, ok, buf_str(&outcome));
     buf_drop(&outcome);
 }
 

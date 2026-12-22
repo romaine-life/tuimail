@@ -34,10 +34,10 @@ struct tmail_fetch_folders {
     size_t cap;
 };
 
-#define TMAIL_FETCH_CONNS 4
+#define TMAIL_FETCH_CONNS 5
 
-// An account being fetched: a thread of its own for all but the inbox's wait (IDLE), which has another. Counted by them
-// and by the run.
+// An account being fetched: a thread of its own for all but the inbox's wait (IDLE), and what may take a server long and
+// mustn't hold the rest up (fetch_aside.c), which have another each. Counted by them and by the run.
 struct tmail_fetch_account {
     _Atomic size_t refs;
     struct tmail_fetch_run *run;
@@ -53,6 +53,7 @@ struct tmail_fetch_account {
     bool asked;   // what was asked may have changed
     bool changed; // the inbox did
     bool now;     // it is tried again at once
+    bool aside;   // as asked, for the thread aside
     struct tmail_conn *conns[TMAIL_FETCH_CONNS];
     // The thread's own from here on.
     struct tmail_store store;
@@ -76,6 +77,8 @@ bool tmail_fetch_ended(struct tmail_fetch_account *a);
 // Whether the servers may still be asked for a change: this PC has the job, and it isn't ending.
 bool tmail_fetch_may(struct tmail_fetch_account *a);
 const struct tmail_fetch_paces *tmail_fetch_paces_of(const struct tmail_fetch_account *a);
+// Where one-click unsubscribes go in a test; nullptr: to each list's site.
+const struct tmail_endpoint *tmail_fetch_lists(const struct tmail_fetch_account *a);
 // This PC's name.
 str tmail_fetch_pc(const struct tmail_fetch_account *a);
 // The accounts are read again: one was added, taken away or changed.
@@ -83,6 +86,9 @@ void tmail_fetch_accounts_again(struct tmail_fetch_account *a);
 // ix.log's line of a failure: what was being done and what class of failure it was, never the server's words or whose
 // mail.
 void tmail_fetch_log(const struct tmail_fetch_account *a, str what, struct tmail_class class);
+// tmail_endpoint's, ctx the account: each connection is known from its first moment to its last, so the account's end
+// shuts it.
+void tmail_fetch_using(void *ctx, struct tmail_conn *conn, bool up);
 // Now, in Unix seconds.
 int64_t tmail_fetch_now(void);
 // The folder of this name; nullptr when the server has none.
@@ -106,6 +112,9 @@ enum tmail_fetch_end tmail_fetch_archive(struct tmail_fetch_account *a);
 // it isn't empty after, says why it can't be.
 enum tmail_fetch_end tmail_fetch_body(struct tmail_fetch_account *a, str folder, uint32_t uidvalidity, uint32_t uid,
                                       struct buf *why);
+// Headers put, however far what is kept of folder goes.
+STATUS enum status tmail_fetch_put(struct tmail_fetch_account *a, str folder, const struct tmail_header *headers,
+                                   size_t n);
 // The messages gone from folder on the server.
 STATUS enum status tmail_fetch_gone(struct tmail_fetch_account *a, str folder, const uint32_t *uids, size_t n);
 void tmail_fetch_folders_drop(struct tmail_fetch_folders *list);
@@ -114,5 +123,13 @@ void tmail_fetch_folders_drop(struct tmail_fetch_folders *list);
 
 // Makes what is asked of the account's servers, all of it, in order.
 enum tmail_fetch_end tmail_fetch_asked(struct tmail_fetch_account *a);
+
+// ---- what holds none of that up (fetch_aside.c)
+
+struct tmail_rec_asked;
+// Whether r is made there: a search on the server, or a list's one-click unsubscribe.
+bool tmail_fetch_is_aside(const struct tmail_rec_asked *r);
+// Makes those, until the account ends.
+void tmail_fetch_aside(struct tmail_fetch_account *a);
 
 #endif

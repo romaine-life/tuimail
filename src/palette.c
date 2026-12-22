@@ -14,7 +14,7 @@
 
 // Every command, in the order the `?` list shows them.
 const struct tmail_command tmail_commands[] = {
-    {.group = STR("mail"), .name = STR("search"), .keys = STR(""), .what = STR("search this folder; tag:work searches a tag"), .at = tmail_where_main, .run = tmail_command_search},
+    {.group = STR("mail"), .name = STR("search"), .keys = STR(""), .what = STR("search here and the server's folder; tag:work searches a tag"), .at = tmail_where_main, .run = tmail_command_search},
     {.group = STR("mail"), .name = STR("search the archive"), .keys = STR(""), .what = STR("every message kept for good, deleted ones too, but bulk mail; word* for a word's start"), .at = tmail_where_main, .run = tmail_command_search_archive},
     {.group = STR("mail"), .name = STR("write a message"), .keys = STR("c"), .what = STR("write a new message"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('c')}, .n = 1},
     {.group = STR("mail"), .name = STR("reply"), .keys = STR("r"), .what = STR("reply to the sender"), .at = tmail_where_message, .run = tmail_command_keys, .presses = {CMD_KEY('r')}, .n = 1},

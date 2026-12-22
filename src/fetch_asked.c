@@ -446,6 +446,9 @@ enum tmail_fetch_end tmail_fetch_asked(struct tmail_fetch_account *a) {
     bool did = false;
     for (size_t i = 0; end == tmail_fetch_more && i < got.asked.len; i++) {
         const struct tmail_rec_asked *r = &got.asked.items[i];
+        if (tmail_fetch_is_aside(r)) {
+            continue;
+        }
         end = tmail_fetch_may(a) ? asked_one(a, r) : tmail_fetch_home;
         if (end == tmail_fetch_lost && !tmail_fetch_ended(a) && asked_given_up(a, r->id)) {
             str why = asked_is(r, "send") ? ASKED_UNSURE : STR("The connection was lost over it three times: given up");

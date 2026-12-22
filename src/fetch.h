@@ -9,6 +9,7 @@
 // same change, and it goes on from there. What was asked is made once: a flag, a move or a delete made twice is the
 // same, a message put in a folder is looked for by its Message-ID before it is put again, and a message being sent when
 // the job ended is never sent again by itself (fetch_asked.c).
+// A search of the server's folders is made again; a one-click unsubscribe never is (fetch_aside.c).
 //
 // The server is right about what mail there is; the database about what is still asked of it. So the job and any other
 // program at the same mailboxes see each other's changes there, and neither knows of the other.
@@ -49,14 +50,16 @@ struct tmail_fetch_options {
     bool (*may)(void *ctx, uint64_t *until_ms);
     void *may_ctx;
     struct tmail_fetch_paces paces;
+    // A test's: where every one-click unsubscribe goes, in place of its list's site. nullptr: to the site.
+    const struct tmail_endpoint *lists;
 };
 
 struct tmail_fetch;
 // options are copied; what they point at lives as long as any thread of it (tmail_fetch_wait).
 struct tmail_fetch *tmail_fetch_new(const struct tmail_fetch_options *options);
 // The job: fetches until stop is stopped, and returns well within HOUSE_BACKEND_JOB_END_MS of it, its connections shut.
-// A thread of it that waits for a name, for a server to take a connection or, once it has, to say a word, or for a token
-// may end later (a minute at most): it does nothing more then.
+// A thread of it that waits for a name, for a server to take a connection, or for a token may end later (a minute at
+// most): it does nothing more then.
 void tmail_fetch_run(void *fetch, struct retry_stop *stop);
 void tmail_fetch_free(struct tmail_fetch *f);
 // Waits up to ms for every thread of every one run here to end: whether they have.

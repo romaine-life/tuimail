@@ -1262,6 +1262,7 @@ enum status tmail_rec_search_archive_on(struct house_node *node, struct allocato
 
 #define BE_WAITING STR("waiting")
 #define BE_FAILED STR("failed")
+#define BE_FOUND STR("found")
 
 struct be_askeds {
     struct allocator *a;
@@ -1277,7 +1278,7 @@ static bool be_asked(void *ctx, str key, uint64_t version, const struct tmail_re
     if (!str_starts_with(key, l->prefix)) {
         return false;
     }
-    if (l->to_make && str_eq(r->state, BE_FAILED)) {
+    if (l->to_make && (str_eq(r->state, BE_FAILED) || str_eq(r->state, BE_FOUND))) {
         return true;
     }
     if (l->out->asked.len == BE_ASKED || l->bytes >= BE_GIVES) {
@@ -1286,7 +1287,7 @@ static bool be_asked(void *ctx, str key, uint64_t version, const struct tmail_re
     }
     const struct tmail_rec_asked *kept = lang_copy(l->a, &tmail_rec_asked_desc, r);
     *(struct tmail_rec_asked *)lang_list_push(l->a, &tmail_rec_asked_desc, &l->out->asked) = *kept;
-    l->bytes += 300 + (r->uids.len * 10) + (r->moved.len * 80) + (r->recipients.len * 40);
+    l->bytes += 300 + r->link.len + (r->uids.len * 10) + (r->moved.len * 80) + (r->recipients.len * 40);
     return true;
 }
 
@@ -1408,6 +1409,32 @@ STATUS static enum status be_asked_shown(struct house_node *node, struct lang_wr
     return status_ok;
 }
 
+// A list is asked once to unsubscribe him at a link: *id is the one that asks it already, 0 for none. While one that
+// failed is still listed it isn't asked again: it may have been told.
+STATUS static enum status be_unsubscribing(struct house_node *node, struct allocator *a, const struct tmail_rec_asked *in,
+                                           uint32_t *id, struct error *err) {
+    struct tmail_rec_asks_answer all = {};
+    if (in->link.len == 0) {
+        error_set(err, "the list's link is given");
+        return status_failed;
+    }
+    if (be_asked_of(node, a, in->account, false, &all, err) != status_ok) {
+        return status_failed;
+    }
+    for (size_t i = 0; i < all.asked.len; i++) {
+        const struct tmail_rec_asked *r = &all.asked.items[i];
+        if (!str_eq(r->kind, in->kind) || !str_eq(r->link, in->link)) {
+            continue;
+        }
+        if (str_eq(r->state, BE_FAILED)) {
+            error_set(err, "it was asked before, and may have been done: E lists it, and it can be taken off there first");
+            return status_failed;
+        }
+        *id = r->id;
+    }
+    return status_ok;
+}
+
 enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                              const struct tmail_rec_ask_ask *in, struct tmail_rec_ask_answer *out, struct error *err) {
     if (in->asked == nullptr || in->asked->account.len == 0 || in->asked->kind.len == 0) {
@@ -1420,6 +1447,14 @@ enum status tmail_rec_ask_on(struct house_node *node, struct lang_writing *w, st
     }
     struct tmail_rec_asked r = *in->asked;
     str folder = STR(TMAIL_ASKED_FOLDER);
+    if (str_eq(r.kind, STR("unsubscribe"))) {
+        if (be_unsubscribing(node, a, &r, &out->id, err) != status_ok) {
+            return status_failed;
+        }
+        if (out->id != 0) {
+            return status_ok;
+        }
+    }
     if (r.id == 0) {
         struct tmail_rec_next_uid_answer got = {};
         if (tmail_rec_next_uid_on(node, w, a, &(struct tmail_rec_next_uid_ask){.account = r.account, .folder = folder},
@@ -1492,6 +1527,10 @@ enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing 
     if (in->state.len > 0) {
         r.state = in->state;
         r.why = in->why;
+        if (str_eq(r.state, BE_FOUND)) {
+            r.uids = in->uids;
+            r.uidvalidity = in->uidvalidity;
+        }
         return tmail_rec_asked_put_in(w, key, &r, &version, err);
     }
     if (!in->given_up && be_asked_follows(node, w, a, &r, in->at, err) != status_ok) {

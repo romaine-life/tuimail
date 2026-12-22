@@ -80,6 +80,10 @@ STATUS static enum status mail_put(struct tmail_fetch_account *a, str folder, co
     return st;
 }
 
+enum status tmail_fetch_put(struct tmail_fetch_account *a, str folder, const struct tmail_header *headers, size_t n) {
+    return mail_put(a, folder, headers, nullptr, n, nullptr);
+}
+
 enum status tmail_fetch_gone(struct tmail_fetch_account *a, str folder, const uint32_t *uids, size_t n) {
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < n;) {

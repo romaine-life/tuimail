@@ -592,6 +592,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     app->place.all_inboxes = true;
     buf_init(&app->place.folder, a);
     buf_init(&app->search, a);
+    buf_init(&app->searching.folder, a);
+    app->searching.uids.a = a;
     buf_init(&app->status.text, a);
     tmail_change_init(&app->change, a);
     app->confirm_at = platform_timer_ms();
@@ -690,6 +692,8 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_items_drop(&app->items);
     tmail_keys_drop(&app->marked);
     buf_drop(&app->search);
+    buf_drop(&app->searching.folder);
+    tmail_u32s_drop(&app->searching.uids);
     tmail_app_reader_close(app);
     tmail_app_prompt_close(app);
     tmail_groups_drop(&app->tagging);
@@ -777,6 +781,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
+    tmail_app_searching_look(app);
     tmail_app_follow_place(app); // the list may have been scrolled
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
     // refused has been answered.
@@ -979,10 +984,6 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         break;
     case tmail_app_job_done:
         job_join(app, e->job);
-        break;
-    case tmail_app_unsubscribed:
-        job_join(app, e->job);
-        tmail_app_on_unsubscribed(app, e);
         break;
     case tmail_app_drafted:
         job_join(app, e->job);

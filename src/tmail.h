@@ -1430,6 +1430,10 @@ STATUS enum status tmail_imap_append(struct tmail_imap *im, str folder, str raw,
                                      struct tmail_err *err);
 // Makes a folder (Sent or Drafts, where the server has none).
 STATUS enum status tmail_imap_create(struct tmail_imap *im, str folder, struct tmail_err *err);
+// SEARCH criteria for messages whose headers or text have every word of query (at most 8), and the
+// tag of every tag: word. Words are quoted; CHARSET UTF-8 is asked for when needed. Appended;
+// false when query has no words.
+bool tmail_imap_search_criteria(str query, struct buf *out);
 // Waits (IDLE) for the selected folder to change, at most limit_ms: *changed if it did.
 STATUS enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *changed, struct tmail_err *err);
 
@@ -1908,13 +1912,14 @@ bool tmail_mailto_draft(str link, struct tmail_draft *out, struct allocator *a);
 //
 // The way a message's List-Unsubscribe says (RFC 2369): one click where List-Unsubscribe-Post
 // offers it (RFC 8058: a POST of TMAIL_ONE_CLICK to the https link, nothing else sent, nothing
-// followed), else mail to its one address. A web page to open is left to the user, as is a link
+// followed), made by the PC that fetches the mail, once (fetch_aside.c); else mail to its one address. A web page to open is left to the user, as is a link
 // tuimail won't POST to. Everything here is the sender's: the link's host must be a name on the
-// public internet, on port 443, the same site tmail_link_host shows; the address one address.
+// public internet, on port 443, the same site tmail_link_host shows, and no address it has may be of a
+// house or a PC (it is dialed at the one that was looked at); the address one address.
 // DKIM isn't checked: a forged header gets at most one POST of TMAIL_ONE_CLICK, with nothing of
 // the user's in it, to a public https site.
 
-// How long a one-click unsubscribe may take, connecting included.
+// How long a list's site has to answer a one-click unsubscribe, once it is connected to.
 #define TMAIL_UNSUBSCRIBE_MS 30000
 
 // Where a one-click POST goes: a host name and the path with its query.
@@ -1955,9 +1960,20 @@ bool tmail_one_click_target(str url, struct tmail_unsub_target *out, struct allo
 bool tmail_unsubscribe_email(str link, struct tmail_draft *draft, struct buf *address, struct allocator *a);
 // The domain of an address, all that's said of it, in ASCII lower case; appended.
 void tmail_unsubscribe_domain(str address, struct buf *out);
-// Unsubscribes with one click: TMAIL_ONE_CLICK POSTed to target over TLS within
-// TMAIL_UNSUBSCRIBE_MS. Done if the site answers 2xx; a redirect isn't followed.
-STATUS enum status tmail_one_click(const struct tmail_unsub_target *target, struct tmail_err *err);
+// Whether ip is an IPv4 address of the internet at large: not a private network's, the tailnet's, this computer's, nor
+// any other IANA keeps.
+bool tmail_public_ipv4(str ip);
+struct tmail_one_click_way {
+    const struct tmail_endpoint *to; // a test's server in the site's place; nullptr: the site
+    bool (*begin)(void *ctx);        // connected, and nothing said yet: whether to go on
+    void *begin_ctx;
+    void (*using)(void *ctx, struct tmail_conn *conn, bool up); // tmail_endpoint's
+    void *using_ctx;
+};
+// Unsubscribes with one click: TMAIL_ONE_CLICK POSTed to target over TLS. Done if the site answers 2xx; a redirect isn't
+// followed. *answered says whether it answered: when it didn't after begin said to go on, it may have been told.
+STATUS enum status tmail_one_click(const struct tmail_unsub_target *target, const struct tmail_one_click_way *way,
+                                   bool *answered, struct tmail_err *err);
 
 // --- Notifications (notify.c) ----------------------------------------------------------------------------
 

@@ -17,6 +17,12 @@
 #define ASKS_PAGE 200U
 // The most new messages told of at once, one by one.
 #define ASKS_ANNOUNCED 20U
+// A PC that fetches takes a search up at once: after this long without one, none does. And one taken up is over, or
+// its PC gone, after this long.
+#define ASKS_TAKEN_MS 5000U
+#define ASKS_SEARCHED_MS 90000U
+// What a search found is taken off by this PC's next window when the one that asked is gone so many seconds.
+#define ASKS_LEFT 600
 #define ASKS_NOT_DONE STR(" \xC2\xB7 E lists what wasn't done")
 
 // Something asked here whose end this window waits for.
@@ -25,6 +31,8 @@ enum asks_kind : uint8_t {
     asks_send,
     asks_draft,
     asks_unsubscribe,
+    asks_click,
+    asks_search,
 };
 struct asks_mine {
     enum asks_kind kind;
@@ -105,6 +113,7 @@ void tmail_app_follow(struct tmail_app *app) {
                                        &(struct tmail_rec_folders_ask){.account = buf_str(&app->accounts.items[i].id)});
     }
     tmail_app_follow_place(app);
+    tmail_app_search_server(app); // one that was on when the last window ended
 }
 
 void tmail_app_follow_end(struct tmail_app *app) {
@@ -112,6 +121,7 @@ void tmail_app_follow_end(struct tmail_app *app) {
     if (s == nullptr) {
         return;
     }
+    tmail_app_search_server_end(app);
     lang_follow_end(s->asked);
     lang_follow_end(s->accounts);
     for (size_t i = 0; i < s->len; i++) {
@@ -161,8 +171,12 @@ static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r,
 
 static bool asks_is(const struct tmail_rec_asked *r, const char *kind) { return str_eq(r->kind, str_from(kind)); }
 
+static bool asks_failed(const struct tmail_rec_asked *r) { return str_eq(r->state, STR("failed")); }
+
 // Whether it changes something on the server, and not only fetches from it.
-static bool asks_changes(const struct tmail_rec_asked *r) { return !asks_is(r, "body") && !asks_is(r, "check"); }
+static bool asks_changes(const struct tmail_rec_asked *r) {
+    return !asks_is(r, "body") && !asks_is(r, "check") && !asks_is(r, "search");
+}
 
 size_t tmail_app_send(struct tmail_app *app, size_t i, struct tmail_rec_asked *r) {
     size_t all = r->uids.len + r->moved.len;
@@ -253,6 +267,158 @@ static bool asks_give_up(struct tmail_app *app, str account, uint32_t id) {
         tmail_app_errorf(app, "Still listed: %s", e.text);
     }
     return ok;
+}
+
+// ---- a search on the server
+
+void tmail_app_search_server_end(struct tmail_app *app) {
+    struct tmail_app_searching *s = &app->searching;
+    if (s->state == tmail_searching_asked && app->asks != nullptr) {
+        for (size_t k = 0; k < app->asks->mine.len; k++) {
+            struct asks_mine *m = &app->asks->mine.items[k];
+            if (m->kind == asks_search && m->id == s->id && m->account == s->account) {
+                buf_drop(&m->folder);
+                app->asks->mine.items[k] = app->asks->mine.items[--app->asks->mine.len];
+                break;
+            }
+        }
+        (void)asks_give_up(app, buf_str(&app->accounts.items[s->account].id), s->id);
+    }
+    s->state = tmail_searching_none;
+    s->uids.len = 0;
+}
+
+void tmail_app_search_server(struct tmail_app *app) {
+    struct tmail_app_searching *s = &app->searching;
+    tmail_app_search_server_end(app);
+    if (!app->has_search || app->demo || app->place.all_inboxes || app->place.account >= app->accounts.len) {
+        return;
+    }
+    size_t i = app->place.account;
+    str folder = buf_str(&app->place.folder);
+    struct tmail_rec_asked r = {.kind = STR("search"), .folder = folder, .query = buf_str(&app->search)};
+    if (app->sent.sent != nullptr) {
+        app->sent.sent(app->sent.self, i, &r);
+    }
+    uint32_t id = 0;
+    if (app->asks == nullptr || !asks_put(app, i, &r, &id)) {
+        return;
+    }
+    s->state = tmail_searching_asked;
+    s->account = i;
+    s->id = id;
+    s->at_ms = platform_timer_ms();
+    s->begun = s->told = false;
+    buf_clear(&s->folder);
+    buf_put(&s->folder, folder);
+    (void)asks_mine_new(app, asks_search, i, id);
+}
+
+// Whether no PC fetches, as far as can be told: none has taken the search, or it was taken long ago.
+static bool asks_nobody(const struct tmail_app_searching *s) {
+    return platform_timer_ms() - s->at_ms >= (s->begun ? ASKS_SEARCHED_MS : ASKS_TAKEN_MS);
+}
+
+static bool asks_offline(const struct tmail_app *app) {
+    enum tmail_state_kind kind = app->accounts.items[app->searching.account].state.kind;
+    return kind == tmail_state_offline || kind == tmail_state_need_password;
+}
+
+void tmail_app_searching_look(struct tmail_app *app) {
+    struct tmail_app_searching *s = &app->searching;
+    if (s->state != tmail_searching_asked || s->told || !(asks_offline(app) || asks_nobody(s))) {
+        return;
+    }
+    s->told = true;
+    struct buf said;
+    buf_init(&said, app->a);
+    tmail_app_searching_said(app, true, &said);
+    tmail_app_info(app, buf_str(&said));
+    buf_drop(&said);
+}
+
+void tmail_app_searching_said(const struct tmail_app *app, bool why, struct buf *out) {
+    const struct tmail_app_searching *s = &app->searching;
+    if (s->state != tmail_searching_asked) {
+        return;
+    }
+    const struct tmail_state *state = &app->accounts.items[s->account].state;
+    bool offline = asks_offline(app), nobody = asks_nobody(s);
+    if (!why) {
+        buf_put(out, offline || nobody ? STR(" · the server's wait") : STR(" · searching the server"));
+        return;
+    }
+    if (state->kind == tmail_state_need_password) {
+        buf_put(out, STR("The server is searched once you have signed in: P on the account's row."));
+    } else if (offline) {
+        buf_put(out, STR("The server is searched once it can be reached: "));
+        tmail_one_line(buf_str(&state->why), 200, out);
+    } else if (nobody) {
+        buf_put(out, STR("The server is searched once a PC fetches the mail: none does now."));
+    } else {
+        buf_put(out, STR("The server looks through whole messages…"));
+    }
+}
+
+// The server's search is over: found, failed with why, or, as r is nullptr, taken off by another window.
+static void asks_searched(struct tmail_app *app, const struct asks_mine *m, const struct tmail_rec_asked *r) {
+    struct tmail_app_searching *s = &app->searching;
+    if (s->state != tmail_searching_asked || s->id != m->id || s->account != m->account) {
+        return;
+    }
+    s->state = tmail_searching_none;
+    if (r == nullptr) {
+        return;
+    }
+    struct buf name;
+    buf_init(&name, app->a);
+    tmail_app_folder_name(app, s->account, buf_str(&s->folder), &name);
+    if (asks_failed(r)) {
+        s->state = tmail_searching_failed;
+        struct buf why;
+        buf_init(&why, app->a);
+        tmail_one_line(r->why, 300, &why);
+        tmail_app_errorf(app, "The server didn't search %.*s: %.*s", (int)name.len, name.ptr, (int)why.len, why.ptr);
+        buf_drop(&why);
+    } else {
+        s->state = tmail_searching_found;
+        for (size_t k = 0; k < r->uids.len; k++) {
+            *DECL_PUSH(s->uids, app->a) = r->uids.items[k];
+        }
+        tmail_app_reload(app);
+        struct buf said;
+        buf_init(&said, app->a);
+        tmail_plural(r->uids.len, STR("message"), &said);
+        tmail_app_infof(app, "The server found %.*s in %.*s", (int)said.len, said.ptr, (int)name.len, name.ptr);
+        buf_drop(&said);
+    }
+    buf_drop(&name);
+    (void)asks_give_up(app, buf_str(&app->accounts.items[m->account].id), m->id);
+}
+
+// ---- a list's one click
+
+bool tmail_app_click(struct tmail_app *app, size_t i, str folder, uint32_t uid, str link, uint64_t batch, size_t n,
+                     struct buf *why) {
+    struct tmail_rec_asked r = {.kind = STR("unsubscribe"),
+                                .folder = folder,
+                                .uidvalidity = tmail_app_uidvalidity(app, i, folder),
+                                .uids = {&uid, 1},
+                                .link = link};
+    uint32_t id = 0;
+    if (app->asks == nullptr) {
+        return tmail_app_send(app, i, &r) > 0;
+    }
+    if (!asks_put(app, i, &r, &id)) {
+        str said = buf_str(&app->status.text);
+        size_t from = str_starts_with(said, STR("Not done: ")) ? 10 : 0;
+        buf_put(why, str_slice(said, from, said.len - from));
+        return false;
+    }
+    struct asks_mine *m = asks_mine_new(app, asks_click, i, id);
+    m->batch = batch;
+    m->n = n;
+    return true;
 }
 
 // ---- a message to send, or to put in a folder
@@ -469,10 +635,10 @@ static const struct tmail_rec_asked *asks_row(const struct tmail_app *app, size_
     return nullptr;
 }
 
-static bool asks_failed(const struct tmail_rec_asked *r) { return str_eq(r->state, STR("failed")); }
-
-// One he is to know of; a message that couldn't be fetched is said where it was opened.
-static bool asks_refused(const struct tmail_rec_asked *r) { return asks_failed(r) && !asks_is(r, "body"); }
+// One he is to know of; a message that couldn't be fetched, and a search, are said where they were asked.
+static bool asks_refused(const struct tmail_rec_asked *r) {
+    return asks_failed(r) && !asks_is(r, "body") && !asks_is(r, "search");
+}
 
 size_t tmail_app_not_done(const struct tmail_app *app) {
     size_t n = 0;
@@ -518,6 +684,14 @@ static void asks_describe(const struct tmail_app *app, size_t i, const struct tm
         buf_format(out, "Not moved%s to %.*s", asks_is(r, "move") ? "" : " back", (int)to.len, to.ptr);
     } else if (asks_is(r, "delete")) {
         buf_put(out, STR("Not deleted"));
+    } else if (asks_is(r, "unsubscribe")) {
+        buf_put(out, STR("Not unsubscribed"));
+        struct tmail_unsub_target target;
+        if (tmail_one_click_target(r->link, &target, app->a)) {
+            buf_put(out, STR(" at "));
+            tmail_one_line(buf_str(&target.host), 60, out);
+            tmail_unsub_target_drop(&target);
+        }
     } else {
         buf_put(out, STR("Not checked"));
     }
@@ -587,6 +761,14 @@ static void asks_ended(struct tmail_app *app, const struct asks_mine *m, const s
     case asks_unsubscribe:
         tmail_app_agent_mailed(app, m->batch, m->n, failed == nullptr, why);
         break;
+    case asks_click:
+        if (failed == nullptr) {
+            tmail_app_info(app, STR("Unsubscribed with one click"));
+        }
+        tmail_app_agent_clicked(app, m->batch, m->n, failed == nullptr, why);
+        break;
+    case asks_search:
+        break; // asks_searched
     }
 }
 
@@ -615,7 +797,11 @@ static void asks_mine_look(struct tmail_app *app) {
         const struct tmail_rec_asked *r = asks_row(app, m.account, m.id);
         bool sending = m.kind == asks_send || m.kind == asks_unsubscribe;
         bool sent = r != nullptr && sending && asks_is(r, "append"); // its copy is what waits
-        if ((r == nullptr && s->now.more) || (r != nullptr && !sent && !asks_failed(r))) {
+        bool found = r != nullptr && str_eq(r->state, STR("found"));
+        if (m.kind == asks_search && r != nullptr && m.id == app->searching.id) {
+            app->searching.begun = str_eq(r->state, STR("begun"));
+        }
+        if ((r == nullptr && s->now.more) || (r != nullptr && !sent && !found && !asks_failed(r))) {
             k++;
             continue;
         }
@@ -623,7 +809,11 @@ static void asks_mine_look(struct tmail_app *app) {
             s->mine.items[j - 1] = s->mine.items[j];
         }
         s->mine.len--; // what follows from it may ask for more
-        asks_ended(app, &m, sent ? nullptr : r);
+        if (m.kind == asks_search) {
+            asks_searched(app, &m, r);
+        } else {
+            asks_ended(app, &m, sent ? nullptr : r);
+        }
         buf_drop(&m.folder);
     }
 }
@@ -647,7 +837,7 @@ static void asks_counted(struct tmail_app *app) {
         tmail_bufs_drop(&acc->syncing);
         for (size_t k = 0; k < now->asked.len; k++) {
             const struct tmail_rec_asked *r = &now->asked.items[k];
-            if (!str_eq(r->account, id) || asks_failed(r)) {
+            if (!str_eq(r->account, id) || asks_failed(r) || str_eq(r->state, STR("found"))) {
                 continue;
             }
             acc->waiting += asks_changes(r);
@@ -675,7 +865,8 @@ static void asks_on_asked(struct tmail_app *app) {
         for (size_t k = 0; k < s->now.asked.len; k++) {
             const struct tmail_rec_asked *r = &s->now.asked.items[k];
             size_t i = 0;
-            if (!asks_failed(r) || !tmail_app_account_index(app, r->account, &i)) {
+            bool found = str_eq(r->state, STR("found"));
+            if (!(asks_failed(r) || found) || !tmail_app_account_index(app, r->account, &i)) {
                 continue;
             }
             if (asks_refused(r)) {
@@ -684,7 +875,9 @@ static void asks_on_asked(struct tmail_app *app) {
                 }
                 continue;
             }
-            bool waited = !str_eq(r->pc, buf_str(&s->pc));
+            // A search's may be another window's of this PC, which has it in a moment.
+            bool soon = asks_is(r, "search") && (platform_unix_ms() / 1000) - r->at < ASKS_LEFT;
+            bool waited = soon || !str_eq(r->pc, buf_str(&s->pc));
             for (size_t m = 0; m < s->mine.len && !waited; m++) {
                 waited = s->mine.items[m].account == i && s->mine.items[m].id == r->id;
             }

@@ -518,6 +518,7 @@ struct tmail_conn;
 // Where to connect and how to check the server. trust is the caller's (tmail_tls_trust).
 struct tmail_endpoint {
     str host;
+    str at; // the address to dial, looked up before; empty: host's
     uint16_t port;
     enum tmail_security security;
     const struct netclient_tls_trust *trust;
