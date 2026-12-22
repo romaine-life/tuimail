@@ -3,6 +3,8 @@
 // app_keys.c.
 #include "app.h"
 
+#include <retry.h>
+
 #include <stdarg.h>
 #include <stdlib.h>
 
@@ -270,6 +272,7 @@ static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
 
 void tmail_app_event_free(struct tmail_app_event *e) {
     tmail_app_putting_free(e->put);
+    tmail_app_dealing_free(e->deal);
     if (e->kind == tmail_app_rendered && e->has_body) {
         tmail_parsed_drop(&e->parsed);
         tmail_body_drop(&e->body);
@@ -291,6 +294,9 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     }
     if (e->has_tokens) {
         tmail_tokens_drop(&e->tokens);
+    }
+    if (e->home != nullptr) {
+        tmail_home_ask_free(e->home);
     }
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
@@ -668,6 +674,12 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_app_composer_close(app);
     tmail_app_pending_drop(app);
     tmail_app_sign_in_stop(app);
+    if (app->home_asked != nullptr) {
+        retry_stop_now(app->home_asked); // its event frees it
+    }
+    if (app->dealing != nullptr) {
+        retry_stop_now(app->dealing); // as its
+    }
     for (size_t i = 0; i < app->jobs.len; i++) {
         platform_thread_join(app->jobs.items[i].thread);
     }
@@ -786,7 +798,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
-    tmail_app_retry_list(app);
+    tmail_app_ask_home(app);
     tmail_app_searching_look(app);
     tmail_app_follow_place(app); // the list may have been scrolled
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
@@ -928,6 +940,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_news:
         tmail_app_on_news(app);
         break;
+    case tmail_app_dealt:
+        job_join(app, e->job);
+        tmail_app_on_dealt(app, e);
+        break;
     case tmail_app_put:
         job_join(app, e->job);
         tmail_app_on_put(app, e);
@@ -998,6 +1014,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_sent:
         job_join(app, e->job);
         tmail_app_on_sent(app, e);
+        break;
+    case tmail_app_home:
+        job_join(app, e->job);
+        tmail_app_on_home(app, e->home);
         break;
     case tmail_app_extracted:
         job_join(app, e->job);

@@ -91,7 +91,7 @@ static void job_begins(struct job *j, const struct lang_line *line, const struct
         .may = job_may,
         .may_ctx = j,
         .lists = &job_lists,
-        .paces = {.again_ms = job_again_ms, .again_most_ms = 4 * job_again_ms, .first = 2}});
+        .paces = {.again_ms = job_again_ms, .again_most_ms = 4 * job_again_ms, .look_s = 2, .first = 2}});
     struct error err;
     if (platform_thread_start(job_run, j, 0, "a PC's job", &j->thread, &err) != status_ok) {
         fault("the job: %s", err.text);
@@ -450,7 +450,7 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     // The connection lost as the server took it: it may have gone. It is never sent again, by this PC or the next; he
     // is told so, and its text is there to send.
     atomic_store(&s->cuts, true);
-    send.at = (platform_unix_ms() / 1000) - 120; // the time it is looked for in Sent is over
+    send.at = (platform_unix_ms() / 1000) - 7200; // written offline long ago: it is looked for since it was begun
     send.message_id = STR("letter-21@example.org");
     id = asks_with(0, send, letter(21, ""));
     COMES(str_eq(asked(0, id).state, STR("failed")));
@@ -678,6 +678,10 @@ TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
     on(1, &tmail_rec_set_asked_call,
        &(struct tmail_rec_set_asked_ask){.account = STR(ME), .id = id, .state = STR("begun")}, &got);
     CHECK(got.gone && str_eq(asked(0, id).state, STR("failed")));
+    // Nor is one that another PC has begun.
+    on(1, &tmail_rec_set_asked_call,
+       &(struct tmail_rec_set_asked_ask){.account = STR(ME), .id = begun, .state = STR("begun")}, &got);
+    CHECK(got.gone && str_eq(asked(0, begun).state, STR("begun")));
     on(0, &tmail_rec_set_asked_call,
        &(struct tmail_rec_set_asked_ask){.account = STR(ME), .id = begun, .given_up = true}, &got);
 

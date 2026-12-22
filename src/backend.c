@@ -1532,7 +1532,10 @@ enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing 
         r.why = in->why;
         return tmail_rec_asked_put_in(w, key, &r, &version, err);
     }
-    if (in->state.len > 0 && (version == 0 || failed)) {
+    // A message is begun once: whoever finds it begun looks for it, and never sends it.
+    const bool begins = str_eq(in->state, STR("begun"));
+    const bool sending = begins && str_eq(r.kind, STR("send")) && !str_eq(r.state, BE_WAITING);
+    if (in->state.len > 0 && (version == 0 || failed || sending)) {
         out->gone = true;
         return status_ok;
     }
@@ -1542,6 +1545,7 @@ enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing 
     if (in->state.len > 0) {
         r.state = in->state;
         r.why = in->why;
+        r.begun = begins ? in->at : r.begun;
         if (str_eq(r.state, BE_FOUND)) {
             r.uids = in->uids;
             r.uidvalidity = in->uidvalidity;

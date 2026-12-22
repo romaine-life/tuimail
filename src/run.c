@@ -103,6 +103,7 @@ static void run_begin(struct tmail_app *app) {
 }
 
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
+    app->home_begin = run_begin;
     if (!app->away) {
         run_begin(app);
     }
@@ -130,9 +131,6 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
         }
         uint64_t now = platform_timer_ms();
         if (now >= next_tick) {
-            if (tmail_app_try_home(app)) {
-                run_begin(app);
-            }
             tmail_app_on_tick(app);
             next_tick = now + TICK_MS;
             continue;

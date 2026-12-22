@@ -250,11 +250,36 @@ STATUS static enum status store_failed(struct tmail_err *err, const struct error
     return status_failed;
 }
 
+// What ends one ask's wait: the store's stop, or its limit's.
+struct store_waiting {
+    struct retry_stop *stop;
+};
+
+STATUS static enum status store_silent(struct error *err) {
+    error_set(err, "the PC that keeps the mail doesn't answer");
+    return status_failed;
+}
+
+STATUS static enum status store_wait(struct tmail_store *s, struct store_waiting *w, struct error *err) {
+    w->stop = s->limit == nullptr ? s->stop : tmail_limit_begin(s->limit);
+    return s->limit != nullptr && w->stop == nullptr ? store_silent(err) : status_ok;
+}
+
+STATUS static enum status store_waited(struct tmail_store *s, enum status st, struct error *err) {
+    return s->limit != nullptr && tmail_limit_end(s->limit, st == status_ok) ? store_silent(err) : st;
+}
+
+enum status tmail_store_line_ask(struct tmail_store *s, const struct lang_call *call, struct allocator *a,
+                                 const void *in, void *out, struct error *err) {
+    struct store_waiting w;
+    enum status st = store_wait(s, &w, err);
+    return st == status_ok ? store_waited(s, tmail_line_ask_until(&s->line, w.stop, call, a, in, out, err), err) : st;
+}
+
 STATUS static enum status store_ask(struct tmail_store *s, struct store_asking *q, const struct lang_call *call,
                                     const void *in, void *out, struct tmail_err *err) {
     struct error e;
-    return tmail_line_ask_until(&s->line, s->stop, call, q->a, in, out, &e) == status_ok ? status_ok
-                                                                                         : store_failed(err, &e);
+    return tmail_store_line_ask(s, call, q->a, in, out, &e) == status_ok ? status_ok : store_failed(err, &e);
 }
 
 // An ask whose answer says nothing.
@@ -272,13 +297,13 @@ static int64_t store_now(void) {
     return ms >= 0 ? ms / 1000 : -((-ms + 999) / 1000);
 }
 
-STATUS enum status tmail_store_open(struct tmail_store *out, struct tmail_err *err) {
-    *out = (struct tmail_store){.line = tmail_line()};
+STATUS enum status tmail_store_open(struct tmail_store *s, struct tmail_err *err) {
+    s->line = tmail_line();
     // Changes past their time are never shown.
     const struct tmail_rec_edit_changes_ask old = {.edit = tmail_rec_changes_edit_old,
                                                    .since = store_now() - TMAIL_KEEP_CHANGES_FOR};
-    const enum status st = store_do(out, &tmail_rec_edit_changes_call, &old, &(struct tmail_rec_edit_changes_answer){}, err);
-    out->away = st != status_ok;
+    const enum status st = store_do(s, &tmail_rec_edit_changes_call, &old, &(struct tmail_rec_edit_changes_answer){}, err);
+    s->away = st != status_ok;
     return st;
 }
 
@@ -750,25 +775,31 @@ enum status tmail_line_body(const struct lang_line *line, str key, struct buf *o
     return store_whole(line, nullptr, key, out, found, err);
 }
 
+STATUS static enum status store_body(struct tmail_store *s, str key, struct buf *out, bool *found, struct error *err) {
+    struct store_waiting w;
+    enum status st = store_wait(s, &w, err);
+    return st == status_ok ? store_waited(s, store_whole(&s->line, w.stop, key, out, found, err), err) : st;
+}
+
 STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
                                     bool *found, struct tmail_err *err) {
     struct buf key;
     buf_init(&key, alloc_heap());
     tmail_key(&key, account, &folder, &uid);
     struct error e;
-    enum status st = store_whole(&s->line, s->stop, buf_str(&key), out, found, &e);
+    enum status st = store_body(s, buf_str(&key), out, found, &e);
     if (st == status_ok && !*found && !str_eq(folder, STR(TMAIL_ARCHIVE_FOLDER))) {
         // The archive has it, when it was fetched for that.
         struct store_asking q;
         store_begin(&q);
         struct tmail_rec_header_answer got = {};
         const struct tmail_rec_header_ask ask = {.account = account, .folder = folder, .uid = uid};
-        st = tmail_line_ask_until(&s->line, s->stop, &tmail_rec_header_call, q.a, &ask, &got, &e);
+        st = tmail_store_line_ask(s, &tmail_rec_header_call, q.a, &ask, &got, &e);
         uint32_t number = st == status_ok && got.found && got.message != nullptr ? got.message->kept_as : 0;
         store_end(&q);
         if (number != 0) {
             tmail_key(&key, account, &STR(TMAIL_ARCHIVE_FOLDER), &number);
-            st = store_whole(&s->line, s->stop, buf_str(&key), out, found, &e);
+            st = store_body(s, buf_str(&key), out, found, &e);
         }
     }
     buf_drop(&key);

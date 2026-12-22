@@ -152,8 +152,8 @@ static void compose_draft_run(void *arg) {
 }
 
 // Makes the message to write from message (i, folder, uid), its bytes raw, in the background.
-static void compose_draft_from(struct tmail_app *app, size_t i, str folder, uint32_t uid, str raw,
-                               enum tmail_pending_kind kind) {
+void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t uid, str raw,
+                          enum tmail_pending_kind kind) {
     struct allocator *a = alloc_heap();
     struct compose_job *j = ALLOC_ZEROED(a, struct compose_job, 1);
     j->q = platform_queue_ref(app->events);
@@ -190,7 +190,7 @@ void tmail_app_start_from(struct tmail_app *app, size_t i, str folder, uint32_t 
         }
     }
     if (found) {
-        compose_draft_from(app, i, folder, uid, buf_str(&raw), kind);
+        tmail_app_start_with(app, i, folder, uid, buf_str(&raw), kind);
     } else if (app->demo) {
         tmail_app_error(app, STR("That message isn't downloaded"));
     } else if (str_eq(folder, STR(TMAIL_ASKED_FOLDER))) {
@@ -215,7 +215,7 @@ void tmail_app_pending_downloaded(struct tmail_app *app, size_t i, str folder, u
     enum tmail_pending_kind kind = p->kind;
     tmail_app_pending_drop(app);
     if (found) {
-        compose_draft_from(app, i, folder, uid, raw, kind);
+        tmail_app_start_with(app, i, folder, uid, raw, kind);
     } else {
         tmail_app_errorf(app, "Not opened in the composer: %.*s", (int)why.len, why.ptr);
     }

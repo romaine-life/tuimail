@@ -9,6 +9,8 @@
 
 #include "language/follow.h"
 
+#include <retry.h>
+
 #include <stdlib.h>
 
 // One ask names this many messages at most.
@@ -158,7 +160,7 @@ static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r,
     alloc_arena_init(&arena, alloc_heap());
     struct tmail_rec_ask_answer got = {};
     struct error e;
-    bool ok = tmail_line_ask(&app->store.line, &tmail_rec_ask_call, &arena.allocator,
+    bool ok = tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
                              &(struct tmail_rec_ask_ask){.asked = r}, &got, &e) == status_ok;
     alloc_arena_finish(&arena);
     buf_drop(&pc);
@@ -260,7 +262,7 @@ static bool asks_give_up(struct tmail_app *app, str account, uint32_t id) {
     struct error e;
     const struct tmail_rec_set_asked_ask ask = {
         .account = account, .id = id, .given_up = true, .at = platform_unix_ms() / 1000};
-    bool ok = tmail_line_ask(&app->store.line, &tmail_rec_set_asked_call, &arena.allocator, &ask,
+    bool ok = tmail_store_line_ask(&app->store, &tmail_rec_set_asked_call, &arena.allocator, &ask,
                              &(struct tmail_rec_set_asked_answer){}, &e) == status_ok;
     alloc_arena_finish(&arena);
     if (!ok) {
@@ -808,7 +810,7 @@ static void asks_mine_look(struct tmail_app *app) {
         // Asked for after this answer was made, or made on the server before it was: asked now, which one it is.
         struct tmail_rec_asks_answer now = {};
         struct error e;
-        if (tmail_line_ask(&app->store.line, &tmail_rec_asks_call, alloc_heap(), &(struct tmail_rec_asks_ask){}, &now,
+        if (tmail_store_line_ask(&app->store, &tmail_rec_asks_call, alloc_heap(), &(struct tmail_rec_asks_ask){}, &now,
                            &e) != status_ok) {
             return;
         }
@@ -1257,23 +1259,111 @@ void tmail_app_pick_not_done(struct tmail_app *app) {
     app->picker = p;
 }
 
-// Takes r back before a server has it: it is listed as not sent, its text kept, until he sends it again or takes it off.
-static bool asks_take_back(struct tmail_app *app, const struct tmail_rec_asked *r) {
-    struct alloc_arena arena;
-    alloc_arena_init(&arena, alloc_heap());
-    struct error e;
-    const struct tmail_rec_set_asked_ask ask = {.account = r->account,
-                                                .id = r->id,
-                                                .taken_back = true,
-                                                .why = STR("taken back, its text kept"),
-                                                .at = platform_unix_ms() / 1000};
-    bool ok = tmail_line_ask(&app->store.line, &tmail_rec_set_asked_call, &arena.allocator, &ask,
-                             &(struct tmail_rec_set_asked_answer){}, &e) == status_ok;
-    alloc_arena_finish(&arena);
-    if (!ok) {
-        tmail_app_errorf(app, "Not taken back: %s", e.text);
+// What he chose of E's list, done on a job: the database may be long in answering.
+struct tmail_app_dealing {
+    struct platform_queue *q;
+    uint64_t job;
+    struct tmail_store store;
+    struct retry_stop *stop;
+    struct buf account; // its id
+    uint32_t id;
+    bool take_back; // before a server has it: it is listed as not sent, its text kept, until he sends it or takes it off
+    bool give_up;   // it goes off the list
+    bool open;      // its text is written on with
+    bool found;     // the text
+    struct buf raw;
+};
+
+void tmail_app_dealing_free(struct tmail_app_dealing *d) {
+    if (d == nullptr) {
+        return;
     }
-    return ok;
+    platform_queue_unref(d->q);
+    retry_stop_free(d->stop);
+    buf_drop(&d->account);
+    buf_drop(&d->raw);
+    ALLOC_DROP(alloc_heap(), d, 1);
+}
+
+static void asks_deal_run(void *arg) {
+    struct tmail_app_dealing *d = arg;
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_dealt);
+    e->job = d->job;
+    e->deal = d;
+    e->ok = true;
+    if (d->take_back || d->give_up) {
+        struct alloc_arena arena;
+        alloc_arena_init(&arena, alloc_heap());
+        struct error err;
+        const struct tmail_rec_set_asked_ask ask = {.account = buf_str(&d->account),
+                                                    .id = d->id,
+                                                    .taken_back = d->take_back,
+                                                    .given_up = d->give_up,
+                                                    .why = d->take_back ? STR("taken back, its text kept") : STR(""),
+                                                    .at = platform_unix_ms() / 1000};
+        e->ok = tmail_store_line_ask(&d->store, &tmail_rec_set_asked_call, &arena.allocator, &ask,
+                                     &(struct tmail_rec_set_asked_answer){}, &err) == status_ok;
+        alloc_arena_finish(&arena);
+        if (!e->ok) {
+            buf_put(&e->error, error_text(&err));
+        }
+    }
+    struct tmail_err unread;
+    if (e->ok && d->open &&
+        tmail_store_body(&d->store, buf_str(&d->account), STR(TMAIL_ASKED_FOLDER), d->id, &d->raw, &d->found,
+                         &unread) != status_ok) {
+        d->found = false;
+        tmail_one_line(tmail_err_text(&unread), 300, &e->error);
+    }
+    struct platform_queue *q = platform_queue_ref(d->q);
+    tmail_app_post(q, e);
+    platform_queue_unref(q);
+}
+
+static void asks_deal(struct tmail_app *app, const struct tmail_rec_asked *r, bool take_back, bool give_up, bool open) {
+    if (app->dealing != nullptr) {
+        tmail_app_info(app, STR("The one before is still being seen to"));
+        return;
+    }
+    struct tmail_app_dealing *d = ALLOC_ZEROED(alloc_heap(), struct tmail_app_dealing, 1);
+    d->q = platform_queue_ref(app->events);
+    d->job = tmail_app_job_id(app);
+    d->stop = retry_stop_new();
+    d->store = (struct tmail_store){.line = app->store.line, .stop = d->stop};
+    buf_init(&d->account, alloc_heap());
+    buf_put(&d->account, r->account);
+    buf_init(&d->raw, alloc_heap());
+    d->id = r->id;
+    d->take_back = take_back;
+    d->give_up = give_up;
+    d->open = open;
+    if (tmail_app_job_start(app, d->job, asks_deal_run, d)) {
+        app->dealing = d->stop;
+    } else {
+        tmail_app_dealing_free(d);
+        tmail_app_error(app, STR("That can't be done now: try again"));
+    }
+}
+
+void tmail_app_on_dealt(struct tmail_app *app, struct tmail_app_event *e) {
+    const struct tmail_app_dealing *d = e->deal;
+    app->dealing = nullptr;
+    size_t i = 0;
+    str why = buf_str(&e->error);
+    if (!e->ok) {
+        tmail_app_errorf(app, "%s: %.*s", d->take_back ? "Not taken back" : "Still listed", (int)why.len, why.ptr);
+    } else if (d->give_up) {
+        tmail_app_info(app, STR("Taken off the list"));
+    } else if (!d->open) {
+        tmail_app_info(app, STR("Not sent: E still lists it, with its text"));
+    } else if (d->found && tmail_app_account_index(app, buf_str(&d->account), &i)) {
+        tmail_app_start_with(app, i, STR(TMAIL_ASKED_FOLDER), d->id, buf_str(&d->raw), tmail_pending_edit_draft);
+    } else if (why.len > 0) {
+        tmail_app_errorf(app, "Its text can't be read now, E still lists it: %.*s", (int)why.len, why.ptr);
+    } else {
+        tmail_app_error(app, STR("Its text isn't here any more"));
+    }
 }
 
 void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p, bool dismiss) {
@@ -1281,20 +1371,15 @@ void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p
     if (p->selected >= p->ids.len || !tmail_app_account_index(app, buf_str(&p->targets.items[p->selected]), &i)) {
         return;
     }
-    uint32_t id = (uint32_t)p->ids.items[p->selected];
-    const struct tmail_rec_asked *r = asks_row(app, i, id);
+    const struct tmail_rec_asked *r = asks_row(app, i, (uint32_t)p->ids.items[p->selected]);
     if (r == nullptr) {
         tmail_app_info(app, STR("That was dealt with already"));
     } else if (asks_to_go(r)) {
-        if (asks_take_back(app, r) && !dismiss) {
-            tmail_app_start_from(app, i, STR(TMAIL_ASKED_FOLDER), id, tmail_pending_edit_draft);
-        }
+        asks_deal(app, r, true, false, !dismiss);
     } else if (dismiss) {
-        if (asks_give_up(app, r->account, id)) {
-            tmail_app_info(app, STR("Taken off the list"));
-        }
+        asks_deal(app, r, false, true, false);
     } else if (asks_is(r, "send") || (asks_is(r, "append") && r->draft)) {
-        tmail_app_start_from(app, i, STR(TMAIL_ASKED_FOLDER), id, tmail_pending_edit_draft);
+        asks_deal(app, r, false, false, true);
     } else {
         asks_say_refused(app, i, r, STR(""));
     }

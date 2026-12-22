@@ -11,6 +11,10 @@
 #include <string.h>
 
 #include "alone.h"
+
+#include <language/line.h>
+#include <retry.h>
+#include <stdatomic.h>
 #include "check.h"
 #include "platform.h"
 #include "save/save.h"
@@ -412,6 +416,17 @@ static bool shows(struct tmail_app *app, const char *text) {
     return is;
 }
 
+// The mail asked for again, its time come, and what that brings.
+static void home_asked_again(struct tmail_app *app) {
+    app->list_tried -= 10'000;
+    tmail_app_on_tick(app);
+    CHECK(app->home_asked != nullptr);
+    for (uint64_t until = platform_timer_ms() + 10'000; app->home_asked != nullptr && platform_timer_ms() < until;) {
+        (void)tmail_app_wait_event(app, 100);
+    }
+    CHECK(app->home_asked == nullptr);
+}
+
 static struct tmail_saved_save *came_back_to;
 
 static void came_back(struct tmail_app *app) {
@@ -439,15 +454,14 @@ static void the_mail_away_is_said_and_comes_back(void) {
     open_folder(&app, "INBOX");
     CHECK(app.items.len == 0);
     app.store = (struct tmail_store){.line = mail.line};
-    app.list_tried -= 10'000;
-    tmail_app_on_tick(&app);
+    home_asked_again(&app);
     CHECK(!app.list_failed && app.items.len > 0);
 
     struct tmail_accounts accounts = {0};
     tmail_demo_accounts(&accounts, alloc_heap());
     struct tmail_settings settings;
     tmail_settings_init(&settings, alloc_heap());
-    struct tmail_store store;
+    struct tmail_store store = {0};
     struct tmail_err err;
     CHECK(tmail_store_open(&store, &err) != status_ok);
     struct tmail_app late;
@@ -459,16 +473,88 @@ static void the_mail_away_is_said_and_comes_back(void) {
     struct tui_event c = {.kind = tui_event_key, .key = tui_key_new(tui_char('c'), 0)};
     tmail_app_on_terminal_events(&late, &c, 1);
     CHECK(late.composer == nullptr && !late.quit);
-    late.list_tried -= 10'000;
-    CHECK(!tmail_app_try_home(&late) && late.away);
+    home_asked_again(&late);
+    CHECK(late.away);
     tmail_line_set(mail.line);
-    late.list_tried -= 10'000;
-    CHECK(tmail_app_try_home(&late) && !late.away);
+    late.store.line = mail.line;
+    home_asked_again(&late);
+    CHECK(!late.away);
     CHECK(late.composer != nullptr && late.items.len == listed);
     tmail_line_set((struct lang_line){0});
     tmail_app_drop(&late);
     lang_clear(app.a, &tmail_saved_save_desc, &was);
     tmail_app_drop(&app);
+}
+
+// A PC that is connected and answers nothing: an ask lasts until it is stopped, as long as one of ix's does at most.
+struct silent {
+    struct retry_stop *never;
+    atomic_uint asks;
+};
+
+STATUS static enum status silent_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer,
+                                       struct error *err) {
+    (void)ask;
+    (void)answer;
+    struct silent *s = ctx;
+    atomic_fetch_add(&s->asks, 1);
+    (void)retry_pause(stop != nullptr ? stop : s->never, 20'000);
+    error_set(err, "nobody answered");
+    return status_failed;
+}
+
+// The mail's PC connected and silent: the window is held a moment once, then not at all, whatever is asked; it is asked
+// for again on a job, one ask at a time, and q ends the window at once with that ask under way.
+static void a_silent_home_holds_up_no_key(void) {
+    struct silent silent = {.never = retry_stop_new()};
+    struct lang_told told = LANG_TOLD_INIT;
+    struct tmail_app app;
+    app_new(&app);
+    somewhere(&app);
+    tmail_app_composer_close(&app);
+    app.focus = tmail_focus_list;
+    size_t listed = app.items.len;
+    struct tmail_limit *limit = tmail_limit_new();
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
+        .limit = limit};
+    uint64_t began = platform_timer_ms();
+    tmail_app_reload(&app);
+    CHECK(platform_timer_ms() - began < 10'000);
+    CHECK(app.list_failed && app.items.len == listed && tmail_limit_silent(limit));
+    CHECK(shows(&app, "can't reach the mail"));
+
+    began = platform_timer_ms();
+    app.list_tried -= 10'000;
+    unsigned asks = atomic_load(&silent.asks);
+    for (int i = 0; i < 20; i++) {
+        tmail_app_on_tick(&app);
+        app.list_tried -= 10'000;
+    }
+    open_folder(&app, "Elsewhere");
+    CHECK(app.home_asked != nullptr && app.list_failed);
+    struct tui_event q = {.kind = tui_event_key, .key = tui_key_new(tui_char('q'), 0)};
+    tmail_app_on_terminal_events(&app, &q, 1);
+    CHECK(app.quit);
+    tmail_app_drop(&app);
+    CHECK(platform_timer_ms() - began < 2'500);
+    CHECK(atomic_load(&silent.asks) <= asks + 1);
+
+    // It answers again: the list is there, and what he does is asked for.
+    app_new(&app);
+    size_t all = app.items.len;
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
+        .limit = limit};
+    tmail_limit_answers(limit);
+    open_folder(&app, "INBOX");
+    CHECK(tmail_limit_silent(limit));
+    app.store.line = mail.line;
+    home_asked_again(&app);
+    CHECK(!tmail_limit_silent(limit) && !app.list_failed && app.items.len > 0 && all > 0);
+    tmail_app_drop(&app);
+    tmail_limit_free(limit);
+    retry_stop_free(silent.never);
 }
 
 int main(void) {
@@ -488,6 +574,7 @@ int main(void) {
     the_checkpoint();
     a_setting_changed_is_kept();
     the_mail_away_is_said_and_comes_back();
+    a_silent_home_holds_up_no_key();
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");

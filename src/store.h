@@ -16,6 +16,10 @@ STATUS enum status tmail_line_ask_until(const struct lang_line *line, struct ret
                                         const struct lang_call *call, struct allocator *a, const void *in, void *out,
                                         struct error *err);
 
+// The same of the store's line, for no longer than its stop or its limit lets it.
+STATUS enum status tmail_store_line_ask(struct tmail_store *s, const struct lang_call *call, struct allocator *a,
+                                        const void *in, void *out, struct error *err);
+
 // What a message in the archive gains from its parse, words among it, put in m, its key and body the caller's (born.c).
 void tmail_archived_of(const struct tmail_archive_made *made, struct allocator *a, struct tmail_rec_archived *m);
 // A message as it is kept, its headers those of h and its flags f; h is nullptr for its flags alone. What it says is

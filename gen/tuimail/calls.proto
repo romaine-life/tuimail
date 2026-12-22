@@ -511,7 +511,9 @@ message SetAskedAsk {
 }
 
 message SetAskedAnswer {
-  bool gone = 1; // a state set of one that is made, taken back or given up: nothing is to be done about it
+  // A state set of one that is made, taken back or given up, or a send begun that another has begun: nothing is to be done
+  // about it.
+  bool gone = 1;
 }
 
 message SetAccountAsk {

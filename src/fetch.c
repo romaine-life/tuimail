@@ -667,6 +667,7 @@ struct tmail_fetch *tmail_fetch_new(const struct tmail_fetch_options *options) {
     p->quick_ms = p->quick_ms != 0 ? p->quick_ms : 300'000;
     p->full_ms = p->full_ms != 0 ? p->full_ms : 3'600'000;
     p->again_ms = p->again_ms != 0 ? p->again_ms : 5000;
+    p->look_s = p->look_s != 0 ? p->look_s : 60;
     p->again_most_ms = p->again_most_ms != 0 ? p->again_most_ms : 300'000;
     p->day_bytes = p->day_bytes != 0 ? p->day_bytes : 2'000'000'000;
     p->first = p->first != 0 ? p->first : 200;

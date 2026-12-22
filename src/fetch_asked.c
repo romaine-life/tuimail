@@ -11,8 +11,6 @@
 
 // How often a connection may be lost over one of them before it is given up.
 #define ASKED_TRIES 3U
-// How long, since it was asked, a message that may have gone is looked for.
-#define ASKED_LOOK_FOR 60
 // Deletes the server left marked only (another program's wait there too) are made again this much later.
 #define ASKED_DELETE_AGAIN_MS ((uint64_t)60 * 60 * 1000)
 
@@ -31,7 +29,8 @@ STATUS static enum status asked_set(struct tmail_fetch_account *a, const struct 
     return tmail_fetch_ask(a, &tmail_rec_set_asked_call, alloc_heap(), &ask, &(struct tmail_rec_set_asked_answer){});
 }
 
-// Says a server is about to be given r. *gone: he took it back, or it is made, so none is.
+// Says a server is about to be given r. *gone: he took it back, it is made, or another PC has begun to send it, so none
+// is.
 STATUS static enum status asked_begin(struct tmail_fetch_account *a, const struct tmail_rec_asked *r, bool *gone) {
     const struct tmail_rec_set_asked_ask ask = {
         .account = buf_str(&a->id), .id = r->id, .state = STR("begun"), .at = tmail_fetch_now()};
@@ -251,7 +250,7 @@ static enum tmail_fetch_end asked_unsure(struct tmail_fetch_account *a, const st
         asked_look(a, sent);
         return asked_done(a, r, true);
     }
-    if (tmail_fetch_now() - r->at < ASKED_LOOK_FOR) {
+    if (tmail_fetch_now() - r->begun < tmail_fetch_paces_of(a)->look_s) {
         asked_later(a, tmail_fetch_paces_of(a)->again_ms); // the server may still be putting it there
         return tmail_fetch_idle;
     }
@@ -308,6 +307,7 @@ static enum tmail_fetch_end asked_send(struct tmail_fetch_account *a, const stru
         asked_without_bcc(buf_str(&raw), &out);
         struct tmail_rec_asked begun = *r;
         begun.state = STR("begun");
+        begun.begun = tmail_fetch_now();
         if (!tmail_fetch_may(a) || asked_begin(a, r, &gone) != status_ok) {
             end = tmail_fetch_home;
         } else if (gone) {

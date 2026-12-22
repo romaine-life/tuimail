@@ -40,6 +40,7 @@ struct tmail_fetch_paces {
     uint64_t again_ms;      // after a failure, at first: 5 s
     uint64_t again_most_ms; // and at most: 5 minutes
     uint64_t day_bytes;     // downloaded for the archive in a UTC day, an account: 2 GB
+    uint32_t look_s;        // a message that may have been sent is looked for in Sent so long since it was begun: a minute
     uint32_t first;         // how many of a folder's newest come first, before the older ones: 200
 };
 
