@@ -17,8 +17,6 @@
 #define ASKED_LOOK_FOR 60
 // Deletes the server left marked only (another program's wait there too) are made again this much later.
 #define ASKED_DELETE_AGAIN_MS ((uint64_t)60 * 60 * 1000)
-// And one whose message was still listed as it was looked at: its window takes it off in a moment, or never meant it.
-#define ASKED_NOT_YET_MS ((uint64_t)60 * 1000)
 
 #define ASKED_UNSURE                                                                                                   \
     STR("It may have been sent: the connection was lost as the server took it. Look in Sent before sending it again; " \
@@ -407,28 +405,6 @@ static enum tmail_fetch_end asked_delete(struct tmail_fetch_account *a, const st
     str account = buf_str(&a->id);
     struct tmail_request q;
     struct tmail_err err;
-    // One whose message is still listed wasn't meant, or not yet: the window that asked for it takes the message off
-    // its list once it knows the delete is kept, and says "Not deleted" when it doesn't.
-    struct tmail_u32s listed = {0};
-    if (tmail_store_uids(&a->store, account, d->folder, uids.items[0], uids.items[uids.len - 1], &listed, alloc_heap(),
-                         &err) != status_ok) {
-        return tmail_fetch_home;
-    }
-    size_t meant = 0;
-    for (size_t i = 0; i < uids.len; i++) {
-        if (!tmail_u32s_has(&listed, uids.items[i])) {
-            uids.items[meant++] = uids.items[i];
-        }
-    }
-    tmail_u32s_drop(&listed);
-    if (meant < uids.len) {
-        a->deletes_at = platform_timer_ms() + ASKED_NOT_YET_MS;
-        asked_later(a, ASKED_NOT_YET_MS);
-    }
-    uids.len = meant;
-    if (meant == 0) {
-        return tmail_fetch_more;
-    }
     tmail_request_init(&q, tmail_request_delete, alloc_heap());
     buf_put(&q.folder, d->folder);
     q.uidvalidity = d->uidvalidity;

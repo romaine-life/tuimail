@@ -1009,6 +1009,20 @@ enum status tmail_rec_next_uid_on(struct house_node *node, struct lang_writing *
 
 // ---- deletes for good on their way
 
+STATUS static enum status be_delete_noted(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                          const struct tmail_rec_set_deletes_ask *in, uint32_t uid,
+                                          struct error *err) {
+    str key = be_key(a, in->account, &in->folder, &uid);
+    struct tmail_rec_pending_delete r;
+    uint64_t version = 0;
+    if (tmail_rec_pending_delete_get_on(node, a, key, &r, &version, err) != status_ok) {
+        return status_failed;
+    }
+    r = (struct tmail_rec_pending_delete){
+        .account = in->account, .folder = in->folder, .uidvalidity = in->uidvalidity, .uid = uid};
+    return tmail_rec_pending_delete_put_in(w, key, &r, &version, err);
+}
+
 enum status tmail_rec_set_deletes_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                      const struct tmail_rec_set_deletes_ask *in,
                                      struct tmail_rec_set_deletes_answer *out, struct error *err) {
@@ -1016,18 +1030,21 @@ enum status tmail_rec_set_deletes_on(struct house_node *node, struct lang_writin
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < in->uids.len; i++) {
         str key = be_key(a, in->account, &in->folder, &in->uids.items[i]);
-        struct tmail_rec_pending_delete r;
+        struct tmail_rec_message listed;
         uint64_t version = 0;
-        st = tmail_rec_pending_delete_get_on(node, a, key, &r, &version, err);
-        if (st != status_ok || (in->done && version == 0)) {
+        if (in->done) {
+            struct tmail_rec_pending_delete r;
+            st = tmail_rec_pending_delete_get_on(node, a, key, &r, &version, err);
+            st = st == status_ok && version != 0 ? tmail_rec_pending_delete_remove_in(w, key, version, err) : st;
             continue;
         }
-        r = (struct tmail_rec_pending_delete){.account = in->account,
-                                              .folder = in->folder,
-                                              .uidvalidity = in->uidvalidity,
-                                              .uid = in->uids.items[i]};
-        st = in->done ? tmail_rec_pending_delete_remove_in(w, key, version, err)
-                      : tmail_rec_pending_delete_put_in(w, key, &r, &version, err);
+        // Off the list and to be deleted in one change: what is to go for good is never still to be seen, and asked
+        // too late, of a message moved since, it does nothing.
+        st = tmail_rec_message_get_on(node, a, key, &listed, &version, err);
+        if (st == status_ok && version != 0) {
+            st = tmail_rec_message_remove_in(w, key, version, err);
+            st = st == status_ok ? be_delete_noted(node, w, a, in, in->uids.items[i], err) : st;
+        }
     }
     return st;
 }
@@ -1465,11 +1482,10 @@ STATUS static enum status be_asked_follows(struct house_node *node, struct lang_
         uint32_t uid = r->draft_uid;
         const struct tmail_rec_set_deletes_ask gone = {.account = r->account,
                                                        .folder = r->draft_folder,
-                                                       .uidvalidity = r->draft_uidvalidity,
-                                                       .uids = {&uid, 1}};
+                                                       .uidvalidity = r->draft_uidvalidity};
         const struct tmail_rec_remove_ask here = {
             .account = r->account, .folder = r->draft_folder, .uids = {&uid, 1}, .at = at};
-        st = tmail_rec_set_deletes_on(node, w, a, &gone, &(struct tmail_rec_set_deletes_answer){}, err);
+        st = be_delete_noted(node, w, a, &gone, uid, err);
         st = st == status_ok ? tmail_rec_remove_on(node, w, a, &here, &(struct tmail_rec_remove_answer){}, err) : st;
     }
     return st;

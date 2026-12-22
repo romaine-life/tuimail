@@ -585,6 +585,8 @@ static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
     tmail_app_drop(&app);
 }
 
+static bool late_never; // nor is that call made
+
 // The mail's PC makes what is asked and its answer to one call never comes.
 STATUS static enum status late_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer, struct error *err) {
     (void)stop;
@@ -595,7 +597,7 @@ STATUS static enum status late_carry(void *ctx, str ask, struct retry_stop *stop
     CHECK(lang_line_asked_of(ask, alloc_heap(), &asked, err) == status_ok);
     bool late = *lost != nullptr && str_eq(asked.call, (*lost)->name);
     lang_line_asked_drop(alloc_heap(), &asked);
-    CHECK(lang_answer(alone.host, ask, answer, &why) == lang_answer_given);
+    CHECK((late && late_never) || lang_answer(alone.host, ask, answer, &why) == lang_answer_given);
     buf_drop(&why);
     if (!late) {
         return status_ok;
@@ -632,8 +634,8 @@ static void deletes_done(struct tmail_app *app) {
     tmail_pending_deletes_drop(&kept);
 }
 
-// Said as not done and made all the same: z undoes that very change, never the one before it, and a delete for ever is
-// taken back before another is asked for, or as the next window starts.
+// Said as not done and made all the same: z undoes that very change, never the one before it. A delete for ever and the
+// message off the list are one change, so what is listed isn't deleted.
 static void what_was_made_though_nobody_answered_is_found_so(void) {
     const struct lang_call *lost = nullptr;
     struct tmail_app app;
@@ -667,25 +669,30 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
 
     const uint32_t kept = app.items.items[0].message.uid, goes = app.items.items[1].message.uid;
     deletes_done(&app);
+    // Made, its answer lost: the list says it went.
     lost = &tmail_rec_set_deletes_call;
-    CHECK(!tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &kept, 1));
-    CHECK(says(&app, "Not deleted"));
-    lost = nullptr;
-    CHECK(deletes_kept(&app) == 1);
     CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &goes, 1));
-    CHECK(deletes_kept(&app) == 1);
-    CHECK(of.deletes == 1 && of.uids == 1);
-    lost = &tmail_rec_set_deletes_call;
+    CHECK(says(&app, "deleted") && deletes_kept(&app) == 1);
+    // Not made as far as anyone can say: he is told to look, and what he moves away or a fetch clears after that isn't
+    // deleted by a write that comes late.
+    late_never = true;
     CHECK(!tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &kept, 1));
+    CHECK(says(&app, "any still listed isn't deleted") && deletes_kept(&app) == 1);
+    late_never = false;
     lost = nullptr;
-    tmail_app_drop(&app);
-    // The next window: only what he was told is deleted is.
-    app_new(&app);
-    struct tmail_pending_deletes meant = {0};
-    CHECK(deletes_kept(&app) == 2 && tmail_app_deletes_meant(&app, 0, &meant));
-    CHECK(meant.len == 1 && meant.items[0].uids.len == 1 && meant.items[0].uids.items[0] == goes);
+    open_folder(&app, "INBOX");
+    CHECK(app.items.len > 1 && app.items.items[0].message.uid == kept);
+    const uint32_t cleared = app.items.items[1].message.uid;
+    CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &kept, 1, STR("Archive")));
+    struct tmail_err err;
+    str id = buf_str(&app.accounts.items[0].id);
+    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &kept, 1, &err) == status_ok);
     CHECK(deletes_kept(&app) == 1);
-    tmail_pending_deletes_drop(&meant);
+    CHECK(tmail_store_reset_folder(&app.store, id, STR("INBOX"), &err) == status_ok);
+    CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &cleared, 1, &err) == status_ok);
+    CHECK(deletes_kept(&app) == 1); // the one he was told is deleted
+    // That one listed again, and moved away: it isn't deleted either.
+    CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &goes, 1, STR("Archive")) && deletes_kept(&app) == 0);
     tmail_app_drop(&app);
 }
 
