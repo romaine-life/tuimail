@@ -724,7 +724,6 @@ void tmail_app_drop(struct tmail_app *app) {
     if (app->undoing.a != nullptr) {
         ALLOC_DROP(app->undoing.a, app->undoing.items, app->undoing.cap);
     }
-    confirms_drop(&app->deletes_unsure);
     tmail_app_picker_close(app);
     tmail_app_palette_close(app);
     tmail_app_confirm_close(app);

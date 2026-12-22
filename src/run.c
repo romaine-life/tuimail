@@ -99,12 +99,6 @@ static void run_say_close(const struct tmail_app *app) {
 // What a run begins once the mail can be read: at its start, or as the database can be asked at last.
 static void run_begin(struct tmail_app *app) {
     tmail_app_listen_for_agents(app);
-    for (size_t i = 0; i < app->accounts.len; i++) {
-        // What an earlier window said wasn't deleted, though the delete was kept, is taken back.
-        struct tmail_pending_deletes meant = {0};
-        (void)tmail_app_deletes_meant(app, i, &meant);
-        tmail_pending_deletes_drop(&meant);
-    }
     tmail_app_follow(app);
 }
 

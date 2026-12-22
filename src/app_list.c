@@ -1595,6 +1595,10 @@ bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
     struct tmail_changed_list changed = {0};
     uint32_t uidvalidity = 0;
     bool read = tmail_app_uidvalidity_read(app, account, folder, &uidvalidity);
+    struct tmail_err err;
+    // One moved is not to be deleted for ever: a delete still on its way there goes first.
+    read = read && (app->demo || tmail_store_done_deletes(&app->store, buf_str(&app->accounts.items[account].id), folder,
+                                                         uids, n, &err) == status_ok);
     for (size_t k = 0; k < keys.len && read; k++) {
         read = change_keeps(app, &keys.items[k], nullptr, to, &changed);
     }
@@ -1630,7 +1634,6 @@ bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
         }
     }
     uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
-    struct tmail_err err;
     if (app->demo) {
         struct tmail_rec_asked r = {.kind = STR("move"), .folder = folder, .uids = {(uint32_t *)uids, n}, .to = to};
         (void)tmail_app_send(app, account, &r);
@@ -1736,55 +1739,21 @@ void tmail_app_delete(struct tmail_app *app) {
     tmail_app_ask_next_delete(app);
 }
 
-// The deletes said as not done that may have been kept all the same: none stays, or false.
-static bool take_back_deletes(struct tmail_app *app) {
-    while (app->deletes_unsure.len > 0) {
-        struct tmail_confirm *c = &app->deletes_unsure.items[app->deletes_unsure.len - 1];
-        struct tmail_err err;
-        if (tmail_store_done_deletes(&app->store, buf_str(&app->accounts.items[c->account].id), buf_str(&c->folder),
-                                     c->uids.items, c->uids.len, &err) != status_ok) {
-            return false;
-        }
-        tmail_confirm_drop(c);
-        app->deletes_unsure.len--;
+// Whether none of uids is listed in folder any more.
+static bool unlisted(struct tmail_app *app, str id, str folder, const uint32_t *uids, size_t n) {
+    uint32_t low = UINT32_MAX, high = 0;
+    for (size_t u = 0; u < n; u++) {
+        low = uids[u] < low ? uids[u] : low;
+        high = uids[u] > high ? uids[u] : high;
     }
-    return true;
-}
-
-bool tmail_app_deletes_meant(struct tmail_app *app, size_t i, struct tmail_pending_deletes *out) {
-    struct allocator *a = app->a;
-    str id = buf_str(&app->accounts.items[i].id);
+    struct tmail_u32s listed = {0};
     struct tmail_err err;
-    bool known = take_back_deletes(app) && tmail_store_pending_deletes(&app->store, id, out, a, &err) == status_ok;
-    for (size_t k = 0; k < out->len && known; k++) {
-        struct tmail_pending_delete *p = &out->items[k];
-        uint32_t low = UINT32_MAX, high = 0;
-        for (size_t u = 0; u < p->uids.len; u++) {
-            low = p->uids.items[u] < low ? p->uids.items[u] : low;
-            high = p->uids.items[u] > high ? p->uids.items[u] : high;
-        }
-        struct tmail_u32s listed = {0};
-        struct tmail_u32s not_meant = {0};
-        known = tmail_store_uids(&app->store, id, buf_str(&p->folder), low, high, &listed, a, &err) == status_ok;
-        size_t meant = 0;
-        for (size_t u = 0; u < p->uids.len && known; u++) {
-            if (tmail_u32s_has(&listed, p->uids.items[u])) {
-                tmail_u32s_push(&not_meant, p->uids.items[u], a);
-            } else {
-                p->uids.items[meant++] = p->uids.items[u];
-            }
-        }
-        p->uids.len = meant;
-        known = known && (not_meant.len == 0 ||
-                          tmail_store_done_deletes(&app->store, id, buf_str(&p->folder), not_meant.items,
-                                                   not_meant.len, &err) == status_ok);
-        tmail_u32s_drop(&listed);
-        tmail_u32s_drop(&not_meant);
+    bool gone = tmail_store_uids(&app->store, id, folder, low, high, &listed, app->a, &err) == status_ok;
+    for (size_t u = 0; u < n && gone; u++) {
+        gone = !tmail_u32s_has(&listed, uids[u]);
     }
-    if (!known) {
-        tmail_pending_deletes_drop(out);
-    }
-    return known;
+    tmail_u32s_drop(&listed);
+    return gone;
 }
 
 bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder, uint32_t uidvalidity,
@@ -1795,43 +1764,32 @@ bool tmail_app_delete_forever(struct tmail_app *app, size_t account, str folder,
     list_put(&idb, &app->accounts.items[account].id);
     str id = buf_str(&idb);
     struct tmail_err err;
-    // First: the server is asked for it until it is made there, though this window or this PC is gone.
-    if (!take_back_deletes(app)) {
-        tmail_app_unreached(app, "Not deleted");
-        buf_drop(&idb);
-        return false;
-    }
-    if (tmail_store_add_pending_deletes(&app->store, id, folder, uidvalidity, uids, n, &err) != status_ok) {
-        // It may have been kept: it is taken back before another is asked for, and none makes it before that, as the
-        // messages are still listed.
-        struct tmail_confirm *c = DECL_PUSH(app->deletes_unsure, a);
-        *c = (struct tmail_confirm){.kind = tmail_confirm_delete_forever, .account = account};
-        buf_init(&c->folder, a);
-        buf_put(&c->folder, folder);
-        for (size_t k = 0; k < n; k++) {
-            tmail_u32s_push(&c->uids, uids[k], a);
-        }
-        tmail_app_unreached(app, "Not deleted");
+    uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
+    // First: the server is asked for it until it is made there, though this window or this PC is gone. Off the list by
+    // the same change, so the list says whether one with no answer was made.
+    if (tmail_store_add_pending_deletes(&app->store, id, folder, uidvalidity, uids, n, &err) != status_ok &&
+        !unlisted(app, id, folder, uids, n)) {
+        struct buf said;
+        buf_init(&said, a);
+        tmail_plural(n, STR("message"), &said);
+        tmail_app_reload(app);
+        tmail_app_errorf(app, "The mail stopped answering as %.*s went: look again in a moment, any still listed isn't "
+                              "deleted", (int)said.len, said.ptr);
+        buf_drop(&said);
         buf_drop(&idb);
         return false;
     }
     struct tmail_keys keys = {0};
     keys_of(account, folder, uids, n, &keys, a);
-    uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
     // Gone for good: the changes kept about them keep nothing of them.
     tmail_app_stored(STR("forget_changed"), tmail_store_forget_changed(&app->store, id, folder, uids, n, &err), &err);
-    const bool removed = tmail_store_remove(&app->store, id, folder, uids, n, &err) == status_ok;
+    tmail_app_stored(STR("remove"), tmail_store_remove(&app->store, id, folder, uids, n, &err), &err);
     tmail_app_note_removed(app, account, folder, n, unread);
     tmail_app_take_off_list(app, keys.items, keys.len);
     struct buf said;
     buf_init(&said, a);
     tmail_plural(n, STR("message"), &said);
-    if (removed) {
-        tmail_app_infof(app, "%.*s deleted", (int)said.len, said.ptr);
-    } else {
-        tmail_app_errorf(app, "The mail stopped answering as %.*s went: look again in a moment, any still listed isn't "
-                              "deleted", (int)said.len, said.ptr);
-    }
+    tmail_app_infof(app, "%.*s deleted", (int)said.len, said.ptr);
     buf_drop(&said);
     tmail_keys_drop(&keys);
     buf_drop(&idb);
