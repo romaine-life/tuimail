@@ -601,6 +601,7 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
                     const str *data_dir, bool demo) {
     *app = (struct tmail_app){
         .a = a,
+        .away = store->away,
         .store = *store,
         .settings = *settings,
         .keychain = keychain,
@@ -635,6 +636,8 @@ void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_sto
     app->place.all_inboxes = true;
     buf_init(&app->place.folder, a);
     buf_init(&app->search, a);
+    buf_init(&app->listed, a);
+    buf_init(&app->list_why, a);
     buf_init(&app->status.text, a);
     tmail_change_init(&app->change, a);
     app->confirm_at = platform_timer_ms();
@@ -745,6 +748,8 @@ void tmail_app_drop(struct tmail_app *app) {
     tmail_items_drop(&app->items);
     tmail_keys_drop(&app->marked);
     buf_drop(&app->search);
+    buf_drop(&app->listed);
+    buf_drop(&app->list_why);
     tmail_app_reader_close(app);
     tmail_app_prompt_close(app);
     tmail_groups_drop(&app->tagging);
@@ -770,7 +775,7 @@ size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *
     tmail_account_id(account, &acc->id);
     str id = buf_str(&acc->id);
     struct tmail_err err;
-    if (tmail_store_folders(&app->store, id, &acc->folders, a, &err) != status_ok) {
+    if (!app->away && tmail_store_folders(&app->store, id, &acc->folders, a, &err) != status_ok) {
         tmail_folders_drop(&acc->folders);
     }
     acc->expanded = true;
@@ -873,6 +878,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
+    tmail_app_retry_list(app);
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
     // refused has been answered.
     if (!app->settings.agents && app->agents != nullptr) {
@@ -1238,6 +1244,12 @@ static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state)
     if (state->kind == tmail_state_need_password) {
         tmail_app_errorf(app, "%.*s needs you to sign in: P on its row opens your browser", (int)name.len, name.ptr);
     }
+    // Why it's offline, once: each later try that fails says nothing until it was back.
+    if (state->kind == tmail_state_offline && !acc->said_offline) {
+        tmail_app_errorf(app, "%.*s is offline, and tried again by itself: %.*s", (int)name.len, name.ptr,
+                         (int)state->why.len, state->why.ptr);
+    }
+    acc->said_offline = state->kind == tmail_state_offline || (acc->said_offline && state->kind == tmail_state_connecting);
     if (state->kind != tmail_state_online && state->kind != tmail_state_connecting) {
         bufs_clear(&acc->syncing);
     }

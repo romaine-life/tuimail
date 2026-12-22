@@ -581,14 +581,16 @@ static str ui_hints(const struct tmail_app *app) {
     if (app->picker != nullptr || app->has_help || app->confirm != nullptr || app->palette != nullptr) {
         return STR("");
     }
+    if (app->away) {
+        return STR("`q` quit");
+    }
     if (app->composer != nullptr) {
         // Ctrl-e's editor is dropped (ORD-362).
         return STR("`Ctrl-p` commands · `Tab` next field · `Ctrl-s` send · `Ctrl-d` save draft · `Ctrl-o` attach · `Esc` close");
     }
     switch (app->focus) {
     case tmail_focus_sidebar:
-        return STR("`/` commands · `Enter` open · `j k` move · `Tab` messages · `c` write · `+` add account · `?` "
-                   "help");
+        return STR("`/` commands · `Enter` open · `j k` move · `Tab` messages · `c` write · `?` help");
     case tmail_focus_list:
         if (app->marked.len > 0) {
             return STR("`/` commands · `Space` mark · `d` delete · `e` archive · `m` move · `t` tag · `u` "
@@ -611,6 +613,13 @@ static str ui_hints(const struct tmail_app *app) {
 static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
     const struct tmail_app *app = u->app;
     const struct tmail_colors *c = &app->colors;
+    if (app->list_failed) {
+        struct buf text;
+        buf_init(&text, u->a);
+        buf_format(&text, " %.*s can't reach the mail ", (int)app->icons.offline.len, app->icons.offline.ptr);
+        *out = tui_span_styled(tmail_ui_keep_buf(u, &text), tmail_ui_fg(c->red));
+        return true;
+    }
     size_t first = app->place.all_inboxes ? 0 : app->place.account;
     size_t end = app->place.all_inboxes ? app->accounts.len : app->place.account + 1;
     for (size_t i = first; i < end && i < app->accounts.len; i++) {
@@ -626,7 +635,7 @@ static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
         buf_init(&text, u->a);
         struct tui_color color = c->dim;
         if (a->state.kind == tmail_state_need_password) {
-            buf_format(&text, " %.*s: password needed · P ", (int)name.len, (const char *)name.ptr);
+            buf_format(&text, " %.*s: sign in · P ", (int)name.len, (const char *)name.ptr);
             color = c->warning;
         } else if (a->state.kind == tmail_state_offline) {
             buf_format(&text, " %.*s %.*s offline ", (int)app->icons.offline.len, app->icons.offline.ptr,

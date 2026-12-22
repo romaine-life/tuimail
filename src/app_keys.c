@@ -179,7 +179,6 @@ void tmail_app_sidebar_rows(const struct tmail_app *app, struct tmail_rows *out)
         }
     }
     tmail_folder_rows_drop(&folders);
-    *DECL_PUSH(*out, app->a) = (struct tmail_row){.kind = tmail_row_add};
 }
 
 void tmail_app_sync_sidebar(struct tmail_app *app) {
@@ -257,7 +256,6 @@ static void on_sidebar_key(struct tmail_app *app, struct tui_key_event key) {
         } else if (row->kind == tmail_row_folder) {
             open_folder_row(app, row->account, row->folder);
         }
-        // The add-account row opens the setup form (chunk 11).
     } else if (k == tui_key_esc || is_char(key, 'h') || k == tui_key_left) {
         if (row != nullptr && row->kind == tmail_row_folder) {
             size_t i = row->account;
@@ -1006,6 +1004,17 @@ static bool typed(struct tui_key_event key) {
 }
 
 void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *events, size_t n) {
+    // Nothing is read yet, nor where he was: only quitting means anything.
+    for (size_t i = 0; app->away && i < n; i++) {
+        const struct tui_key_event *k = &events[i].key;
+        if (events[i].kind != tui_event_key || k->kind == tui_key_release) {
+            continue;
+        }
+        app->quit = app->quit || is_char(*k, 'q') || (is_char(*k, 'c') && ctrl_of(*k));
+    }
+    if (app->away) {
+        return;
+    }
     size_t presses = 0;
     bool repeated = true;
     const struct tui_key_event *first = nullptr;

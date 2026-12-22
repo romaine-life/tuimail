@@ -277,7 +277,9 @@ STATUS enum status tmail_store_open(struct tmail_store *out, struct tmail_err *e
     // Changes past their time are never shown.
     const struct tmail_rec_edit_changes_ask old = {.edit = tmail_rec_changes_edit_old,
                                                    .since = store_now() - TMAIL_KEEP_CHANGES_FOR};
-    return store_do(out, &tmail_rec_edit_changes_call, &old, &(struct tmail_rec_edit_changes_answer){}, err);
+    const enum status st = store_do(out, &tmail_rec_edit_changes_call, &old, &(struct tmail_rec_edit_changes_answer){}, err);
+    out->away = st != status_ok;
+    return st;
 }
 
 // ---- folders ------------------------------------------------------------------------------------

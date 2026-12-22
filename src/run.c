@@ -96,11 +96,18 @@ static void run_say_close(const struct tmail_app *app) {
     tui_event_close_key(key);
 }
 
-STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
+// What a run begins once the mail can be read: at its start, or as the database can be asked at last.
+static void run_begin(struct tmail_app *app) {
     tmail_app_listen_for_agents(app);
     for (size_t i = 0; i < app->accounts.len; i++) {
         tmail_app_redo_deletes(app, i);
         tmail_app_check(app, i, true);
+    }
+}
+
+STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
+    if (!app->away) {
+        run_begin(app);
     }
     uint64_t next_tick = platform_timer_ms() + TICK_MS;
     struct lang_world *w = lang_world_current();
@@ -126,6 +133,9 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
         }
         uint64_t now = platform_timer_ms();
         if (now >= next_tick) {
+            if (tmail_app_try_home(app)) {
+                run_begin(app);
+            }
             tmail_app_on_tick(app);
             next_tick = now + TICK_MS;
             continue;
