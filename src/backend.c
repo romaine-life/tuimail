@@ -1026,14 +1026,13 @@ STATUS static enum status be_delete_noted(struct house_node *node, struct lang_w
 enum status tmail_rec_set_deletes_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                      const struct tmail_rec_set_deletes_ask *in,
                                      struct tmail_rec_set_deletes_answer *out, struct error *err) {
-    (void)out;
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < in->uids.len; i++) {
         str key = be_key(a, in->account, &in->folder, &in->uids.items[i]);
         struct tmail_rec_message listed;
+        struct tmail_rec_pending_delete r;
         uint64_t version = 0;
         if (in->done) {
-            struct tmail_rec_pending_delete r;
             st = tmail_rec_pending_delete_get_on(node, a, key, &r, &version, err);
             st = st == status_ok && version != 0 ? tmail_rec_pending_delete_remove_in(w, key, version, err) : st;
             continue;
@@ -1044,6 +1043,14 @@ enum status tmail_rec_set_deletes_on(struct house_node *node, struct lang_writin
         if (st == status_ok && version != 0) {
             st = tmail_rec_message_remove_in(w, key, version, err);
             st = st == status_ok ? be_delete_noted(node, w, a, in, in->uids.items[i], err) : st;
+        } else if (st == status_ok) {
+            // Asked again, its first answer lost: noted already.
+            st = tmail_rec_pending_delete_get_on(node, a, key, &r, &version, err);
+            version = st == status_ok && version != 0 && r.uidvalidity == in->uidvalidity ? version : 0;
+        }
+        if (st == status_ok && version != 0) {
+            BE_ROOM(a, out->uids.items, out->uids.len);
+            out->uids.items[out->uids.len++] = in->uids.items[i];
         }
     }
     return st;

@@ -915,28 +915,37 @@ STATUS enum status tmail_store_move_local(struct tmail_store *s, str account, st
 // ---- deletes for good on their way --------------------------------------------------------------
 
 STATUS static enum status store_set_deletes(struct tmail_store *s, struct tmail_rec_set_deletes_ask ask,
-                                            const uint32_t *uids, size_t n, struct tmail_err *err) {
+                                            const uint32_t *uids, size_t n, struct tmail_u32s *noted,
+                                            struct allocator *a, struct tmail_err *err) {
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < n; i += ask.uids.len) {
         ask.uids.items = (uint32_t *)&uids[i]; // only read
         ask.uids.len = n - i < STORE_ASK_ITEMS ? n - i : STORE_ASK_ITEMS;
-        st = store_do(s, &tmail_rec_set_deletes_call, &ask, &(struct tmail_rec_set_deletes_answer){}, err);
+        struct store_asking q;
+        store_begin(&q);
+        struct tmail_rec_set_deletes_answer got = {};
+        st = store_ask(s, &q, &tmail_rec_set_deletes_call, &ask, &got, err);
+        for (size_t k = 0; st == status_ok && noted != nullptr && k < got.uids.len; k++) {
+            *DECL_PUSH(*noted, a) = got.uids.items[k];
+        }
+        store_end(&q);
     }
     return st;
 }
 
 STATUS enum status tmail_store_add_pending_deletes(struct tmail_store *s, str account, str folder,
                                                    uint32_t uidvalidity, const uint32_t *uids, size_t n,
+                                                   struct tmail_u32s *noted, struct allocator *a,
                                                    struct tmail_err *err) {
     return store_set_deletes(
         s, (struct tmail_rec_set_deletes_ask){.account = account, .folder = folder, .uidvalidity = uidvalidity}, uids,
-        n, err);
+        n, noted, a, err);
 }
 
 STATUS enum status tmail_store_done_deletes(struct tmail_store *s, str account, str folder, const uint32_t *uids,
                                             size_t n, struct tmail_err *err) {
     return store_set_deletes(s, (struct tmail_rec_set_deletes_ask){.account = account, .folder = folder, .done = true},
-                             uids, n, err);
+                             uids, n, nullptr, nullptr, err);
 }
 
 STATUS enum status tmail_store_pending_deletes(struct tmail_store *s, str account,
