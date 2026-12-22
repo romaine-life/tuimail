@@ -9,6 +9,7 @@
 // attachments picker's saving, and until then is refused as tuimail not doing it yet.
 #include "app.h"
 
+#include <base/ascii.h>
 #include "base/utf8.h"
 
 #include <platform/core.h>
@@ -17,43 +18,6 @@
 #include <stdlib.h>
 
 // --- Small things ----------------------------------------------------------------------------------
-
-// A string as Rust's {:?} writes it: quoted, with \\, \", \t, \r, \n, \0 and other control
-// characters escaped. Appended.
-static void agents_debug_quoted(str s, struct buf *out) {
-    buf_put_byte(out, '"');
-    for (size_t i = 0; i < s.len; i++) {
-        unsigned char c = (unsigned char)s.ptr[i];
-        switch (c) {
-        case '"':
-            buf_put(out, STR("\\\""));
-            break;
-        case '\\':
-            buf_put(out, STR("\\\\"));
-            break;
-        case '\t':
-            buf_put(out, STR("\\t"));
-            break;
-        case '\r':
-            buf_put(out, STR("\\r"));
-            break;
-        case '\n':
-            buf_put(out, STR("\\n"));
-            break;
-        case 0:
-            buf_put(out, STR("\\0"));
-            break;
-        default:
-            if (c < 0x20 || c == 0x7f) {
-                buf_format(out, "\\u{%x}", (unsigned)c);
-            } else {
-                buf_put(out, str_slice(s, i, 1));
-            }
-            break;
-        }
-    }
-    buf_put_byte(out, '"');
-}
 
 static bool agents_ascii_eq_ignore_case(str a, str b) {
     if (a.len != b.len) {
@@ -286,7 +250,7 @@ bool tmail_app_agent_account(const struct tmail_app *app, str name, size_t *out,
         }
     }
     buf_put(why, STR("There's no account "));
-    agents_debug_quoted(name, why);
+    ascii_quote(why, ascii_quote_rust, name);
     buf_put(why, STR(": see list_accounts"));
     return false;
 }
@@ -337,7 +301,7 @@ bool tmail_app_agent_folder(const struct tmail_app *app, size_t i, str name, str
     if (f == nullptr) {
         tmail_account_shown_name(&acc->account, why);
         buf_put(why, STR(" has no folder "));
-        agents_debug_quoted(name, why);
+        ascii_quote(why, ascii_quote_rust, name);
         buf_put(why, STR(": see list_folders"));
         return false;
     }
