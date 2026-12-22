@@ -76,7 +76,7 @@ service Mail {
   rpc NextUid(NextUidAsk) returns (NextUidAnswer) {
     option (changes) = true;
   }
-  // Deletes for good still to make, or, with done, made.
+  // Deletes for good still to make, of what is still listed, or, with done, made.
   rpc SetDeletes(SetDeletesAsk) returns (SetDeletesAnswer) {
     option (changes) = true;
   }
@@ -357,7 +357,9 @@ message SetDeletesAsk {
   bool done = 5;
 }
 
-message SetDeletesAnswer {}
+message SetDeletesAnswer {
+  repeated uint32 uids = 1; // those to be deleted: what was no longer listed isn't
+}
 
 message RememberAsk {
   repeated Address addresses = 1; // addr (lower case) and name
