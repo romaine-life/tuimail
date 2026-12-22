@@ -821,14 +821,29 @@ struct tmail_narrow {
     bool starred_only;
 };
 
+// How long an ask made on the thread the window is drawn on may hold it (limit.c): past that it fails, and those after
+// it fail at once, until the mail is known to answer. Made, used and freed on that one thread.
+struct tmail_limit;
+struct tmail_limit *tmail_limit_new(void);
+void tmail_limit_free(struct tmail_limit *l); // nullptr: nothing
+// An ask begins: what ends it, or nullptr when the mail doesn't answer and none is to be made.
+struct retry_stop *tmail_limit_begin(struct tmail_limit *l);
+// It ended, answered or failed: true when its time was up.
+bool tmail_limit_end(struct tmail_limit *l, bool answered);
+// Whether the mail doesn't answer (false for nullptr), and that it does again.
+bool tmail_limit_silent(struct tmail_limit *l);
+void tmail_limit_answers(struct tmail_limit *l);
+
 struct tmail_store {
     struct lang_line line;
     struct retry_stop *stop; // ends the wait of each ask at once, as a failure; nullptr: nothing does
+    struct tmail_limit *limit; // how long an ask may hold its thread, stop then unused; nullptr: as long as it takes
     bool away;               // the database couldn't be asked when it was opened
 };
 
-// The store over the line tmail_line_set gave: changes past TMAIL_KEEP_CHANGES_FOR dropped.
-STATUS enum status tmail_store_open(struct tmail_store *out, struct tmail_err *err);
+// Opens s over the line tmail_line_set gave, its stop and its limit the caller's: changes past TMAIL_KEEP_CHANGES_FOR
+// dropped.
+STATUS enum status tmail_store_open(struct tmail_store *s, struct tmail_err *err);
 // The cache tuimail kept before the records (tuimail.db, SQLite's file), at path: while it's there it
 // is imported (tmail_store_import), then renamed tuimail.db.imported, with its log beside it. Nothing
 // when it isn't there. On failure it's left as it is, for the next start to import again.

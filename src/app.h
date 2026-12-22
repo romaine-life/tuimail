@@ -495,6 +495,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_attached, // ok: a client of the world is attached to this tuimail's session (world.c)
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
     tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
+    tmail_app_home,           // job: the mail asked for again (home), or why it still can't be (app_home.c)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
@@ -627,6 +628,7 @@ struct tmail_app_event {
     struct tmail_tui_events terminal;
     struct tmail_tokens tokens;
     bool has_tokens;
+    struct tmail_home_ask *home; // the event's
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -723,8 +725,12 @@ struct tmail_app {
     struct buf listed;      // which place or search items is of
     struct buf list_why;    // when list_failed: why the database couldn't be asked for the list
     uint64_t list_tried;    // when it was asked last
-    // Called once the database can be asked, when it couldn't at the start (away): what else a start reads (entry.c).
+    struct retry_stop *home_asked; // ends the ask for it under way, made again by itself (app_home.c); nullptr: none is
+    // Of a start whose database couldn't be asked (away), once it can: what else it reads first, on the asking job, then
+    // what it lays over the mail (entry.c), and what a run begins (run.c). Each may be nullptr.
+    bool (*home_first)(struct tmail_store *store, str dir, struct tmail_err *err);
     void (*home_back)(struct tmail_app *app);
+    void (*home_begin)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
     struct tmail_groups tagging; // what a new tag being typed is for
@@ -938,10 +944,21 @@ void tmail_app_account_name(const struct tmail_app *app, size_t i, struct buf *o
 void tmail_app_folder_name(const struct tmail_app *app, size_t i, str folder, struct buf *out);
 // Fills the list for the place, keeping the cursor on the same message.
 void tmail_app_reload(struct tmail_app *app);
-// The start's reading again, while the app is away: true once it came, the app then as a start leaves it.
-bool tmail_app_try_home(struct tmail_app *app);
-// The list read again when it couldn't be, a while after the last try.
-void tmail_app_retry_list(struct tmail_app *app);
+// The messages of the folder, or of the search in it or in them all (folder nullptr), from any thread.
+STATUS enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search,
+                                       struct tmail_messages *found, struct allocator *a, struct tmail_err *err);
+// Which place or search the list is to be of.
+void tmail_app_list_name(const struct tmail_app *app, struct buf *out);
+// The list as h found it, in the place h asked about.
+void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *h);
+
+// Asks for the mail again, on a job, when it couldn't be read: a while after the last try, one ask at a time.
+void tmail_app_ask_home(struct tmail_app *app);
+// What that job brought: the start's reading when the app was away, the app then as a start leaves it, else the list.
+void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h);
+// What it found of account i.
+struct tmail_messages *tmail_home_found(struct tmail_home_ask *h, size_t i);
+void tmail_home_ask_free(struct tmail_home_ask *h);
 // Shows place (moved in).
 void tmail_app_open_place(struct tmail_app *app, struct tmail_app_place *place);
 const struct tmail_item *tmail_app_selected_item(const struct tmail_app *app);

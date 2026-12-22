@@ -3,6 +3,8 @@
 // app_keys.c.
 #include "app.h"
 
+#include <retry.h>
+
 #include <stdarg.h>
 #include <stdlib.h>
 
@@ -312,6 +314,9 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     }
     if (e->has_tokens) {
         tmail_tokens_drop(&e->tokens);
+    }
+    if (e->home != nullptr) {
+        tmail_home_ask_free(e->home);
     }
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
@@ -721,6 +726,9 @@ void tmail_app_drop(struct tmail_app *app) {
         }
     }
     tmail_app_sign_in_stop(app);
+    if (app->home_asked != nullptr) {
+        retry_stop_now(app->home_asked); // its event frees it
+    }
     for (size_t i = 0; i < app->jobs.len; i++) {
         platform_thread_join(app->jobs.items[i].thread);
     }
@@ -878,7 +886,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 }
 
 void tmail_app_on_tick(struct tmail_app *app) {
-    tmail_app_retry_list(app);
+    tmail_app_ask_home(app);
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
     // refused has been answered.
     if (!app->settings.agents && app->agents != nullptr) {
@@ -1179,6 +1187,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_sent:
         job_join(app, e->job);
         tmail_app_on_sent(app, e);
+        break;
+    case tmail_app_home:
+        job_join(app, e->job);
+        tmail_app_on_home(app, e->home);
         break;
     case tmail_app_extracted:
         job_join(app, e->job);
