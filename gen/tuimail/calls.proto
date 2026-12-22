@@ -506,9 +506,13 @@ message SetAskedAsk {
   // "found": the messages, under this uidvalidity
   repeated uint32 uids = 8;
   uint32 uidvalidity = 9;
+  bool taken_back = 10; // a message still to be sent or put in Drafts, by him: it fails with why, its text kept; refused
+                        // once a server may have it
 }
 
-message SetAskedAnswer {}
+message SetAskedAnswer {
+  bool gone = 1; // a state set of one that is made, taken back or given up: nothing is to be done about it
+}
 
 message SetAccountAsk {
   Account account = 1;

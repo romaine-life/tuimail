@@ -1513,13 +1513,28 @@ STATUS static enum status be_asked_follows(struct house_node *node, struct lang_
 enum status tmail_rec_set_asked_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                    const struct tmail_rec_set_asked_ask *in, struct tmail_rec_set_asked_answer *out,
                                    struct error *err) {
-    (void)out;
     str folder = STR(TMAIL_ASKED_FOLDER);
     str key = be_key(a, in->account, &folder, &in->id);
     struct tmail_rec_asked r;
     uint64_t version = 0;
     if (tmail_rec_asked_get_on(node, a, key, &r, &version, err) != status_ok) {
         return status_failed;
+    }
+    bool failed = version != 0 && str_eq(r.state, BE_FAILED);
+    if (in->taken_back) {
+        if (version == 0 || failed || !str_eq(r.state, BE_WAITING)) {
+            error_set(err, version == 0 ? "it is done, or was taken off the list, already"
+                           : failed     ? "it was taken back, or refused, already"
+                                        : "a server is being given it now");
+            return status_failed;
+        }
+        r.state = BE_FAILED;
+        r.why = in->why;
+        return tmail_rec_asked_put_in(w, key, &r, &version, err);
+    }
+    if (in->state.len > 0 && (version == 0 || failed)) {
+        out->gone = true;
+        return status_ok;
     }
     if (version == 0) {
         return status_ok;

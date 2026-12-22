@@ -628,6 +628,16 @@ static bool ui_connection(struct tmail_ui *u, struct tui_span *out) {
         *out = tui_span_styled(tmail_ui_keep_buf(u, &text), tmail_ui_fg(c->red));
         return true;
     }
+    size_t to_go = tmail_app_to_go(app);
+    if (to_go > 0) {
+        struct buf text;
+        buf_init(&text, u->a);
+        buf_put_byte(&text, ' ');
+        tmail_plural(to_go, STR("message"), &text);
+        buf_put(&text, STR(" to be sent · E "));
+        *out = tui_span_styled(tmail_ui_keep_buf(u, &text), tmail_ui_fg(c->warning));
+        return true;
+    }
     size_t first = app->place.all_inboxes ? 0 : app->place.account;
     size_t end = app->place.all_inboxes ? app->accounts.len : app->place.account + 1;
     for (size_t i = first; i < end && i < app->accounts.len; i++) {
@@ -806,7 +816,7 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `Enter` undo · `Esc` close ");
         break;
     case tmail_picker_not_done:
-        hint = STR(" `Enter` its text, or all of why · `d` take it off · `Esc` close ");
+        hint = STR(" `Enter` its text, or all of why · `d` take it back, or off · `Esc` close ");
         break;
     case tmail_picker_archive:
         hint = STR(" `Enter` read · `Esc` close ");
@@ -815,7 +825,7 @@ static void ui_picker(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `Enter` open · `y` copy · `Esc` close ");
         break;
     case tmail_picker_attachments:
-        hint = STR(" `Enter` open · `s` save to Downloads · `Esc` close ");
+        hint = STR(" `Enter` open · `s` save to Downloads · `S` save all · `Esc` close ");
         break;
     }
     // Links in columns: the site (from the whole URL, never from what the link says), what it says,

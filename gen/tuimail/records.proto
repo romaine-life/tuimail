@@ -223,7 +223,7 @@ message Asked {
   // "waiting", "begun" (the server may have been asked), "failed", or, of a search, "found", until the window that asked
   // has it
   string state = 22;
-  string why = 23; // when it failed, for him to read
+  string why = 23; // when it failed, or why a send still waits, for him to read
   string query = 24;
   string link = 25;
 }

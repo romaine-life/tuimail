@@ -67,6 +67,7 @@ struct tmail_fetch_account {
     uint64_t folders_at;
     uint64_t asked_at;   // when what is asked is looked at again though nobody said so; 0: now; UINT64_MAX: once told
     uint64_t deletes_at; // the deletes for good not before this
+    uint64_t send_at;    // nor a message sent: the sending server couldn't be reached
     uint64_t archive_at; // the archive's downloads not before this
     uint32_t tried_id;   // the one asked that lost the connection last, and how often in a row
     uint32_t tried;

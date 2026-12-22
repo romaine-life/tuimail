@@ -594,6 +594,7 @@ struct tmail_app_event {
     size_t n;
     bool ok;
     bool mailed;
+    bool all; // every attachment of the message: error says how it went, ok or not
     bool open;
     bool confirmed;
     bool has_draft;
@@ -983,7 +984,10 @@ void tmail_app_agent_clicked(struct tmail_app *app, uint64_t batch, size_t n, bo
 
 // How many things a server refused, in every account, that he hasn't dealt with.
 size_t tmail_app_not_done(const struct tmail_app *app);
-// E: what wasn't done, and why. Enter opens the text of one that has one, to send or save it again; d takes one off.
+// How many of his messages are still to be sent, or put in Drafts, in every account.
+size_t tmail_app_to_go(const struct tmail_app *app);
+// E: what is still to be sent, and what wasn't done and why. Enter opens the text of one that has one, to send or save
+// it again; d takes one off. One still to be sent is taken back by either, its text kept.
 void tmail_app_pick_not_done(struct tmail_app *app);
 void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p, bool dismiss);
 // A message opened from one: what it answered and stood for, and what is given up once it is asked for again.
@@ -1225,11 +1229,13 @@ void tmail_app_composer_paste(struct tmail_app *app, str pasted);
 void tmail_app_pick_link(struct tmail_app *app);
 // A and w: the reader's message's attachments, to open or save.
 void tmail_app_pick_attachment(struct tmail_app *app);
-// Enter, s or y (key) on the links or attachments picker p, taken from the app.
+// Enter, s, S or y (key) on the links or attachments picker p, taken from the app.
 void tmail_app_picked(struct tmail_app *app, const struct tmail_picker *p, struct tui_key_event key);
 // Saves attachment index of the reader's message, listed as listed, to the downloads folder; with
 // open, into tuimail's own opened/ folder, then opens it (confirmed: said yes to).
 void tmail_app_extract(struct tmail_app *app, uint32_t index, str listed, bool open, bool confirmed);
+// Saves every attachment of the reader's message to the downloads folder, and says how many.
+void tmail_app_extract_all(struct tmail_app *app);
 void tmail_app_on_extracted(struct tmail_app *app, const struct tmail_app_event *e);
 // Copies text to the clipboard, and says so.
 void tmail_app_copy(struct tmail_app *app, str text);

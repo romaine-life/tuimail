@@ -613,6 +613,96 @@ TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) 
     pcs_end(t);
 }
 
+static uint32_t to_send(int64_t ago, const char *state, const char *id) {
+    str to[] = {STR("ann@example.org")};
+    struct buf raw;
+    buf_init(&raw, A);
+    buf_format(&raw, "From: you@example.org\r\nTo: ann@example.org\r\nMessage-ID: <%s>\r\nSubject: The boat\r\n\r\n%s\r\n",
+               id, id);
+    return asks_with(0,
+                     (struct tmail_rec_asked){.at = (platform_unix_ms() / 1000) - ago,
+                                              .kind = STR("send"),
+                                              .to = STR("Sent"),
+                                              .from = STR(ME),
+                                              .recipients = {to, 1},
+                                              .message_id = str_from(id),
+                                              .state = str_from(state)},
+                     buf_str(&raw));
+}
+
+// Sent, starred while no PC fetches: both wait in the database, not in the window, so a tuimail that ends keeps them. He
+// sees what is still to be sent and takes it back, its text kept; one a server may have can't be; and a sending server
+// that can't be reached is waited for however long, never given up.
+TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
+    struct lang_trio *t = pcs_begin(131);
+    struct servers *s = servers_new();
+    struct made_up ports = {s->imap_port, s->smtp_port};
+    const struct tmail_fetch_servers servers = {
+        .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
+    const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
+    (void)servers_deliver(s, "INBOX", letter(1, ""));
+    job_begins(&jobs[0], &lines[0], &servers);
+    COMES(row(0, "INBOX", 1).uid == 1);
+    CHECK(job_ends(&jobs[0]));
+
+    struct tmail_app w[2];
+    window_begins(&w[0], 0, &ports);
+    window_begins(&w[1], 1, &ports);
+    SHOWS(shown(&w[0], 1) != nullptr);
+    const struct tmail_key one = {.account = 0, .folder = w[0].items.items[0].message.folder, .uid = 1};
+    CHECK(tmail_app_set_flag(&w[0], &one, 1, tmail_flag_flagged, true));
+    uint32_t id = to_send(0, "waiting", "boat-1@example.org");
+    SHOWS(tmail_app_to_go(&w[0]) == 1 && tmail_app_to_go(&w[1]) == 1 && w[0].accounts.items[0].waiting == 2);
+    // The window ends with nothing said, as in a crash; the next has both.
+    tmail_app_drop(&w[0]);
+    window_begins(&w[0], 0, &ports);
+    SHOWS(tmail_app_to_go(&w[0]) == 1 && w[0].accounts.items[0].waiting == 2);
+    CHECK(shown(&w[0], 1) != nullptr && shown(&w[0], 1)->message.flags.flagged);
+
+    // Taken back: its text opened, and still listed until it is sent again.
+    tmail_app_pick_not_done(&w[0]);
+    CHECK(w[0].picker != nullptr && w[0].picker->items.len == 1);
+    CHECK(servers_has(buf_str(&w[0].picker->items.items[0]), "To be sent, to ann@example.org"));
+    press(&w[0], tui_key_code(tui_key_enter));
+    SHOWS(w[0].composer != nullptr && tmail_app_to_go(&w[1]) == 0 && tmail_app_not_done(&w[1]) == 1);
+    CHECK(str_eq(asked(0, id).state, STR("failed")) && servers_has(whole(0, TMAIL_ASKED_FOLDER, id), "boat-1"));
+    // One a server is being given stays.
+    uint32_t begun = to_send(0, "begun", "boat-2@example.org");
+    struct tmail_store first = pcs_store(&pcs[0]);
+    struct tmail_rec_set_asked_answer got = {};
+    struct error err;
+    const struct tmail_rec_set_asked_ask back = {
+        .account = STR(ME), .id = begun, .taken_back = true, .why = STR("taken back")};
+    CHECK(tmail_line_ask(&first.line, &tmail_rec_set_asked_call, A, &back, &got, &err) != status_ok);
+    // And one taken back isn't begun by a PC that had it from before.
+    on(1, &tmail_rec_set_asked_call,
+       &(struct tmail_rec_set_asked_ask){.account = STR(ME), .id = id, .state = STR("begun")}, &got);
+    CHECK(got.gone && str_eq(asked(0, id).state, STR("failed")));
+    on(0, &tmail_rec_set_asked_call,
+       &(struct tmail_rec_set_asked_ask){.account = STR(ME), .id = begun, .given_up = true}, &got);
+
+    // Sent hours ago, and the sending server still away: it waits, with why. Reached, it goes; the one taken back doesn't.
+    uint32_t late = to_send(7200, "waiting", "boat-3@example.org");
+    ports.smtp_port = 9; // nothing is there
+    job_begins(&jobs[0], &lines[0], &servers);
+    COMES(asked(0, late).why.len > 0);
+    CHECK(str_eq(asked(0, late).state, STR("waiting")));
+    SHOWS(servers_look(s, "INBOX", 1).flagged);
+    CHECK(job_ends(&jobs[0]));
+    CHECK_EQ(atomic_load(&s->taken), 0);
+    ports.smtp_port = s->smtp_port;
+    job_begins(&jobs[1], &lines[1], &servers);
+    SHOWS(made(0, late) && servers_count(s, "Sent") == 1);
+    CHECK_EQ(atomic_load(&s->taken), 1);
+    CHECK(str_eq(asked(0, id).state, STR("failed")));
+
+    tmail_app_drop(&w[0]);
+    tmail_app_drop(&w[1]);
+    CHECK(job_ends(&jobs[1]));
+    servers_free(s);
+    pcs_end(t);
+}
+
 // ---- a search on the server, and a list told once
 
 static void windows_go_on(struct tmail_app w[2]) {

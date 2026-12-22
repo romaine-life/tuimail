@@ -613,7 +613,14 @@ void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e) {
             tmail_store_remember(&app->store, p->to.items, p->to.len, true, platform_unix_ms() / 1000, &err), &err);
     }
     tmail_app_put_elsewhere(app, i, &p->replying, &p->draft_of);
-    tmail_app_info(app, send ? STR("Sending…") : STR("Saving in Drafts…"));
+    enum tmail_state_kind state = app->accounts.items[i].state.kind;
+    if (state == tmail_state_offline || state == tmail_state_need_password) {
+        tmail_app_infof(app, "It is %s by itself once %s · E lists it, to take back",
+                        send ? "sent" : "saved in Drafts",
+                        state == tmail_state_offline ? "the server can be reached" : "you have signed in");
+    } else {
+        tmail_app_info(app, send ? STR("Sending…") : STR("Saving in Drafts…"));
+    }
     app->accounts.items[i].waiting++;
     if (app->asks != nullptr) {
         struct asks_mine *m = asks_mine_new(app, send ? asks_send : asks_draft, i, p->id);
@@ -649,12 +656,26 @@ size_t tmail_app_not_done(const struct tmail_app *app) {
     return n;
 }
 
-// "Not starred, 2 messages in Inbox": what r would have done. Appended.
+// A message he sent, or saved in Drafts, that is still to go.
+static bool asks_to_go(const struct tmail_rec_asked *r) {
+    return !asks_failed(r) && (asks_is(r, "send") || (asks_is(r, "append") && r->draft));
+}
+
+size_t tmail_app_to_go(const struct tmail_app *app) {
+    size_t n = 0;
+    const struct tmail_app_asks *s = app->asks;
+    for (size_t k = 0; s != nullptr && k < s->now.asked.len; k++) {
+        n += asks_to_go(&s->now.asked.items[k]);
+    }
+    return n;
+}
+
+// "Not starred, 2 messages in Inbox": what r would have done; "To be sent": what it does yet. Appended.
 static void asks_describe(const struct tmail_app *app, size_t i, const struct tmail_rec_asked *r, struct buf *out) {
     struct buf to;
     buf_init(&to, app->a);
     if (asks_is(r, "send")) {
-        buf_put(out, STR("Not sent"));
+        buf_put(out, asks_failed(r) ? STR("Not sent") : STR("To be sent"));
         if (r->recipients.len > 0) {
             buf_put(out, STR(", to "));
             tmail_one_line(r->recipients.items[0], 60, out);
@@ -666,7 +687,9 @@ static void asks_describe(const struct tmail_app *app, size_t i, const struct tm
         return;
     }
     if (asks_is(r, "append")) {
-        buf_put(out, r->draft ? STR("Not saved in Drafts") : STR("Sent, but the copy in Sent wasn't kept"));
+        buf_put(out, asks_to_go(r) ? STR("To be saved in Drafts")
+                     : r->draft    ? STR("Not saved in Drafts")
+                                   : STR("Sent, but the copy in Sent wasn't kept"));
         buf_drop(&to);
         return;
     }
@@ -1175,7 +1198,7 @@ void tmail_app_on_news(struct tmail_app *app) {
     tmail_app_follow_place(app);
 }
 
-// ---- what wasn't done
+// ---- what wasn't done, and what is still to be sent
 
 static int asks_newest_first(const void *x, const void *y) {
     const struct tmail_rec_asked *a = *(const struct tmail_rec_asked *const *)x;
@@ -1185,16 +1208,16 @@ static int asks_newest_first(const void *x, const void *y) {
 
 void tmail_app_pick_not_done(struct tmail_app *app) {
     struct allocator *a = app->a;
-    size_t n = tmail_app_not_done(app);
+    size_t n = tmail_app_not_done(app) + tmail_app_to_go(app);
     if (n == 0) {
-        tmail_app_info(app, STR("Everything asked of the servers was done, or still waits"));
+        tmail_app_info(app, STR("Nothing was refused, and no message waits to be sent"));
         return;
     }
     const struct tmail_rec_asks_answer *now = &app->asks->now;
     const struct tmail_rec_asked **rows = ALLOC(a, const struct tmail_rec_asked *, n);
     size_t len = 0;
     for (size_t k = 0; k < now->asked.len; k++) {
-        if (asks_refused(&now->asked.items[k])) {
+        if (asks_refused(&now->asked.items[k]) || asks_to_go(&now->asked.items[k])) {
             rows[len++] = &now->asked.items[k];
         }
     }
@@ -1203,7 +1226,7 @@ void tmail_app_pick_not_done(struct tmail_app *app) {
     p->kind = tmail_picker_not_done;
     buf_init(&p->folder, a);
     buf_init(&p->title, a);
-    buf_put(&p->title, STR(" Not done "));
+    buf_put(&p->title, STR(" To be sent, and not done "));
     struct buf item;
     buf_init(&item, a);
     for (size_t k = 0; k < len; k++) {
@@ -1220,8 +1243,10 @@ void tmail_app_pick_not_done(struct tmail_app *app) {
             buf_put(&item, STR(": "));
         }
         asks_describe(app, i, rows[k], &item);
-        buf_put(&item, STR(": "));
-        tmail_one_line(rows[k]->why, 300, &item);
+        if (rows[k]->why.len > 0) {
+            buf_put(&item, STR(": "));
+            tmail_one_line(rows[k]->why, 300, &item);
+        }
         tmail_bufs_push(&p->items, buf_str(&item), a);
         tmail_bufs_push(&p->targets, rows[k]->account, a);
         *DECL_PUSH(p->ids, a) = rows[k]->id;
@@ -1230,6 +1255,25 @@ void tmail_app_pick_not_done(struct tmail_app *app) {
     ALLOC_DROP(a, rows, n);
     tmail_app_picker_close(app);
     app->picker = p;
+}
+
+// Takes r back before a server has it: it is listed as not sent, its text kept, until he sends it again or takes it off.
+static bool asks_take_back(struct tmail_app *app, const struct tmail_rec_asked *r) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct error e;
+    const struct tmail_rec_set_asked_ask ask = {.account = r->account,
+                                                .id = r->id,
+                                                .taken_back = true,
+                                                .why = STR("taken back, its text kept"),
+                                                .at = platform_unix_ms() / 1000};
+    bool ok = tmail_line_ask(&app->store.line, &tmail_rec_set_asked_call, &arena.allocator, &ask,
+                             &(struct tmail_rec_set_asked_answer){}, &e) == status_ok;
+    alloc_arena_finish(&arena);
+    if (!ok) {
+        tmail_app_errorf(app, "Not taken back: %s", e.text);
+    }
+    return ok;
 }
 
 void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p, bool dismiss) {
@@ -1241,6 +1285,10 @@ void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p
     const struct tmail_rec_asked *r = asks_row(app, i, id);
     if (r == nullptr) {
         tmail_app_info(app, STR("That was dealt with already"));
+    } else if (asks_to_go(r)) {
+        if (asks_take_back(app, r) && !dismiss) {
+            tmail_app_start_from(app, i, STR(TMAIL_ASKED_FOLDER), id, tmail_pending_edit_draft);
+        }
     } else if (dismiss) {
         if (asks_give_up(app, r->account, id)) {
             tmail_app_info(app, STR("Taken off the list"));

@@ -11,9 +11,7 @@
 
 // How often a connection may be lost over one of them before it is given up.
 #define ASKED_TRIES 3U
-// How long, since it was asked, a sending server that can't be reached is tried; and a message that may have gone
-// looked for.
-#define ASKED_SEND_FOR 600
+// How long, since it was asked, a message that may have gone is looked for.
 #define ASKED_LOOK_FOR 60
 // Deletes the server left marked only (another program's wait there too) are made again this much later.
 #define ASKED_DELETE_AGAIN_MS ((uint64_t)60 * 60 * 1000)
@@ -31,6 +29,16 @@ STATUS static enum status asked_set(struct tmail_fetch_account *a, const struct 
     const struct tmail_rec_set_asked_ask ask = {
         .account = buf_str(&a->id), .id = r->id, .state = state, .why = why, .at = tmail_fetch_now()};
     return tmail_fetch_ask(a, &tmail_rec_set_asked_call, alloc_heap(), &ask, &(struct tmail_rec_set_asked_answer){});
+}
+
+// Says a server is about to be given r. *gone: he took it back, or it is made, so none is.
+STATUS static enum status asked_begin(struct tmail_fetch_account *a, const struct tmail_rec_asked *r, bool *gone) {
+    const struct tmail_rec_set_asked_ask ask = {
+        .account = buf_str(&a->id), .id = r->id, .state = STR("begun"), .at = tmail_fetch_now()};
+    struct tmail_rec_set_asked_answer got = {};
+    enum status st = tmail_fetch_ask(a, &tmail_rec_set_asked_call, alloc_heap(), &ask, &got);
+    *gone = st == status_ok && got.gone;
+    return st;
 }
 
 static enum tmail_fetch_end asked_failed(struct tmail_fetch_account *a, const struct tmail_rec_asked *r, str why) {
@@ -179,18 +187,18 @@ static enum tmail_fetch_end asked_change(struct tmail_fetch_account *a, const st
     struct tmail_request q;
     asked_request(r, &q);
     enum tmail_fetch_end end = tmail_fetch_more;
-    bool there = false, found = true;
+    bool there = false, found = true, gone = false;
     if (asked_is(r, "append")) {
         // Put once: one that may have been is looked for first.
         end = str_eq(r->state, STR("begun")) ? asked_there(a, r, r->folder, &there) : tmail_fetch_more;
         if (end == tmail_fetch_more && !there &&
             (asked_raw(a, r, &q.raw, &found) != status_ok ||
-             (found && asked_set(a, r, STR("begun"), STR("")) != status_ok))) {
+             (found && asked_begin(a, r, &gone) != status_ok))) {
             end = tmail_fetch_home;
         }
     }
     struct tmail_err err;
-    if (end != tmail_fetch_more) {
+    if (end != tmail_fetch_more || gone) {
         // As it was.
     } else if (!found) {
         end = asked_failed(a, r, STR("its text isn't here"));
@@ -250,30 +258,45 @@ static enum tmail_fetch_end asked_unsure(struct tmail_fetch_account *a, const st
     return asked_failed(a, r, ASKED_UNSURE);
 }
 
-// A sending server that couldn't be reached, or let go before it was given anything: tried again for a while.
+// A sending server that couldn't be reached, or let go before it was given anything: the message waits, listed with why,
+// and is tried until it goes or he takes it back.
 static enum tmail_fetch_end asked_unsent(struct tmail_fetch_account *a, const struct tmail_rec_asked *r,
                                          const struct tmail_err *err) {
     enum tmail_class_kind k = err->class.kind;
     bool passing = k == tmail_class_timeout || k == tmail_class_io || k == tmail_class_connection_lost;
-    if (!passing || tmail_fetch_now() - r->at >= ASKED_SEND_FOR) {
+    if (!passing) {
         return asked_refused(a, r, err);
     }
-    asked_later(a, 6 * tmail_fetch_paces_of(a)->again_ms);
-    return !str_eq(r->state, STR("waiting")) && asked_set(a, r, STR("waiting"), STR("")) != status_ok
-               ? tmail_fetch_home
-               : tmail_fetch_idle;
+    // Not before then, though what is said of it here is news of what is asked.
+    uint64_t wait = 6 * tmail_fetch_paces_of(a)->again_ms;
+    a->send_at = platform_timer_ms() + wait;
+    asked_later(a, wait);
+    if (str_eq(r->state, STR("waiting")) && r->why.len > 0) {
+        return tmail_fetch_idle;
+    }
+    struct buf why;
+    buf_init(&why, alloc_heap());
+    tmail_one_line(tmail_err_text(err), 300, &why);
+    enum status st = asked_set(a, r, STR("waiting"), buf_str(&why));
+    buf_drop(&why);
+    return st == status_ok ? tmail_fetch_idle : tmail_fetch_home;
 }
 
 static enum tmail_fetch_end asked_send(struct tmail_fetch_account *a, const struct tmail_rec_asked *r) {
     if (str_eq(r->state, STR("begun"))) {
         return asked_unsure(a, r);
     }
+    uint64_t now = platform_timer_ms();
+    if (now < a->send_at) {
+        asked_later(a, a->send_at - now);
+        return tmail_fetch_idle;
+    }
     struct buf raw, out;
     buf_init(&raw, alloc_heap());
     buf_init(&out, alloc_heap());
     struct tmail_smtp s;
     struct tmail_err err;
-    bool found = false;
+    bool found = false, gone = false;
     enum tmail_fetch_end end = tmail_fetch_more;
     if (asked_raw(a, r, &raw, &found) != status_ok) {
         end = tmail_fetch_home;
@@ -285,8 +308,11 @@ static enum tmail_fetch_end asked_send(struct tmail_fetch_account *a, const stru
         asked_without_bcc(buf_str(&raw), &out);
         struct tmail_rec_asked begun = *r;
         begun.state = STR("begun");
-        if (!tmail_fetch_may(a) || asked_set(a, r, STR("begun"), STR("")) != status_ok) {
+        if (!tmail_fetch_may(a) || asked_begin(a, r, &gone) != status_ok) {
             end = tmail_fetch_home;
+        } else if (gone) {
+            struct tmail_err ignored;
+            (void)tmail_smtp_quit(&s, &ignored);
         } else if (tmail_smtp_send_mail(&s, r->from, r->recipients.items, r->recipients.len, buf_str(&out), &err) ==
                    status_ok) {
             end = asked_done(a, r, false);
