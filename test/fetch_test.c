@@ -755,7 +755,7 @@ TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
         .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
     const struct lang_line lines[] = {pcs_store(&pcs[0]).line, pcs_store(&pcs[1]).line};
     for (uint32_t n = 1; n <= 4; n++) {
-        (void)servers_deliver(s, "INBOX", letter(n, n == 2 ? "X-Cargo: herring\r\n" : ""));
+        (void)servers_deliver(s, "INBOX", letter(n, n == 2 ? "X-Cargo: herring\r\n" : n == 3 ? "X-Cargo: smör\r\n" : ""));
     }
     struct tmail_app w[2];
     window_begins(&w[0], 0, &ports);
@@ -793,6 +793,11 @@ TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
     struct tmail_rec_asks_answer left = {};
     SHOWS((on(0, &tmail_rec_asks_call, &(struct tmail_rec_asks_ask){}, &left), left.asked.len == 0));
     SHOWS(w[1].items.len == 5);
+
+    // Words past ASCII, and one after them.
+    tmail_app_run_search(&w[1], STR("smör pier"));
+    SHOWS(says(&w[1], "The server found 1 message in Inbox"));
+    CHECK(w[1].items.len == 1 && shown(&w[1], 3) != nullptr);
 
     tmail_app_drop(&w[0]);
     tmail_app_drop(&w[1]);

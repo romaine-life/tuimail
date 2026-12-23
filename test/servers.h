@@ -409,6 +409,38 @@ static bool servers_idle(struct servers_conn *c, struct buf *line) {
     }
 }
 
+// The literals a command's line ends with, each taken as a quoted string is; false at the connection's end, and for a
+// letter past ASCII outside one, which a server may not take (RFC 3501 9).
+static bool servers_literals(struct servers_conn *c, struct buf *line) {
+    struct buf more;
+    buf_init(&more, alloc_heap());
+    bool up = true;
+    for (size_t from = 0; up;) {
+        for (size_t i = from; i < line->len; i++) {
+            up = up && (unsigned char)line->ptr[i] < 0x80;
+        }
+        str said = buf_str(line);
+        size_t brace = str_find(said, STR("{"));
+        if (!up || brace == said.len || said.ptr[said.len - 1] != '}') {
+            break;
+        }
+        size_t at = brace + 1;
+        uint32_t n = servers_number(said, &at);
+        servers_say(c, STR("+ go on\r\n"));
+        line->len = brace;
+        buf_put_byte(line, '"');
+        buf_clear(&more);
+        up = servers_bytes(c, n, &more);
+        buf_put(line, buf_str(&more));
+        buf_put_byte(line, '"');
+        from = line->len;
+        up = up && servers_line(c, &more, 0, nullptr);
+        buf_put(line, buf_str(&more));
+    }
+    buf_drop(&more);
+    return up;
+}
+
 static void servers_imap(void *arg) {
     struct servers_conn *c = arg;
     struct servers *s = c->s;
@@ -419,6 +451,9 @@ static void servers_imap(void *arg) {
     buf_init(&tag, alloc_heap());
     servers_say(c, STR("* OK made up\r\n"));
     while (servers_line(c, &line, 0, nullptr)) {
+        if (str_find(buf_str(&line), STR(" APPEND ")) == line.len && !servers_literals(c, &line)) {
+            break;
+        }
         str rest = buf_str(&line);
         buf_clear(&tag);
         buf_clear(&out);
