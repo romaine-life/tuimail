@@ -1,6 +1,6 @@
 // What the store must never lose, on one database of the test's own: a folder kept here never gives a UID twice, a
-// message is kept whole however big it is, the archive outlives its account, and the old cache (tuimail.db, made by
-// the SQLite store before the records) is imported once, whole.
+// message is kept whole however big it is, the archive outlives its account, and, at night (store_night_test.c), the old
+// cache (tuimail.db, made by the SQLite store before the records) is imported once, whole.
 #include "../src/tmail.h"
 
 #include <stdio.h>
@@ -10,6 +10,10 @@
 #include "alone.h"
 #include "check.h"
 #include "platform.h"
+
+#ifndef STORE_NIGHT
+#define STORE_NIGHT false
+#endif
 
 static int64_t now_seconds(void) {
     return platform_unix_ms() / 1000;
@@ -410,8 +414,10 @@ int main(void) {
     a_folder_kept_here_never_gives_a_uid_twice(&s);
     a_big_message_is_kept_in_parts_and_read_whole(&s);
     the_archive_is_kept_for_good(&s);
-    an_old_cache_that_cant_be_read_is_left_for_the_next_start(&s);
-    the_old_cache_is_imported_once_whole(&s);
+    if (STORE_NIGHT) {
+        an_old_cache_that_cant_be_read_is_left_for_the_next_start(&s);
+        the_old_cache_is_imported_once_whole(&s);
+    }
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("store_test");

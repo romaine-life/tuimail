@@ -4,3 +4,6 @@ app_test
 hostile_full_test
 # What the mail costs on two disks: load, size, search, and a PC catching up.
 size_test
+fetch_test
+saved_night_test
+store_night_test

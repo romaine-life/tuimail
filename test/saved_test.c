@@ -1,8 +1,7 @@
-// tuimail's save (saved.c, ORD-707): ix/save's kit on it (every field, save → restore → save the
-// same bytes, every kept save restored); where the person was, a message half written above all, read
-// back into another app over the same mail; what a restore falls back to when an account, a folder or
-// a message is gone; the checkpoint: written, read back by the next start, refused to a second
-// tuimail; and a setting changed, kept. On the demo's account and a few made-up messages, connecting nowhere.
+// tuimail's save (saved.c, ORD-707): where the person was, a message half written above all, read back into another app
+// over the same mail; and the checkpoint: written, read back by the next start, refused to a second tuimail. At night
+// (saved_night_test.c) ix/save's kit on it, what a restore falls back to, a setting changed, kept, and what he does with
+// the mail away. On the demo's account and a few made-up messages, connecting nowhere.
 #include "../src/app.h"
 #include "../src/store.h"
 
@@ -21,6 +20,10 @@
 #include "check.h"
 #include "platform.h"
 #include "save/save.h"
+
+#ifndef SAVED_NIGHT
+#define SAVED_NIGHT false
+#endif
 
 // --- The kit --------------------------------------------------------------------------------------
 
@@ -801,15 +804,17 @@ int main(void) {
     mail_fill(buf_str(&account));
     buf_drop(&account);
     tmail_accounts_drop(&accounts);
-    the_kit();
     where_you_were_comes_back();
-    what_is_gone_falls_back();
     the_checkpoint();
-    a_setting_changed_is_kept();
-    the_mail_away_is_said_and_comes_back();
-    a_silent_home_holds_up_no_key();
-    with_the_mail_away_nothing_is_done_that_cant_be_undone();
-    what_was_made_though_nobody_answered_is_found_so();
+    if (SAVED_NIGHT) {
+        the_kit();
+        what_is_gone_falls_back();
+        a_setting_changed_is_kept();
+        the_mail_away_is_said_and_comes_back();
+        a_silent_home_holds_up_no_key();
+        with_the_mail_away_nothing_is_done_that_cant_be_undone();
+        what_was_made_though_nobody_answered_is_found_so();
+    }
     alone_end();
     CHECK(alloc_live() == before);
     return check_end("saved_test");
