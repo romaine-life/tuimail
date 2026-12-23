@@ -9,16 +9,17 @@
 #include "tmail.h"
 
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdio.h>
 
 #include "buildinfo.h"
 #include "logline.h"
 #include "platform.h"
 
+// The accounts' threads (worker.c) write lines of their own: a line is written, and the log opened and closed, under this.
+static struct platform_mutex log_lock = PLATFORM_MUTEX_INIT;
 static struct logline_logger log_file;
-// 0: nowhere; 1: the file.
-static atomic_int log_where;
+// Whether the log is open.
+static bool log_on;
 
 // --- Classes ------------------------------------------------------------------------------------
 
@@ -272,9 +273,11 @@ static void log_failure(struct log_fields *f, str op, size_t account, struct tma
 
 // One line: to the log once it's opened, else nowhere.
 static void log_write(enum logline_level level, str event, const struct log_fields *f) {
-    if (atomic_load(&log_where) == 1) {
+    platform_mutex_lock(&log_lock);
+    if (log_on) {
         logline_log(&log_file, level, event, f->items, f->count);
     }
+    platform_mutex_unlock(&log_lock);
 }
 
 // Makes the log in data_dir if it's not there, and has logline add to it from now on.
@@ -288,11 +291,12 @@ STATUS static enum status log_start(str data_dir, struct error *err) {
         return status_failed;
     }
     platform_file_close(&file);
-    int expected = 0;
-    if (atomic_compare_exchange_strong(&log_where, &expected, -1)) {
+    platform_mutex_lock(&log_lock);
+    if (!log_on) {
         logline_logger_open(&log_file, buf_str(&path));
-        atomic_store(&log_where, 1);
+        log_on = true;
     }
+    platform_mutex_unlock(&log_lock);
     buf_drop(&path);
     return status_ok;
 }
@@ -313,10 +317,12 @@ enum status tmail_log_join(str data_dir, struct error *err) {
 }
 
 void tmail_log_close(void) {
-    int was = atomic_exchange(&log_where, 0);
-    if (was == 1) {
+    platform_mutex_lock(&log_lock);
+    if (log_on) {
         logline_close(&log_file);
+        log_on = false;
     }
+    platform_mutex_unlock(&log_lock);
 }
 
 void tmail_log_note(str text, size_t account) {

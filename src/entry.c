@@ -428,6 +428,8 @@ static int start(bool check) {
         decl_drop(&tmail_settings_decl, &settings);
     } else {
         code = start_app(&data_dir, &settings, &accounts, &warnings, keychain);
+        // By the run that opened it: a command typed beside the open mail leaves the log alone.
+        tmail_log_close();
     }
     tmail_bufs_drop(&warnings);
     tmail_accounts_drop(&accounts);
@@ -465,9 +467,7 @@ int tmail_main(const str *args, size_t count) {
 }
 
 int tmail_world_run(const str *args, size_t count) {
-    int code = tmail_main(args, count);
-    tmail_log_close();
-    return code;
+    return tmail_main(args, count);
 }
 
 int tmail_world_typed_run(const struct lang_app_run *run) {
@@ -475,7 +475,5 @@ int tmail_world_typed_run(const struct lang_app_run *run) {
         print_error(STR("not a run of tuimail's"));
         return 2;
     }
-    int code = start(false);
-    tmail_log_close();
-    return code;
+    return start(false);
 }
