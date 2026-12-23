@@ -148,7 +148,7 @@ static void call(struct tmail_mcp *m, str id, enum tmail_agent_tool tool, yyjson
             failed = false;
         } else {
             buf_clear(&text);
-            failed = false;
+            buf_put(&text, STR("tuimail's answer didn't read"));
         }
         buf_drop(&got);
     }
@@ -254,7 +254,13 @@ enum tmail_mcp_answer tmail_mcp_message_on(struct tmail_mcp *m, str body, str cl
         // release-ready is tuimail's own, never an agent's.
         if (!yyjson_is_str(tool_name) || !tmail_agent_tool_of(val_str(tool_name), &tool) ||
             tool == tmail_agent_release_ready) {
-            error_put(out, ids, -32602, STR("tool not found"));
+            struct buf why;
+            buf_init(&why, alloc_heap());
+            str asked = yyjson_is_str(tool_name) ? val_str(tool_name) : STR("by no name");
+            buf_format(&why, "tuimail has no tool %.*s: what isn't among its tools can't be done with the mail from here",
+                       (int)asked.len, asked.ptr);
+            error_put(out, ids, -32602, buf_str(&why));
+            buf_drop(&why);
         } else {
             call(m, ids, tool, yyjson_obj_get(params, "arguments"), client, out);
         }
