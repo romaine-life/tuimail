@@ -480,6 +480,36 @@ TEST(a_text_file_goes_and_comes_as_it_is) {
     CHECK(str_eq(buf_str(&data), STR("caf\xE9;1\r\n")));
 }
 
+// ---- a search on the server
+
+TEST(words_past_ascii_are_looked_for_as_imap_allows) {
+    struct lang_trio *t = pcs_begin(107);
+    struct servers *s = servers_new();
+    for (uint32_t n = 1; n <= 4; n++) {
+        (void)servers_deliver(s, "INBOX", letter(n, n == 3 ? "X-Cargo: smör\r\n" : ""));
+    }
+    const struct tmail_endpoint e = {
+        .host = STR("127.0.0.1"), .port = s->imap_port, .security = tmail_security_none};
+    struct tmail_imap im;
+    struct tmail_err err;
+    pcs_well(tmail_imap_connect(&e, STR(ME), STR("made up"), tmail_auth_password, &im, &err), &err);
+    struct tmail_imap_selected in;
+    pcs_well(tmail_imap_select(&im, STR("INBOX"), &in, &err), &err);
+    struct buf criteria;
+    buf_init(&criteria, A);
+    // One such word, and one after it; then the connection still in step.
+    CHECK(tmail_imap_search_criteria(STR("smör pier"), &criteria));
+    struct tmail_u32s found = {.a = A};
+    pcs_well(tmail_imap_search(&im, buf_str(&criteria), &found, &err), &err);
+    CHECK(found.len == 1 && found.items[0] == 3);
+    pcs_well(tmail_imap_search(&im, STR("ALL"), &found, &err), &err);
+    CHECK_EQ(found.len, 4U);
+    tmail_imap_selected_drop(&in);
+    tmail_imap_logout(&im);
+    servers_free(s);
+    pcs_end(t);
+}
+
 // ---- signed in again
 
 static struct tmail_credentials *signs_in; // the account's, for the test to give it its password
