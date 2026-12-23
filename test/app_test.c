@@ -2,6 +2,7 @@
 // first account and mail, in memory, connecting nowhere.
 #include "../src/app.h"
 
+#include <platform/test_waited.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -894,9 +895,10 @@ static void an_app_that_ends_gives_a_waiting_sign_in_up(void) {
     CHECK(app.signing_in != nullptr);
     press(&app, 'P');
     CHECK(status_is(&app, "A sign-in is waiting in your browser"));
-    uint64_t start = platform_timer_ms();
+    struct platform_waited w;
+    platform_waited_begin(&w);
     tmail_app_drop(&app);
-    CHECK(platform_timer_ms() - start < 10'000);
+    CHECK(platform_waited_end(&w) < 10'000);
 }
 
 // --- The command palette (palette.rs's tests) ---------------------------------------------------------
