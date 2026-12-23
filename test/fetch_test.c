@@ -814,6 +814,15 @@ static bool clicks(struct tmail_app *w, str link) {
     return tmail_app_click(w, 0, STR("INBOX"), 1, link, 0, 0, &why);
 }
 
+TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
+    struct tmail_unsubscribe u;
+    tmail_unsubscribe_of(STR("List-Unsubscribe: (off) <mailto:off@example.org?subject=1,2>,\r\n"
+                             " <https://example.org/(off)?who=1,2\r\n &list=3>\r\n\r\n"),
+                         &u, A);
+    CHECK(str_eq(buf_str(&u.mailto), STR("mailto:off@example.org?subject=1,2")));
+    CHECK(str_eq(buf_str(&u.https), STR("https://example.org/(off)?who=1,2&list=3")));
+}
+
 TEST(a_list_is_told_once_to_unsubscribe_him) {
     struct lang_trio *t = pcs_begin(109);
     struct servers *s = servers_new();
