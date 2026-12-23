@@ -454,6 +454,7 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
 
 // UTF-16, as Windows PowerShell writes a list of files; and a form feed in plain words.
 TEST(a_text_file_goes_and_comes_as_it_is) {
+    alloc_arena_init(&kept, alloc_heap());
     static const str files[] = {STR("\xFF\xFEh\0i\0\r\0\n\0"), STR("one page of plain words\fand another\r\n")};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         const struct tmail_mw_leaf leaf = {
@@ -478,6 +479,7 @@ TEST(a_text_file_goes_and_comes_as_it_is) {
                                "Content-Disposition: attachment; filename=a.csv\r\n\r\ncaf\xE9;1\r\n"),
                            0, &name, &data));
     CHECK(str_eq(buf_str(&data), STR("caf\xE9;1\r\n")));
+    alloc_arena_finish(&kept);
 }
 
 // ---- a search on the server
@@ -511,12 +513,14 @@ TEST(words_past_ascii_are_looked_for_as_imap_allows) {
 }
 
 TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
+    alloc_arena_init(&kept, alloc_heap());
     struct tmail_unsubscribe u;
     tmail_unsubscribe_of(STR("List-Unsubscribe: (off) <mailto:off@example.org?subject=1,2>,\r\n"
                              " <https://example.org/(off)?who=1,2\r\n &list=3>\r\n\r\n"),
                          &u, A);
     CHECK(str_eq(buf_str(&u.mailto), STR("mailto:off@example.org?subject=1,2")));
     CHECK(str_eq(buf_str(&u.https), STR("https://example.org/(off)?who=1,2&list=3")));
+    alloc_arena_finish(&kept);
 }
 
 // ---- signed in again
