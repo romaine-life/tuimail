@@ -450,7 +450,7 @@ struct tmail_app_unsub_result {
     struct buf outcome; // when has_outcome
     bool has_outcome;
     bool downloading;
-    bool asked; // its list, with one click, of the PC that fetches
+    bool asked; // its list, with one click or by mail, of the PC that fetches
     struct tmail_key key;
 };
 struct tmail_app_unsub_results {

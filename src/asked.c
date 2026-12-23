@@ -653,7 +653,11 @@ void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e) {
     str why = buf_str(&e->error);
     if (p->kind == tmail_app_put_unsubscribe) {
         if (!e->ok) {
-            tmail_app_agent_mailed(app, p->batch, p->n, false, why);
+            tmail_app_agent_mailed(app, p->batch, p->n, false,
+                                   p->id != 0 && !p->refused
+                                       ? STR("nobody answered as it was asked for, so it may be yet. Don't ask again: E lists it "
+                                             "if it waits")
+                                       : why);
         } else if (app->asks != nullptr) {
             struct asks_mine *m = asks_mine_new(app, asks_unsubscribe, i, p->id);
             m->batch = p->batch;

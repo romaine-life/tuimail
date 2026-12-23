@@ -1567,6 +1567,11 @@ static void agents_unsubscribe_by_mail(struct tmail_app *app, uint64_t batch, si
         if (tmail_account_save_sent(account)) {
             tmail_app_putting_in(p, app, i, tmail_folder_sent);
         }
+        // Asked for from here on: it is sent when a PC can, though the agent is answered before.
+        struct tmail_app_unsubscribe *of = agents_batch(app, batch);
+        if (of != nullptr) {
+            of->results.items[n].asked = true;
+        }
         if (!tmail_app_put_start(app, p)) {
             tmail_app_agent_mailed(app, batch, n, false, STR("tuimail couldn't start a thread for it"));
         }
