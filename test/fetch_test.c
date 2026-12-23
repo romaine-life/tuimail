@@ -796,7 +796,8 @@ TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
 
     // Words past ASCII, and one after them.
     tmail_app_run_search(&w[1], STR("smör pier"));
-    SHOWS(says(&w[1], "The server found 1 message in Inbox"));
+    SHOWS(w[1].searching.state == tmail_searching_found); // the line said is still the first search's until then
+    CHECK(says(&w[1], "The server found 1 message in Inbox"));
     CHECK(w[1].items.len == 1 && shown(&w[1], 3) != nullptr);
 
     tmail_app_drop(&w[0]);
