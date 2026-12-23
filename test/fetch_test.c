@@ -453,7 +453,7 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
 // ---- a file
 
 // UTF-16, as Windows PowerShell writes a list of files; and a form feed in plain words.
-TEST(a_text_file_goes_as_mail_may_hold_it) {
+TEST(a_text_file_goes_and_comes_as_it_is) {
     static const str files[] = {STR("\xFF\xFEh\0i\0\r\0\n\0"), STR("one page of plain words\fand another\r\n")};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         const struct tmail_mw_leaf leaf = {
@@ -465,7 +465,19 @@ TEST(a_text_file_goes_as_mail_may_hold_it) {
             unsigned char c = (unsigned char)raw.ptr[k];
             CHECK((c >= 32 && c < 127) || c == '\t' || c == '\r' || c == '\n');
         }
+        struct buf name, data;
+        buf_init(&name, A);
+        buf_init(&data, A);
+        CHECK(tmail_attachment(buf_str(&raw), 0, &name, &data) && str_eq(buf_str(&data), files[i]));
     }
+    // From another's program, in the letters of its own country.
+    struct buf name, data;
+    buf_init(&name, A);
+    buf_init(&data, A);
+    CHECK(tmail_attachment(STR("Subject: a table\r\nContent-Type: text/csv; charset=windows-1252\r\n"
+                               "Content-Disposition: attachment; filename=a.csv\r\n\r\ncaf\xE9;1\r\n"),
+                           0, &name, &data));
+    CHECK(str_eq(buf_str(&data), STR("caf\xE9;1\r\n")));
 }
 
 // ---- signed in again
