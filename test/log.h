@@ -4,7 +4,7 @@
 #define TMAIL_TEST_LOG_H
 
 #include "logline.h"
-#include "platform.h"
+#include "platform/file.h"
 
 #include "check.h"
 

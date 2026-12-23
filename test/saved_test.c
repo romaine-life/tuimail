@@ -16,7 +16,8 @@
 #include <retry.h>
 #include <stdatomic.h>
 #include "check.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
 #include "save/save.h"
 
 #ifndef SAVED_NIGHT

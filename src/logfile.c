@@ -14,7 +14,7 @@
 
 #include "buildinfo.h"
 #include "logline.h"
-#include "platform.h"
+#include "platform/file.h"
 
 static struct logline_logger log_file;
 // 0: nowhere; 1: the file.

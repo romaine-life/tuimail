@@ -6,7 +6,10 @@
 #include "app.h"
 
 #include "decl.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
+#include "platform/system.h"
+#include "platform/thread.h"
 #include "tmail.h"
 
 // --- The composer ---------------------------------------------------------------------------------

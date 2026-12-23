@@ -8,7 +8,7 @@
 #include "base/utf8.h"
 
 #include "decl.h"
-#include "platform.h"
+#include "platform/system.h"
 
 // ---- small pieces -------------------------------------------------------------------------------
 

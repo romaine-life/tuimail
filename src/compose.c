@@ -3,7 +3,8 @@
 #include "tmail.h"
 
 #include "decl.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
 
 // ---- small pieces -------------------------------------------------------------------------------
 

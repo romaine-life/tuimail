@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "tuimail/calls.h"
+#include "platform/core.h"
 
 // What one ask of a server or of the database carries at most.
 #define MAIL_PAGE ((size_t)200)

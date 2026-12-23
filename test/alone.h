@@ -6,7 +6,8 @@
 
 #include <house.h>
 #include <language/database.h>
-#include <platform.h>
+#include <platform/core.h>
+#include <platform/file.h>
 #include <sqlite3.h>
 
 #include "tuimail/records.h"

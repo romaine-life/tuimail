@@ -9,7 +9,8 @@
 #include <house_backend.h>
 #include <language/backend.h>
 #include <language/test_backend.h>
-#include <platform.h>
+#include <platform/core.h>
+#include <platform/file.h>
 #include <stdio.h>
 
 #include "tuimail/records.h"

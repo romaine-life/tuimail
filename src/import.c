@@ -4,7 +4,8 @@
 
 #include "decl.h"
 #include "keys.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
 
 // What is put at once at most, about.
 enum : size_t { IMPORT_PUTS = 256, IMPORT_BYTES = (size_t)256 << 10U };

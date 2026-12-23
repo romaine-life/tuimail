@@ -8,7 +8,10 @@
 // tuimail goes on waiting for the same browser (tmail_app_sign_in_resume).
 #include "app.h"
 
-#include "platform.h"
+#include "platform/clipboard.h"
+#include "platform/core.h"
+#include "platform/process.h"
+#include "platform/thread.h"
 #include "platform/hand.h"
 
 // A sign-in under way. The app owns it until the signed-in event comes back (or the app ends); the

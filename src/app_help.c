@@ -2,7 +2,7 @@
 // changed and saved at once. ? opens it on the keys, O on the settings; ui.c draws it.
 #include "app.h"
 
-#include "platform.h"
+#include "platform/file.h"
 
 // How far Ctrl-d and Ctrl-u move it (PgDn and PgUp twice that).
 enum : size_t { HELP_PAGE = 5 };

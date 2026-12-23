@@ -2,7 +2,7 @@
 // wad_born.h) and the bodies on the house's log from before (brought.c). A message's words, and what its record lacks,
 // are made here from its body on its way in, so what is in the database is searched from then on; the parts of a big one
 // are in before it. A load cut off anywhere is run again from the start, and makes and puts what is missing alone.
-#include <platform.h>
+#include <platform/file.h>
 #include <wad_born.h>
 
 #include "keys.h"

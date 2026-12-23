@@ -8,7 +8,8 @@
 #include "archived.h"
 #include "alone.h"
 #include "check.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
 
 #ifndef STORE_NIGHT
 #define STORE_NIGHT false

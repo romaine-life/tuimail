@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "platform.h"
 
 #include "check.h"
 #include "log.h"

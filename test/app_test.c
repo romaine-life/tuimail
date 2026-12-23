@@ -9,7 +9,8 @@
 #include "archived.h"
 #include "alone.h"
 #include "check.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
 
 // What the app last sent a worker (the Rust's test_sent's last).
 struct sent {
