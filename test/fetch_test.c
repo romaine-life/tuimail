@@ -510,6 +510,15 @@ TEST(words_past_ascii_are_looked_for_as_imap_allows) {
     pcs_end(t);
 }
 
+TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
+    struct tmail_unsubscribe u;
+    tmail_unsubscribe_of(STR("List-Unsubscribe: (off) <mailto:off@example.org?subject=1,2>,\r\n"
+                             " <https://example.org/(off)?who=1,2\r\n &list=3>\r\n\r\n"),
+                         &u, A);
+    CHECK(str_eq(buf_str(&u.mailto), STR("mailto:off@example.org?subject=1,2")));
+    CHECK(str_eq(buf_str(&u.https), STR("https://example.org/(off)?who=1,2&list=3")));
+}
+
 // ---- signed in again
 
 static struct tmail_credentials *signs_in; // the account's, for the test to give it its password
