@@ -181,7 +181,7 @@ struct tmail_mime_part {
     size_t offset_end;
     enum tmail_mime_kind kind;
     bool encoding_problem;
-    struct buf data; // text and HTML as UTF-8, other parts' bytes; nothing for the others
+    struct buf data; // text and HTML as UTF-8, other parts' and every attachment's bytes; nothing for the others
     size_t nested;   // a message part's message, by its place in tmail_mime's messages
 };
 

@@ -2546,7 +2546,12 @@ static size_t parse_message(struct tmail_mime *doc, str raw, size_t depth, bool 
         if (kind == tmail_mime_kind_text || kind == tmail_mime_kind_html) {
             str cs = {0};
             bool has_cs = has_ct && tmail_mime_attr(&ct, STR("charset"), &cs);
-            tmail_mime_charset(cs, has_cs, buf_str(&bytes), &part->data);
+            const struct tmail_sizes *files = &msg_at(doc, msg)->attachments;
+            if (files->len > 0 && files->items[down(files->len, 1)] == index) {
+                buf_put(&part->data, buf_str(&bytes)); // a file is saved and sent on as it came
+            } else {
+                tmail_mime_charset(cs, has_cs, buf_str(&bytes), &part->data);
+            }
         } else if (kind != tmail_mime_kind_message) {
             buf_put(&part->data, buf_str(&bytes));
         }
