@@ -10,7 +10,7 @@
 
 #include <string.h>
 
-#include "platform.h"
+#include "platform/file.h"
 
 DECL_DESCRIBE_CHOICE(tmail_protocol, TMAIL_PROTOCOL);
 DECL_DESCRIBE_CHOICE(tmail_security, TMAIL_SECURITY);

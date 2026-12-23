@@ -5,7 +5,7 @@
 // sight, so a move reaching a tuimail nobody shows moves it at once (TUI-20).
 #include "app.h"
 
-#include "platform.h"
+#include "platform/thread.h"
 
 #include <sessions/calls.h>
 #include <sessions/door.h>

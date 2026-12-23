@@ -8,6 +8,7 @@
 #include "fetch_in.h"
 
 #include "tuimail/calls.h"
+#include "platform/core.h"
 
 // How often a connection may be lost over one of them before it is given up.
 #define ASKED_TRIES 3U

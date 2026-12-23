@@ -6,7 +6,10 @@
 #include "app.h"
 
 #include "decl.h"
-#include "platform.h"
+#include "platform/clipboard.h"
+#include "platform/file.h"
+#include "platform/process.h"
+#include "platform/thread.h"
 #include "tmail.h"
 
 void tmail_app_pick_link(struct tmail_app *app) {

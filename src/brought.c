@@ -6,7 +6,8 @@
 #include "tuimail.h"
 
 #include <house_pc.h>
-#include <platform.h>
+#include <platform/core.h>
+#include <platform/thread.h>
 
 #include "tuimail_old/records.h"
 #include "tuimail_old/records.inc"

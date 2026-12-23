@@ -29,6 +29,7 @@
 #include "platform/system.h"
 #include "save/save.h"
 #include "save/save.inc"
+#include "platform/core.h"
 
 struct tmail_saving {
     struct save_file file;

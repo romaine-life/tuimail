@@ -3,7 +3,7 @@
 // over htmlparse.c's tree. Tables are drawn without borders, and nothing too narrow is refused.
 #include "tmail.h"
 
-#include "platform.h"
+#include "platform/thread.h"
 #include "tui.h"
 
 // --- What each element becomes ------------------------------------------------------------------

@@ -9,7 +9,8 @@
 // Linux).
 #include "tmail.h"
 
-#include "platform.h"
+#include "platform/file.h"
+#include "platform/system.h"
 
 DECL_DESCRIBE_CHOICE(tmail_notifications, TMAIL_NOTIFICATIONS);
 DECL_DESCRIBE(tmail_settings, TMAIL_SETTINGS);

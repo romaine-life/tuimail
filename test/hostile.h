@@ -10,7 +10,7 @@
 #include <stdio.h>
 
 #include "check.h"
-#include "platform.h"
+#include "platform/usage.h"
 #include "script.h"
 
 // The heap, with the most held at once counted.

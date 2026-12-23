@@ -6,7 +6,8 @@
 #include <stdatomic.h>
 
 #include "language.h"
-#include "platform.h"
+#include "platform/file.h"
+#include "platform/tty.h"
 
 static atomic_bool start_world_open;
 

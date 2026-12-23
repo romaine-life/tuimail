@@ -7,7 +7,8 @@
 
 #include "decl.h"
 #include "keys.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/thread.h"
 
 #include "tuimail/calls.h"
 #include "tuimail/calls.inc"

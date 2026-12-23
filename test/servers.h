@@ -6,7 +6,8 @@
 
 #include "../src/tmail.h"
 
-#include <platform.h>
+#include <platform/ipc.h>
+#include <platform/thread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -5,7 +5,7 @@
 // ix/platform's platform_open_outside.
 #include "tmail.h"
 
-#include "platform.h"
+#include "platform/file.h"
 
 // File types opened without asking: pictures, sound, video, PDF and plain text, which their apps
 // show without running anything in them. Office files (macros, linked content), spreadsheets' CSV

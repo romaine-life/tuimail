@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-#include "platform.h"
+#include "platform/file.h"
 
 // The most a table's B-tree is deep, and the most one row holds: past them the file is damaged.
 #define OLD_DB_MAX_DEPTH 40U

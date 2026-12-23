@@ -7,7 +7,10 @@
 #include <house.h>
 #include <house_backend.h>
 #include <language/backend.h>
-#include <platform.h>
+#include <platform/core.h>
+#include <platform/file.h>
+#include <platform/text.h>
+#include <platform/thread.h>
 #include <platform/usage.h>
 #include <retry.h>
 #include <sqlite3.h>

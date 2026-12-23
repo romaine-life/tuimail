@@ -7,7 +7,9 @@
 #include <stdatomic.h>
 
 #include "language.h"
-#include "platform.h"
+#include "platform/core.h"
+#include "platform/file.h"
+#include "platform/thread.h"
 #include "tui_event.h"
 #include "tui_native.h"
 #include "tui_term.h"

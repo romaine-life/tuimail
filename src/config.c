@@ -8,7 +8,8 @@
 // - read_capped checks the file by its path before opening it, not through the open file.
 #include "tmail.h"
 
-#include "platform.h"
+#include "platform/file.h"
+#include "platform/system.h"
 
 static void config_append_name(struct buf *out, str folder, str name) {
     platform_path_join(out, folder, name);

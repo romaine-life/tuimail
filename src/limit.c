@@ -4,7 +4,8 @@
 // thread (app_home.c) says that the mail answers again.
 #include "tmail.h"
 
-#include <platform.h>
+#include <platform/core.h>
+#include <platform/thread.h>
 #include <retry.h>
 
 // An answer comes in milliseconds, over the house's network too.
