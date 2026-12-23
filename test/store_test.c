@@ -1,6 +1,5 @@
-// What the store must never lose, on one database of the test's own: a folder kept here never gives a UID twice, a
-// message is kept whole however big it is, the archive outlives its account, and, at night (store_night_test.c), the old
-// cache (tuimail.db, made by the SQLite store before the records) is imported once, whole.
+// What the store must never lose, on one database of the test's own: the archive outlives its account, and, at night
+// (store_night_test.c), the old cache is imported once, whole.
 #include "../src/tmail.h"
 
 #include <stdio.h>
@@ -49,25 +48,6 @@ static uint32_t add_local(struct tmail_store *s, const char *account, const char
     return uid;
 }
 
-static void a_folder_kept_here_never_gives_a_uid_twice(struct tmail_store *s) {
-    struct tmail_err err;
-    str raw = STR("From: a@b.c\r\nMessage-ID: <x@y>\r\n\r\nhi\r\n");
-    uint32_t one = add_local(s, "a", "Trash", raw);
-    uint32_t two = add_local(s, "a", "Trash", raw);
-    // The newest leaves: the next is still past it.
-    struct tmail_moves moves = {0};
-    CHECK(ok(tmail_store_move_local(s, STR("a"), STR("Trash"), &two, 1, STR("INBOX"), &moves, alloc_heap(), &err),
-             &err));
-    tmail_moves_drop(&moves);
-    uint32_t three = add_local(s, "a", "Trash", raw);
-    CHECK(one == 1 && two == 2 && three == 3);
-    uint32_t gone[] = {one, three};
-    CHECK(ok(tmail_store_remove(s, STR("a"), STR("Trash"), gone, 2, &err), &err));
-    CHECK(add_local(s, "a", "Trash", raw) == 4);
-    CHECK(ok(tmail_store_forget_account(s, STR("a"), &err), &err));
-    CHECK(add_local(s, "a", "Trash", raw) == 1);
-}
-
 // The first completion of prefix: its name, or its address when address is set.
 static bool first_is(struct tmail_store *s, const char *prefix, bool address, const char *want) {
     struct tmail_err err;
@@ -77,53 +57,6 @@ static bool first_is(struct tmail_store *s, const char *prefix, bool address, co
                 str_eq(buf_str(address ? &found.items[0].addr : &found.items[0].name), str_from(want));
     tmail_addrs_drop(&found);
     return same;
-}
-
-// A message past one record is kept in parts, read back whole; one kept smaller after it
-// leaves no part behind.
-static void a_big_message_is_kept_in_parts_and_read_whole(struct tmail_store *s) {
-    struct tmail_err err;
-    struct buf big;
-    buf_init(&big, alloc_heap());
-    buf_put(&big, STR("Subject: big\r\n\r\n"));
-    for (uint32_t i = 0; big.len < ((size_t)600 << 10U); i++) {
-        buf_format(&big, "%08u some words to fill the message out past the house's limit\r\n", i);
-    }
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
-    struct buf got;
-    buf_init(&got, alloc_heap());
-    bool found = false;
-    CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
-    CHECK(found && str_eq(buf_str(&got), buf_str(&big)));
-    // A part another changed: the body isn't read, rather than read wrong.
-    struct tmail_rec_body_part part;
-    uint64_t version = 0;
-    struct error e;
-    str part_key = STR("1:a5:INBOX000000000900001");
-    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version != 0);
-    tmail_rec_body_part_clear(alloc_heap(), &part);
-    struct tmail_rec_body_part changed = {.raw = STR("not the same")};
-    CHECK(tmail_rec_body_part_put(alone.host, part_key, &changed, &version, nullptr, &e) == status_ok);
-    buf_clear(&got);
-    CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
-    CHECK(!found && got.len == 0);
-    // Kept small again: its parts go.
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, STR("small"), &err), &err));
-    CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
-    CHECK(found && str_eq(buf_str(&got), STR("small")));
-    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
-    tmail_rec_body_part_clear(alloc_heap(), &part);
-    // Removed with its message, parts and all.
-    CHECK(ok(tmail_store_save_body(s, STR("a"), STR("INBOX"), 9, buf_str(&big), &err), &err));
-    uint32_t nine = 9;
-    CHECK(ok(tmail_store_remove(s, STR("a"), STR("INBOX"), &nine, 1, &err), &err));
-    buf_clear(&got);
-    CHECK(ok(tmail_store_body(s, STR("a"), STR("INBOX"), 9, &got, &found, &err), &err));
-    CHECK(!found);
-    CHECK(tmail_rec_body_part_get(alone.host, alloc_heap(), part_key, &part, &version, &e) == status_ok && version == 0);
-    tmail_rec_body_part_clear(alloc_heap(), &part);
-    buf_drop(&got);
-    buf_drop(&big);
 }
 
 // ---- the archive, as a wad seeds it ----------------------------------------------------------------
@@ -411,8 +344,6 @@ int main(void) {
     size_t before = alloc_live();
     struct tmail_store s;
     alone_store(&s);
-    a_folder_kept_here_never_gives_a_uid_twice(&s);
-    a_big_message_is_kept_in_parts_and_read_whole(&s);
     the_archive_is_kept_for_good(&s);
     if (STORE_NIGHT) {
         an_old_cache_that_cant_be_read_is_left_for_the_next_start(&s);

@@ -262,7 +262,7 @@ from the components listed in `uses` and the outside code they name, from the wo
 
 That builds the program and the tests under ASan and UBSan, and runs them. [TESTING.md](TESTING.md) has the rest.
 
-Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`): the build and tests under ASan and UBSan on Windows and Linux, LeakSanitizer and ThreadSanitizer on Linux, clang-tidy and the house checker. `test/live_test.c` runs against [GreenMail](https://greenmail-mail-test.github.io/greenmail/) in the suite's `check-services` job (the topic `service-greenmail`), over IMAP and SMTP with TLS; without `GREENMAIL_CERT` it says so and passes.
+Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`): the build and tests under ASan and UBSan on Windows and Linux, LeakSanitizer and ThreadSanitizer on Linux, clang-tidy and the house checker.
 
 ## Not ported
 

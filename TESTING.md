@@ -24,16 +24,7 @@ What a stranger writes is fuzzed by `fuzz/`: libFuzzer's targets for a message, 
 answers and the small pieces (addresses, links, file names), as ix/builder keeps its own (`fuzz` on
 Linux). `test/hostile.h` holds one small case for each fault they found: `hostile_test` reads an eighth of each in every build, `hostile_full_test` (nightly) all of it.
 
-`test/live_test.c` runs against GreenMail. The suite's `check-services` job runs it on every pull
-request, through tuimail's `service-greenmail` topic, with GreenMail on the job's own network and
-its alice and bob accounts set by pipeline-templates' `services.mjs`. nelsonpc has no Docker, so
-that's where it runs; elsewhere, without `GREENMAIL_CERT`, it says so and passes. Its header has
-the local commands.
 
-The sign-in and accounts tests (`secrets_test.c`) use ix/secrets on a saves folder of the test's
-own (`platform_saves_dir_for_test`, `secrets_for_test`), with the PC's chip left alone, so they run
-everywhere. The one carry-over from Credential Manager is tested through its reader seam with a stand-in that
-holds a made-up entry in memory: no test touches the PC's credential store.
 
 ## Isolated check
 

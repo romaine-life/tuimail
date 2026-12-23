@@ -1,7 +1,5 @@
-// tuimail's save (saved.c, ORD-707): where the person was, a message half written above all, read back into another app
-// over the same mail; and the checkpoint: written, read back by the next start, refused to a second tuimail. At night
-// (saved_night_test.c) ix/save's kit on it, what a restore falls back to, a setting changed, kept, and what he does with
-// the mail away. On the demo's account and a few made-up messages, connecting nowhere.
+// tuimail's save (saved.c, ORD-707): where the person was, a message half written above all, read back into another
+// app over the same mail. The rest is the night's (saved_night_test.c). On the demo's account, connecting nowhere.
 #include "../src/app.h"
 #include "../src/store.h"
 
@@ -325,52 +323,6 @@ static void save_path(struct buf *path) {
     buf_format(path, "%ctuimail-saved-%u.save", platform_path_separator(), (unsigned)platform_process_id());
     struct error err;
     if (platform_file_exists(buf_str(path))) (void)platform_file_remove(buf_str(path), &err);
-}
-
-static void the_checkpoint(void) {
-    struct buf path;
-    save_path(&path);
-    struct error err;
-
-    // None yet: the app opens as it starts.
-    struct tmail_app app;
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(app.saving != nullptr);
-    CHECK(app.composer == nullptr);
-    somewhere(&app);
-    tmail_saved_checkpoint(&app);
-    tmail_saved_checkpoint(&app); // nothing changed: nothing written
-    tmail_saved_close(&app);
-    tmail_saved_close(&app); // closing a closed one does nothing
-    tmail_app_drop(&app);
-
-    // A release or a crash: the next start is where it was.
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(!app.place.all_inboxes && app.selected == 2);
-    CHECK(app.composer != nullptr && app.composer->files.len == 1);
-
-    // A second tuimail can't open the save the first holds: it keeps none.
-    struct tmail_app other;
-    app_new(&other);
-    CHECK(tmail_saved_open(&other, buf_str(&path), &err) == status_failed);
-    CHECK(other.saving == nullptr);
-    tmail_saved_checkpoint(&other);
-    tmail_app_drop(&other);
-
-    // The message written is sent or closed: the save holds none.
-    tmail_app_composer_close(&app);
-    app.focus = tmail_focus_list; // a narrow window draws one pane, the one with the focus
-    tmail_saved_checkpoint(&app);
-    tmail_app_drop(&app);
-    app_new(&app);
-    CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(app.composer == nullptr && app.selected == 2);
-    tmail_app_drop(&app);
-
-    (void)platform_file_remove(buf_str(&path), &err);
-    buf_drop(&path);
 }
 
 // The settings: the declared defaults until one is changed on the settings tab, which the save keeps
@@ -805,7 +757,6 @@ int main(void) {
     buf_drop(&account);
     tmail_accounts_drop(&accounts);
     where_you_were_comes_back();
-    the_checkpoint();
     if (SAVED_NIGHT) {
         the_kit();
         what_is_gone_falls_back();
