@@ -908,6 +908,11 @@ static void scan_newline(struct scan *s, str input, size_t at, bool is_body) {
     }
 }
 
+// A byte no part may hold as it is, whatever its encoding (RFC 2045 6.7, RFC 5321 2.3.8): every second one of UTF-16.
+static bool control(uint8_t c) {
+    return c < 32 && c != '\t' && c != '\n' && c != '\r';
+}
+
 static struct scan scan_encoding(str input, bool is_body) {
     struct scan s = {
         .qp_len = input.len / 76 + input.len,
@@ -918,8 +923,12 @@ static struct scan scan_encoding(str input, bool is_body) {
         if (c >= 127) {
             s.has_high = true;
             s.qp_len += 2;
+        } else if (control(c)) {
+            s.needs_encoding = true;
+            s.qp_len += 2;
         } else if (c == '=' || (!is_body && c == '\r')) {
             s.qp_len += 2;
+            s.needs_encoding |= c == '\r' && (i + 1 == input.len || input.ptr[i + 1] != '\n');
         } else if (c == '\n') {
             scan_newline(&s, input, i, is_body);
         }
@@ -977,11 +986,11 @@ static size_t qp_run_with_trailing_ws(str run, struct buf *out, size_t column) {
 }
 
 static bool body_escape(uint8_t c) {
-    return c >= 127 || c == '=';
+    return c >= 127 || c == '=' || control(c);
 }
 
 static bool attachment_escape(uint8_t c) {
-    return c >= 127 || c == '=' || c == '\n' || c == '\r';
+    return c >= 127 || c == '=' || c < 32;
 }
 
 static void qp_body(str input, struct buf *out) {

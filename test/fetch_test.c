@@ -710,6 +710,24 @@ TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
     pcs_end(t);
 }
 
+// ---- a file
+
+// UTF-16, as Windows PowerShell writes a list of files; and a form feed in plain words.
+TEST(a_text_file_goes_as_mail_may_hold_it) {
+    static const str files[] = {STR("\xFF\xFEh\0i\0\r\0\n\0"), STR("one page of plain words\fand another\r\n")};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        const struct tmail_mw_leaf leaf = {
+            .content_type = STR("text/plain"), .body = files[i], .filename = STR("list.txt"), .attachment = true};
+        struct buf raw;
+        buf_init(&raw, A);
+        tmail_mw_mixed(STR("made-up"), &leaf, 1, &raw);
+        for (size_t k = 0; k < raw.len; k++) {
+            unsigned char c = (unsigned char)raw.ptr[k];
+            CHECK((c >= 32 && c < 127) || c == '\t' || c == '\r' || c == '\n');
+        }
+    }
+}
+
 // ---- a search on the server, and a list told once
 
 static void windows_go_on(struct tmail_app w[2]) {
