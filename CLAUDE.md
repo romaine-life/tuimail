@@ -12,8 +12,6 @@ The data folder holds Nelson's accounts, a cache of his mail and the changes `Z`
 
 The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail` in the data folder (`src/entry.c`), so a second prints `tuimail is already open` and exits 1. `--check`, `--help`, `--version` and `release-ready` never take it.
 
-`test/live_test.c` runs against GreenMail, only where `GREENMAIL_CERT` names its certificate: the C suite's `check-services` job, through the `service-greenmail` topic (nelsonpc has no Docker). Its header has the local commands.
-
 ## Building
 
 C, built by [ix/builder](https://forgejo.romaine.life/ix/builder) with its pinned toolchain,
