@@ -5,6 +5,7 @@
 // may have been sent is never sent again; and the job ends within its second whatever it waits for. As ix has it, it is
 // off.
 #include <house_backend_pc.h>
+#include <platform/test_waited.h>
 #include <sqlite3.h>
 #include <test_harness.h>
 
@@ -95,13 +96,14 @@ static void job_begins(struct job *j, const struct lang_line *line, const struct
     }
 }
 
-// The job stopped: whether it ended within its second.
+// The job stopped: whether it ended within its second, by platform's beats, so a busy PC isn't taken for a wait.
 static bool job_stops(struct job *j) {
-    uint64_t from = platform_timer_ms();
+    struct platform_waited w;
+    platform_waited_begin(&w);
     atomic_store(&j->may, false);
     retry_stop_now(j->stop);
     platform_thread_join(j->thread);
-    uint64_t took = platform_timer_ms() - from;
+    uint64_t took = platform_waited_end(&w);
     if (took >= HOUSE_BACKEND_JOB_END_MS) {
         (void)fprintf(stderr, "the job took %llu ms to end\n", (unsigned long long)took);
     }

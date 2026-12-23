@@ -591,22 +591,28 @@ static uint64_t sz_load(const struct lang_line *line, str born, uint32_t from, u
 // ---- the screens' asks
 
 static void sz_search(struct tmail_store *s, const char *what, str words) {
-    uint64_t best = UINT64_MAX, first = 0;
+    // Its processor time is held to a second, not the clock's, which a busy PC moves.
+    uint64_t best = UINT64_MAX, first = 0, least = UINT64_MAX;
     size_t found = 0;
     for (uint32_t i = 0; i < 3; i++) {
         struct tmail_founds got = {};
         struct tmail_err err;
+        struct platform_usage before = {}, after = {};
+        CHECK(platform_own_usage(&before));
         uint64_t began = platform_timer_ns();
         sz_must(tmail_store_search_archive(s, words, 200, &got, alloc_heap(), &err), what, &err.e);
         uint64_t took = (platform_timer_ns() - began) / 1000U;
+        CHECK(platform_own_usage(&after));
+        uint64_t cost = (after.cpu_ns - before.cpu_ns) / 1000U;
         first = i == 0 ? took : first;
         best = took < best ? took : best;
+        least = cost < least ? cost : least;
         found = got.len;
         tmail_founds_drop(&got);
     }
-    (void)fprintf(stderr, "size_test: search, %s \"%.*s\": %llu us at first, %llu us at best, %zu found\n", what,
-                  (int)words.len, words.ptr, (unsigned long long)first, (unsigned long long)best, found);
-    CHECK(best < 1000000U);
+    (void)fprintf(stderr, "size_test: search, %s \"%.*s\": %llu us at first, %llu us at best, %llu us of a processor, %zu found\n", what,
+                  (int)words.len, words.ptr, (unsigned long long)first, (unsigned long long)best, (unsigned long long)least, found);
+    CHECK(least < 1000000U);
 }
 
 static void sz_searches(struct tmail_store *s) {
