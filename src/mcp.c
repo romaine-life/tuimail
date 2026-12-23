@@ -21,9 +21,8 @@
 
 static const str known_protocols[] = {STR("2024-11-05"), STR("2025-03-26"), STR("2025-06-18"), STR("2025-11-25")};
 
-// tools/list's result, as tuimail's rmcp server (0.2.18, mcp.rs's #[tool_router]) answers it:
-// captured from the Rust's `tuimail mcp --demo`, its tools by name, each one's keys in rmcp's
-// order. It goes as it is; mcp_test.c checks what it says.
+// tools/list's result, by name; it goes as it is. What the instructions say of every tool, no tool says again: each
+// session pays for all of it.
 static const char mcp_tools_json[] = {
 #embed "mcp/tools.json"
 };
