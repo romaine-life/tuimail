@@ -621,8 +621,35 @@ static bool be_found(void *ctx, str key, uint64_t version, const struct tmail_re
     return false;
 }
 
+// These alone. A full answer ends early: next says so, and its last message where.
+STATUS static enum status be_find_uids(struct house_node *node, struct allocator *a, const struct tmail_rec_find_ask *in,
+                                       struct tmail_rec_find_answer *out, struct error *err) {
+    size_t bytes = 0;
+    for (size_t i = 0; i < in->uids.len; i++) {
+        struct tmail_rec_message m = {};
+        uint64_t version = 0;
+        if (tmail_rec_message_get_on(node, a, be_key(a, in->account, &in->folder, &in->uids.items[i]), &m, &version,
+                                     err) != status_ok) {
+            return status_failed;
+        }
+        if (version == 0) {
+            continue;
+        }
+        *(struct tmail_rec_message *)lang_list_push(a, &tmail_rec_message_desc, &out->messages) = m;
+        bytes += be_message_bytes(&m);
+        if (bytes >= BE_GIVES && i + 1 < in->uids.len) {
+            out->next = STR("more");
+            break;
+        }
+    }
+    return status_ok;
+}
+
 enum status tmail_rec_find_on(struct house_node *node, struct allocator *a, const struct tmail_rec_find_ask *in,
                               struct tmail_rec_find_answer *out, struct error *err) {
+    if (in->uids.len > 0) {
+        return be_find_uids(node, a, in, out, err);
+    }
     if (in->most == 0) {
         return status_ok;
     }

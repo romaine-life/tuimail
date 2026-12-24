@@ -568,6 +568,7 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
         buf_clear(&app->search);
         buf_put(&app->search, s->search);
         tmail_app_reload(app);
+        tmail_app_search_servers(app);
     }
     size_t at = 0;
     app->selected = saved_listed(app, s->selected, &at) ? at : 0;

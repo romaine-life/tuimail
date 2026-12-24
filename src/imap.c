@@ -27,6 +27,8 @@
 #define IMAP_MAX_WORDS ((size_t)1000)
 // How long LOGOUT is waited on.
 #define IMAP_LOGOUT_MS 5'000u
+// How long the answer to IDLE's end may take: past it the connection is gone, though nothing said so.
+#define IMAP_DONE_MS 20'000u
 
 // The headers fetched for the list.
 #define IMAP_HEADER_FIELDS                                                                                             \
@@ -2390,6 +2392,13 @@ bool tmail_imap_search_criteria(str query, struct buf *out) {
 
 // --- IDLE -----------------------------------------------------------------------------------------
 
+// Whether a line says something of the folder: untagged, and more than a plain OK.
+static bool imap_news(enum imap_kind kind, struct imap_lex lx) {
+    str status;
+    return kind != imap_continuation && kind != imap_tagged &&
+           !(imap_lex_word(&lx, &status) && imap_eq_nocase(status, STR("OK")));
+}
+
 enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *changed, struct tmail_err *err) {
     *changed = false;
     struct imap_cmd cmd = imap_cmd_new("IDLE", TMAIL_IMAP_TIMEOUT_MS);
@@ -2410,6 +2419,7 @@ enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *chan
         enum imap_kind kind = imap_kind_of(&raw, &lx, &tag);
         ready = kind == imap_continuation;
         str status;
+        *changed = *changed || imap_news(kind, lx);
         if (kind == imap_tagged && str_eq(tag, imap_tag(&cmd)) && imap_lex_word(&lx, &status) &&
             !imap_eq_nocase(status, STR("OK"))) {
             imap_lex_spaces(&lx);
@@ -2426,7 +2436,7 @@ enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *chan
     // Then whatever comes first: news, or the end of the wait.
     struct imap_cmd wait = cmd;
     wait.deadline = platform_timer_ms() + limit_ms;
-    while (result == status_ok) {
+    while (result == status_ok && !*changed) {
         bool partial = false;
         if (imap_next_partial(im, &wait, &raw, &partial, err) != status_ok) {
             if (err->class.kind != tmail_class_timeout || partial) {
@@ -2437,21 +2447,23 @@ enum status tmail_imap_idle(struct tmail_imap *im, uint64_t limit_ms, bool *chan
         struct imap_lex lx;
         str tag;
         enum imap_kind kind = imap_kind_of(&raw, &lx, &tag);
-        str status;
-        if (kind == imap_continuation || kind == imap_tagged ||
-            (imap_lex_word(&lx, &status) && imap_eq_nocase(status, STR("OK")))) {
-            continue;
+        *changed = imap_news(kind, lx);
+    }
+    if (result == status_ok) {
+        cmd.deadline = platform_timer_ms() + IMAP_DONE_MS;
+        result = imap_write(im, &cmd, STR("DONE\r\n"), err);
+        // News that crosses it counts too.
+        for (bool done = false; result == status_ok && !done;) {
+            result = imap_next(im, &cmd, &raw, err);
+            if (result == status_ok) {
+                struct imap_lex lx;
+                str tag;
+                enum imap_kind kind = imap_kind_of(&raw, &lx, &tag);
+                *changed = *changed || imap_news(kind, lx);
+                result = imap_done(&cmd, &raw, &done, err);
+            }
         }
-        *changed = true;
-        break;
     }
     buf_drop(&raw);
-    if (result == status_ok) {
-        cmd.deadline = platform_timer_ms() + TMAIL_IMAP_TIMEOUT_MS;
-        result = imap_write(im, &cmd, STR("DONE\r\n"), err);
-        if (result == status_ok) {
-            result = imap_finish(im, &cmd, err);
-        }
-    }
     return result;
 }

@@ -266,10 +266,6 @@ static str list_empty_text(const struct tmail_app *app) {
     if (app->list_failed || app->away) {
         return STR("The mail can't be read now. It's tried again by itself: ");
     }
-    if (app->has_search && app->place.all_inboxes) {
-        return STR("Nothing found in the inboxes as this PC has them. In a folder, the server is searched too. Esc ends the "
-                   "search.");
-    }
     if (app->has_search) {
         return STR("Nothing found. Esc ends the search.");
     }

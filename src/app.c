@@ -760,6 +760,7 @@ void tmail_app_drop(struct tmail_app *app) {
     buf_drop(&app->place.folder);
     tmail_items_drop(&app->items);
     tmail_keys_drop(&app->marked);
+    tmail_keys_drop(&app->searched);
     buf_drop(&app->search);
     buf_drop(&app->listed);
     buf_drop(&app->list_why);
@@ -1273,6 +1274,13 @@ static void on_state(struct tmail_app *app, size_t i, struct tmail_state *state)
         tmail_app_errorf(app, "%.*s is offline, and tried again by itself: %.*s", (int)name.len, name.ptr,
                          (int)state->why.len, state->why.ptr);
     }
+    // What said so isn't left standing once it's back.
+    if (state->kind == tmail_state_online && acc->said_offline &&
+        str_starts_with(buf_str(&app->status.text), buf_str(&name)) &&
+        str_starts_with(str_slice(buf_str(&app->status.text), name.len, app->status.text.len - name.len),
+                        STR(" is offline, and tried again"))) {
+        tmail_app_infof(app, "%.*s is online again", (int)name.len, name.ptr);
+    }
     acc->said_offline = state->kind == tmail_state_offline || (acc->said_offline && state->kind == tmail_state_connecting);
     if (state->kind != tmail_state_online && state->kind != tmail_state_connecting) {
         bufs_clear(&acc->syncing);
@@ -1446,11 +1454,17 @@ static void on_searched(struct tmail_app *app, size_t i, const struct tmail_even
     struct tmail_err err;
     tmail_app_stored(STR("add_headers"),
                      tmail_store_add_headers(&app->store, id, folder, e->headers.items, e->headers.len, &err), &err);
-    if (app->has_search && str_eq(buf_str(&app->search), buf_str(&e->query))) {
+    // Of what is shown now: the same words may have been searched elsewhere before.
+    if (app->has_search && str_eq(buf_str(&app->search), buf_str(&e->query)) && tmail_app_shows(app, i, folder)) {
+        for (size_t k = 0; k < e->headers.len; k++) {
+            tmail_keys_add(&app->searched, i, folder, e->headers.items[k].uid, app->a);
+        }
         tmail_app_reload(app);
         struct buf said;
         buf_init(&said, app->a);
-        tmail_plural(e->headers.len, STR("message"), &said);
+        // In all inboxes each server answers in its own time: all found so far.
+        size_t n = app->place.all_inboxes ? app->searched.len : e->headers.len;
+        tmail_plural(n, STR("message"), &said);
         struct buf name;
         buf_init(&name, app->a);
         tmail_app_folder_name(app, i, folder, &name);
@@ -1555,6 +1569,9 @@ void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e)
     case tmail_event_failed: {
         bufs_clear(&acc->syncing);
         if (str_eq(buf_str(&e->error), STR("offline"))) {
+            if (app->has_search && str_eq(buf_str(&e->what), STR("searching"))) {
+                tmail_app_info(app, STR("Offline: only what is on this PC was searched"));
+            }
             break;
         }
         struct buf name;
