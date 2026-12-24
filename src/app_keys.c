@@ -1029,7 +1029,41 @@ static bool typed(struct tui_key_event key) {
     return key.code.key == tui_key_char && (key.modifiers & (TUI_KEY_CONTROL | TUI_KEY_ALT)) == 0;
 }
 
-void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *events, size_t n) {
+// Whether text goes somewhere now: a question, a picker or the help over it takes the keys itself.
+static bool is_writing(const struct tmail_app *app) {
+    return app->confirm == nullptr && app->picker == nullptr && !app->has_help &&
+           (app->prompt != nullptr || app->composer != nullptr ||
+            (app->palette != nullptr && app->palette->kind == tmail_palette_open));
+}
+
+static bool in_body(const struct tmail_app *app) {
+    return app->composer != nullptr && app->composer->field == tmail_field_body && app->prompt == nullptr;
+}
+
+// A key that mends what's being written: done in its place among keys read together, unless it would do another
+// thing where the letter is (take off a file, take another account).
+static bool mends_text(const struct tmail_app *app, struct tui_key_event key) {
+    if ((key.modifiers & (TUI_KEY_CONTROL | TUI_KEY_ALT)) != 0 || !is_writing(app)) {
+        return false;
+    }
+    if (app->prompt == nullptr && app->palette == nullptr && app->composer != nullptr &&
+        (app->composer->field == tmail_field_from || app->composer->field == tmail_field_files)) {
+        return false;
+    }
+    enum tui_key k = key.code.key;
+    return k == tui_key_backspace || k == tui_key_delete || k == tui_key_left || k == tui_key_right || k == tui_key_up ||
+           k == tui_key_down || k == tui_key_home || k == tui_key_end;
+}
+
+// The text so far, written as a paste.
+static void write_pasted(struct tmail_app *app, struct tui_event *paste) {
+    if (paste->paste.len > 0) {
+        on_terminal(app, paste);
+        buf_clear(&paste->paste);
+    }
+}
+
+static void on_events(struct tmail_app *app, struct tui_event *events, size_t n) {
     // Nothing is read yet, nor where he was: only quitting means anything.
     for (size_t i = 0; app->away && i < n; i++) {
         const struct tui_key_event *k = &events[i].key;
@@ -1045,7 +1079,7 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
     bool repeated = true;
     const struct tui_key_event *first = nullptr;
     const struct tui_key_event *last = nullptr;
-    bool before_typed = true; // every press before the last is typed
+    bool before_typed = true; // every press before the last is typed, or mends what is
     for (size_t i = 0; i < n; i++) {
         if (events[i].kind != tui_event_key || events[i].key.kind == tui_key_release) {
             continue;
@@ -1056,12 +1090,13 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
         } else if (!same_code(k->code, last->code)) {
             repeated = false;
         }
-        if (last != nullptr && !typed(*last)) {
+        if (last != nullptr && !typed(*last) && !mends_text(app, *last)) {
             before_typed = false;
         }
         last = k;
         presses++;
     }
+    app->ask_send = presses >= 2; // a paste may send so: only after a yes, whatever the setting says
     if (presses < 2 || repeated) {
         for (size_t i = 0; i < n; i++) {
             on_terminal(app, &events[i]);
@@ -1073,9 +1108,7 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
             on_terminal(app, &events[i]);
         }
     }
-    bool writing = app->confirm == nullptr && (app->prompt != nullptr || app->composer != nullptr ||
-                                               (app->palette != nullptr && app->palette->kind == tmail_palette_open));
-    if (!writing) {
+    if (!is_writing(app)) {
         if (presses >= TMAIL_PASTED_KEYS) {
             tmail_app_info(app, STR("Pasted text goes where you write: press c, / or Tab first"));
             return;
@@ -1087,27 +1120,39 @@ void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *event
         }
         return;
     }
-    bool in_body = app->composer != nullptr && app->composer->field == tmail_field_body && app->prompt == nullptr;
-    bool submit = last->code.key == tui_key_enter && before_typed && !in_body;
+    bool submit = last->code.key == tui_key_enter && before_typed && !in_body(app);
+    // A command is done only as the last key: anywhere else it may be a paste's.
+    struct tui_key_event final = *last;
+    bool chord = (final.modifiers & (TUI_KEY_CONTROL | TUI_KEY_ALT)) != 0 && final.code.key != tui_key_enter;
+    bool command = chord || final.code.key == tui_key_esc || final.code.key == tui_key_back_tab;
     struct tui_event paste = {.kind = tui_event_paste};
     buf_init(&paste.paste, app->a);
     for (size_t i = 0; i < n; i++) {
         const struct tui_key_event *k = &events[i].key;
-        if (events[i].kind != tui_event_key || k->kind == tui_key_release) {
+        if (events[i].kind != tui_event_key || k->kind == tui_key_release || (command && k == last)) {
             continue;
         }
         if (typed(*k)) {
             put_utf8(&paste.paste, k->code.ch);
-        } else if (k->code.key == tui_key_enter && in_body) {
+        } else if (k->code.key == tui_key_enter && in_body(app)) {
             buf_put_byte(&paste.paste, '\n');
         } else if (k->code.key == tui_key_enter || k->code.key == tui_key_tab) {
             buf_put_byte(&paste.paste, ' ');
+        } else if (mends_text(app, *k)) {
+            write_pasted(app, &paste);
+            tmail_app_on_key(app, *k);
         }
     }
-    struct tui_key_event enter = *last;
-    on_terminal(app, &paste);
+    write_pasted(app, &paste);
     tui_event_drop(&paste);
     if (submit) {
-        tmail_app_on_key(app, enter);
+        tmail_app_on_key(app, final);
+    } else if (command && is_writing(app)) {
+        tmail_app_on_key(app, final);
     }
+}
+
+void tmail_app_on_terminal_events(struct tmail_app *app, struct tui_event *events, size_t n) {
+    on_events(app, events, n);
+    app->ask_send = false;
 }

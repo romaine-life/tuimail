@@ -425,7 +425,7 @@ void tmail_app_send_message(struct tmail_app *app, bool has_confirmed, uint64_t 
         bool changed = has_confirmed && confirmed != print;
         bool unasked = !has_confirmed || confirmed != print;
         bool no_subject = tmail_trim(buf_str(&draft.subject)).len == 0;
-        if (unasked && (app->settings.confirm_send || no_subject || changed)) {
+        if (unasked && (app->settings.confirm_send || app->ask_send || no_subject || changed)) {
             // Sent without a subject only after a yes, always.
             if (changed) {
                 tmail_app_info(app, STR("The message changed: check it again"));

@@ -326,6 +326,21 @@ static void keys_read_together_in_a_letter_are_all_done(void) {
     tmail_app_on_terminal_events(&app, send, 2);
     CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_send);
     CHECK(app.composer != nullptr && !app.composer->sending && letter_says(&app, STR("abcde")));
+    past_grace(&app);
+    press(&app, 'n');
+    struct tui_event shut[] = {char_event('f', false), key_event(tui_key_esc)};
+    tmail_app_on_terminal_events(&app, shut, 2);
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_close_composer);
+    CHECK(app.composer != nullptr && letter_says(&app, STR("abcdef")));
+    past_grace(&app);
+    press(&app, 'n');
+    // A reply opened and sent by one batch is asked about too.
+    size_t before = app.items.len;
+    app.focus = tmail_focus_list;
+    struct tui_event reply[] = {char_event('r', false), char_event('s', true)};
+    tmail_app_on_terminal_events(&app, reply, 2);
+    CHECK(app.composer == nullptr || !app.composer->sending);
+    CHECK(app.items.len == before && !app.ask_send);
     tmail_app_drop(&app);
 }
 
