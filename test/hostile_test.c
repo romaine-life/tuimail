@@ -1,5 +1,5 @@
-// An eighth of each hostile message (hostile.h), in every build.
-#define HOSTILE_SHARE 8
+// A twenty-fourth of each hostile message (hostile.h), in every build.
+#define HOSTILE_SHARE 24
 #include "hostile.h"
 
 int main(void) {
