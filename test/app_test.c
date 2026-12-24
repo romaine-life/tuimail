@@ -94,10 +94,6 @@ static struct tui_key_event key_char(uint32_t ch) {
     return tui_key_new(tui_char(ch), 0);
 }
 
-static struct tui_key_event key_of(enum tui_key k) {
-    return tui_key_new(tui_key_code(k), 0);
-}
-
 static void press(struct tmail_app *app, uint32_t ch) {
     tmail_app_on_key(app, key_char(ch));
 }
@@ -279,26 +275,6 @@ static void pasted_keys_are_not_run_as_commands(void) {
     tmail_app_on_terminal_events(&app, events, 7);
     CHECK(app.items.len == before); // nothing deleted
     tmail_app_drop(&app);
-}
-
-// pick_tag(): t, then the tag (or, with nullptr, a new one).
-static void pick_tag(struct tmail_app *app, const char *tag) {
-    press(app, 't');
-    struct tmail_picker *p = app->picker;
-    CHECK(p != nullptr && p->kind == tmail_picker_tag);
-    if (p == nullptr) {
-        return;
-    }
-    CHECK(p->items.len == p->tags.len + 1);
-    size_t n = p->tags.len;
-    for (size_t i = 0; tag != nullptr && i < p->tags.len; i++) {
-        if (str_eq(buf_str(&p->tags.items[i]), str_from(tag))) {
-            n = i;
-        }
-    }
-    CHECK(tag == nullptr || n < p->tags.len);
-    p->selected = n;
-    tmail_app_on_key(app, key_of(tui_key_enter));
 }
 
 static bool seen_are(const struct tmail_app *app, bool a, bool b, bool c) {
