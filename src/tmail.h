@@ -181,7 +181,7 @@ struct tmail_mime_part {
     size_t offset_end;
     enum tmail_mime_kind kind;
     bool encoding_problem;
-    struct buf data; // text and HTML as UTF-8, other parts' bytes; nothing for the others
+    struct buf data; // text and HTML as UTF-8, other parts' and every attachment's bytes; nothing for the others
     size_t nested;   // a message part's message, by its place in tmail_mime's messages
 };
 
@@ -1466,7 +1466,7 @@ STATUS enum status tmail_imap_append(struct tmail_imap *im, str folder, str raw,
 // Makes a folder (Sent or Drafts, where the server has none).
 STATUS enum status tmail_imap_create(struct tmail_imap *im, str folder, struct tmail_err *err);
 // SEARCH criteria for messages whose headers or text have every word of query (at most 8), and the
-// tag of every tag: word. Words are quoted; CHARSET UTF-8 is asked for when needed. Appended;
+// tag of every tag: word. Words are quoted, or literals past ASCII, with CHARSET UTF-8 asked for. Appended;
 // false when query has no words.
 bool tmail_imap_search_criteria(str query, struct buf *out);
 // Waits (IDLE) for the selected folder to change, at most limit_ms: *changed if it did.

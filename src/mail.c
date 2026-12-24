@@ -453,37 +453,37 @@ static void part_name(str raw, const struct tmail_mime_part *part, str mime, str
     buf_drop(&name);
 }
 
-// List-Unsubscribe's https and mailto links, in its order, at most 10.
+// List-Unsubscribe's https and mailto links, in its order, at most 10: what each < and > hold (RFC 2369), a comma or a
+// bracket in a link its own, the spaces of a folded line not.
 static void unsubscribe_links(const struct tmail_mime *m, struct tmail_bufs *out, struct allocator *a) {
     const struct tmail_mime_header *h = tmail_mime_header(top_part(m), top_raw(m), STR("list-unsubscribe"));
     if (h == nullptr) {
         return;
     }
-    struct tmail_mime_addrs list = {0};
-    tmail_mime_addresses(h, top_raw(m), &list, alloc_heap());
-    for (size_t i = 0; i < list.len && out->len < 10; i++) {
-        if (!list.items[i].has_address) {
-            continue;
+    str rest = tmail_mime_header_raw(h, top_raw(m));
+    struct buf link;
+    buf_init(&link, alloc_heap());
+    while (out->len < 10) {
+        size_t from = str_find(rest, STR("<"));
+        if (from == rest.len) {
+            break;
         }
-        str all = buf_str(&list.items[i].address);
-        size_t at = 0;
-        for (;;) {
-            size_t end = at;
-            while (end < all.len && all.ptr[end] != ',') {
-                end++;
+        rest = str_slice(rest, from + 1, rest.len - from - 1);
+        size_t end = str_find(rest, STR(">"));
+        buf_clear(&link);
+        for (size_t i = 0; i < end; i++) {
+            if (!contains_byte(STR(" \t\r\n"), rest.ptr[i])) {
+                buf_put_byte(&link, rest.ptr[i]);
             }
-            str link = trim_bytes(tmail_trim(str_slice(all, at, end - at)), STR("<>"));
-            if ((starts_with(link, STR("https://")) || starts_with(link, STR("mailto:"))) && link.len < 2000 &&
-                tmail_usable_link(link) && out->len < 10) {
-                push_buf(out, link, a);
-            }
-            if (end == all.len) {
-                break;
-            }
-            at = end + 1;
         }
+        str l = buf_str(&link);
+        if (end < rest.len && (starts_with(l, STR("https://")) || starts_with(l, STR("mailto:"))) && l.len < 2000 &&
+            tmail_usable_link(l)) {
+            push_buf(out, l, a);
+        }
+        rest = str_slice(rest, end, rest.len - end);
     }
-    tmail_mime_addrs_drop(&list);
+    buf_drop(&link);
 }
 
 // The bodies of kind want (text or HTML), joined by an empty line; false when that's only spaces.

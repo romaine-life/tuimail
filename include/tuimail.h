@@ -138,13 +138,11 @@ str tmail_oauth_error(str error);
 // A source file as a crash names it, without the folders it was built in.
 void tmail_source_file(str file, struct buf *out);
 
-// Starts the log in data_dir, saying so ("start version=... accounts=n"). A failure means it can't
+// Starts the log in data_dir for good (a command typed beside the open mail is a run of the same process), saying so ("start version=... accounts=n"). A failure means it can't
 // be written, which the app says on the screen.
 STATUS enum status tmail_log_open(str data_dir, size_t accounts, struct error *err);
 // Starts the log without a word: for a command that runs beside the open tuimail.
 STATUS enum status tmail_log_join(str data_dir, struct error *err);
-// Writes nothing more (tests, and the process's end).
-void tmail_log_close(void);
 // An event of static words, and its account if it has one.
 void tmail_log_note(str text, size_t account);
 // tmail_log_note at warn: something refused or left out.

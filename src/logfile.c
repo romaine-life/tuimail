@@ -290,7 +290,7 @@ STATUS static enum status log_start(str data_dir, struct error *err) {
     platform_file_close(&file);
     int expected = 0;
     if (atomic_compare_exchange_strong(&log_where, &expected, -1)) {
-        logline_logger_open(&log_file, buf_str(&path));
+        logline_open_kept(&log_file, buf_str(&path));
         atomic_store(&log_where, 1);
     }
     buf_drop(&path);
@@ -310,13 +310,6 @@ enum status tmail_log_open(str data_dir, size_t accounts, struct error *err) {
 
 enum status tmail_log_join(str data_dir, struct error *err) {
     return log_start(data_dir, err);
-}
-
-void tmail_log_close(void) {
-    int was = atomic_exchange(&log_where, 0);
-    if (was == 1) {
-        logline_close(&log_file);
-    }
 }
 
 void tmail_log_note(str text, size_t account) {

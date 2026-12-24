@@ -568,6 +568,31 @@ STATUS static enum status imap_finish(struct tmail_imap *im, struct imap_cmd *cm
     return result;
 }
 
+// Waits for the server's go-ahead to a literal, or its no (a folder that isn't there: TRYCREATE). An OK without one is
+// a failure too: refused says what wasn't done.
+STATUS static enum status imap_go_ahead(struct tmail_imap *im, struct imap_cmd *cmd, str refused,
+                                        struct tmail_err *err) {
+    struct buf answer;
+    buf_init(&answer, alloc_heap());
+    enum status result = status_ok;
+    bool done = false;
+    for (bool ready = false; !ready && !done && result == status_ok;) {
+        result = imap_next(im, cmd, &answer, err);
+        if (result == status_ok) {
+            result = imap_done(cmd, &answer, &done, err);
+        }
+        struct imap_lex lx;
+        str tag;
+        ready = result == status_ok && imap_kind_of(&answer, &lx, &tag) == imap_continuation;
+    }
+    buf_drop(&answer);
+    if (result == status_ok && done) {
+        imap_said(cmd, refused, err);
+        return status_failed;
+    }
+    return result;
+}
+
 // Sends command and reads to its end: async-imap's run_command_and_check_ok.
 STATUS static enum status imap_simple(struct tmail_imap *im, const char *what, uint64_t ms, str command,
                                       struct tmail_err *err) {
@@ -1403,8 +1428,21 @@ enum status tmail_imap_search(struct tmail_imap *im, str criteria, struct tmail_
     struct buf line;
     buf_init(&line, alloc_heap());
     buf_put(&line, STR("UID SEARCH "));
-    buf_put(&line, criteria);
+    // A line break in criteria is a literal's: what follows waits for the server's go-ahead.
+    size_t end = str_find(criteria, STR("\r\n"));
+    buf_put(&line, str_slice(criteria, 0, end));
     enum status result = imap_send(im, &cmd, buf_str(&line), err);
+    while (end < criteria.len && result == status_ok) {
+        criteria = str_slice(criteria, end + 2, criteria.len - end - 2);
+        end = str_find(criteria, STR("\r\n"));
+        buf_clear(&line);
+        buf_put(&line, str_slice(criteria, 0, end));
+        buf_put(&line, STR("\r\n"));
+        result = imap_go_ahead(im, &cmd, STR("the words were not taken"), err);
+        if (result == status_ok) {
+            result = imap_write(im, &cmd, buf_str(&line), err);
+        }
+    }
     buf_drop(&line);
     struct buf raw;
     buf_init(&raw, alloc_heap());
@@ -2214,24 +2252,8 @@ enum status tmail_imap_append(struct tmail_imap *im, str folder, str raw, const 
     buf_format(&line, ") {%zu}", raw.len);
     enum status result = imap_send(im, &cmd, buf_str(&line), err);
     buf_drop(&line);
-    // The server's go-ahead, or its no (a folder that isn't there: TRYCREATE).
-    struct buf answer;
-    buf_init(&answer, alloc_heap());
-    bool done = false;
-    for (bool ready = false; !ready && !done && result == status_ok;) {
-        result = imap_next(im, &cmd, &answer, err);
-        if (result == status_ok) {
-            result = imap_done(&cmd, &answer, &done, err);
-        }
-        struct imap_lex lx;
-        str tag;
-        ready = result == status_ok && imap_kind_of(&answer, &lx, &tag) == imap_continuation;
-    }
-    buf_drop(&answer);
-    if (result == status_ok && done) {
-        // An OK without the go-ahead: nothing was added.
-        imap_said(&cmd, STR("could not append mail to mailbox"), err);
-        return status_failed;
+    if (result == status_ok) {
+        result = imap_go_ahead(im, &cmd, STR("could not append mail to mailbox"), err);
     }
     if (result == status_ok) {
         result = imap_write(im, &cmd, raw, err);
@@ -2284,6 +2306,15 @@ static bool imap_next_word(str s, size_t *at, str *word) {
     return end > start;
 }
 
+static bool imap_ascii(str s) {
+    for (size_t i = 0; i < s.len; i++) {
+        if ((unsigned char)s.ptr[i] >= 0x80) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool tmail_imap_search_criteria(str query, struct buf *out) {
     struct buf criteria;
     buf_init(&criteria, alloc_heap());
@@ -2334,16 +2365,18 @@ bool tmail_imap_search_criteria(str query, struct buf *out) {
             buf_drop(&all);
         } else {
             buf_put(&criteria, STR("TEXT "));
-            imap_quote(buf_str(&word), &criteria);
+            if (imap_ascii(buf_str(&word))) {
+                imap_quote(buf_str(&word), &criteria);
+            } else {
+                // A quoted string holds ASCII alone (RFC 3501 9, QUOTED-CHAR): other letters go in a literal.
+                buf_format(&criteria, "{%zu}\r\n", word.len);
+                buf_put(&criteria, buf_str(&word));
+            }
         }
     }
     bool any = criteria.len > 0;
     if (any) {
-        bool ascii = true;
-        for (size_t i = 0; i < query.len; i++) {
-            ascii &= (unsigned char)query.ptr[i] < 0x80;
-        }
-        if (!ascii) {
+        if (!imap_ascii(query)) {
             buf_put(out, STR("CHARSET UTF-8 "));
         }
         buf_put(out, buf_str(&criteria));
