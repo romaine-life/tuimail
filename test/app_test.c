@@ -277,6 +277,73 @@ static void pasted_keys_are_not_run_as_commands(void) {
     tmail_app_drop(&app);
 }
 
+static struct tui_event key_event(enum tui_key key) {
+    return (struct tui_event){.kind = tui_event_key, .key = tui_key_new(tui_key_code(key), 0)};
+}
+
+static struct tui_event char_event(char ch, bool ctrl) {
+    return (struct tui_event){.kind = tui_event_key,
+                              .key = tui_key_new(tui_char((unsigned char)ch), ctrl ? TUI_KEY_CONTROL : 0)};
+}
+
+// Whether the letter being written says body.
+static bool letter_says(const struct tmail_app *app, str body) {
+    struct tmail_draft draft;
+    tmail_composer_draft(app->composer, &draft);
+    str is = tmail_trim(buf_str(&draft.body));
+    bool same = str_eq(is, body);
+    if (!same) {
+        fprintf(stderr, "the letter says \"%.*s\"\n", (int)is.len, is.ptr);
+    }
+    tmail_draft_drop(&draft);
+    return same;
+}
+
+static void write_to(struct tmail_app *app) {
+    struct tmail_draft draft;
+    CHECK(tmail_mailto_draft(STR("mailto:b@c.example?subject=s"), &draft, app->a));
+    tmail_app_compose(app, 0, tmail_compose_new, &draft);
+    tmail_draft_drop(&draft);
+    app->composer->field = tmail_field_body;
+}
+
+// Keys typed while tuimail is a moment behind are read together: none is lost, and none but the last commands.
+static void keys_read_together_in_a_letter_are_all_done(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    write_to(&app);
+    struct tui_event mended[] = {char_event('a', false), char_event('x', false), key_event(tui_key_backspace),
+                                 char_event('c', false), key_event(tui_key_left), char_event('b', false)};
+    tmail_app_on_terminal_events(&app, mended, 6);
+    CHECK(letter_says(&app, STR("abc")));
+    // In the middle it may be a paste's: dropped.
+    struct tui_event middle[] = {key_event(tui_key_end), char_event('s', true), char_event('d', false)};
+    tmail_app_on_terminal_events(&app, middle, 3);
+    CHECK(app.confirm == nullptr && letter_says(&app, STR("abcd")));
+    app.settings.confirm_send = false; // asked even so
+    struct tui_event send[] = {char_event('e', false), char_event('s', true)};
+    tmail_app_on_terminal_events(&app, send, 2);
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_send);
+    CHECK(app.composer != nullptr && !app.composer->sending && letter_says(&app, STR("abcde")));
+    past_grace(&app);
+    press(&app, 'n');
+    struct tui_event shut[] = {char_event('f', false), key_event(tui_key_esc)};
+    tmail_app_on_terminal_events(&app, shut, 2);
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_close_composer);
+    CHECK(app.composer != nullptr && letter_says(&app, STR("abcdef")));
+    past_grace(&app);
+    press(&app, 'n');
+    // A reply opened and sent by one batch is asked about too.
+    size_t before = app.items.len;
+    app.focus = tmail_focus_list;
+    struct tui_event reply[] = {char_event('r', false), char_event('s', true)};
+    tmail_app_on_terminal_events(&app, reply, 2);
+    CHECK(app.composer == nullptr || !app.composer->sending);
+    CHECK(app.items.len == before && !app.ask_send);
+    tmail_app_drop(&app);
+}
+
 static bool seen_are(const struct tmail_app *app, bool a, bool b, bool c) {
     return app->items.len >= 3 && app->items.items[0].message.flags.seen == a &&
            app->items.items[1].message.flags.seen == b && app->items.items[2].message.flags.seen == c;
@@ -493,6 +560,7 @@ int main(void) {
     deleting_from_several_folders_asks_about_each_that_needs_it();
     a_delete_for_good_is_kept_until_the_server_has_made_it();
     pasted_keys_are_not_run_as_commands();
+    keys_read_together_in_a_letter_are_all_done();
     z_undoes_the_last_change_and_only_what_it_changed();
     undoing_a_move_brings_back_only_what_it_moved();
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();

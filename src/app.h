@@ -714,6 +714,7 @@ struct tmail_app {
     enum tui_notify_code *notify_code; // the run's backend's, set again with the setting (nullptr: none)
     struct tmail_confirm *confirm;
     uint64_t confirm_at;
+    bool ask_send; // the keys being handled were read together: a letter they send is asked about, always
     uint64_t next_job;
     struct tmail_app_sent sent;
     struct tmail_agent_listener *agents; // listening for AI agents
