@@ -11,7 +11,6 @@ int main(int argc, char **argv) {
         args[i] = str_from(argv[i + 1]);
     }
     int code = tmail_main(args, count);
-    tmail_log_close();
     tui_event_close();
     ALLOC_DROP(alloc_heap(), args, count > 0 ? count : 1);
     return code;
