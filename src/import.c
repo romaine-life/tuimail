@@ -285,7 +285,7 @@ static bool import_changed(void *ctx, int64_t rowid, const struct tmail_old_valu
 
 STATUS enum status tmail_store_import(struct tmail_store *s, str path, struct tmail_err *err) {
     struct tmail_old_db *db = nullptr;
-    if (tmail_old_db_open(path, &db, err) != status_ok) {
+    if (tmail_old_db_open(path, nullptr, &db, err) != status_ok) {
         return status_failed;
     }
     struct import *im = ALLOC_ZEROED(alloc_heap(), struct import, 1);

@@ -869,8 +869,11 @@ struct tmail_old_value {
     double r;
     str s; // text or blob, good during the row's call
 };
-STATUS enum status tmail_old_db_open(str path, struct tmail_old_db **out, struct tmail_err *err);
+// With key (TMAIL_SESSION_KEY bytes; else nullptr) the file is the session's store, sealed with it.
+STATUS enum status tmail_old_db_open(str path, const uint8_t *key, struct tmail_old_db **out, struct tmail_err *err);
 void tmail_old_db_close(struct tmail_old_db *db);
+// Whether its write-ahead log was beside it, and is read.
+bool tmail_old_db_logged(const struct tmail_old_db *db);
 // Each row of table in rowid order, with its rowid and its columns (those a row made before a column
 // was added lack it), until row returns false; *found false when there's no such table.
 typedef bool tmail_old_row_fn(void *ctx, int64_t rowid, const struct tmail_old_value *cols, size_t n);

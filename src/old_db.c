@@ -4,8 +4,15 @@
 // overflow pages), and a page the write-ahead log holds (tuimail.db-wal, committed and checksummed) is
 // read from there, as SQLite would read it. Nothing is ever written to either file. What isn't as the
 // format says (a page out of range, a loop, a cell past its page) fails the read, never a fault.
+//
+// The session's store (session.c) is the same file as SQLCipher 4 writes it with a raw key: each page of 4096 bytes is
+// AES-256-CBC with an IV of its own, and an HMAC-SHA512 over that, the IV and the page's number (little-endian), both at
+// its end. The file's first 16 bytes are the salt, in place of SQLite's head. The log's pages are the same.
 #include "tmail.h"
 
+#include <mbedtls/constant_time.h>
+#include <mbedtls/platform_util.h>
+#include <psa/crypto.h>
 #include <string.h>
 
 #include "platform/file.h"
@@ -13,6 +20,8 @@
 // The most a table's B-tree is deep, and the most one row holds: past them the file is damaged.
 #define OLD_DB_MAX_DEPTH 40U
 #define OLD_DB_MAX_PAYLOAD ((size_t)64 << 20U)
+
+enum : size_t { OLD_SEALED_PAGE = 4096, OLD_SALT = 16, OLD_IV = 16, OLD_MAC = 64, OLD_SEALED = OLD_IV + OLD_MAC };
 
 struct tmail_old_db {
     struct platform_file file;
@@ -22,6 +31,8 @@ struct tmail_old_db {
     struct buf wal;   // the write-ahead log, whole
     uint64_t *wal_at; // for each page (from 1): where its newest committed frame's data starts in wal, or 0
     size_t wal_pages; // how many wal_at holds
+    psa_key_id_t aes, mac; // a sealed one's keys, or 0
+    bool logged;           // a log was beside it, and is read
 };
 
 // Numbers in s at at, which the caller has checked are in it.
@@ -100,25 +111,25 @@ static void old_wal_place(struct tmail_old_db *db, uint32_t page, uint64_t at) {
 }
 
 // The pages the log holds whole: every frame up to its last commit whose salts and checksums are
-// right. A log that isn't one, or is another database's page size, is no log.
-static void old_wal_read(struct tmail_old_db *db, uint32_t *pages) {
+// right. False for a log that isn't one, or is another database's page size.
+static bool old_wal_read(struct tmail_old_db *db, uint32_t *pages) {
     str w = buf_str(&db->wal);
     if (w.len < 32) {
-        return;
+        return false;
     }
     uint32_t magic = old_be32(w, 0);
     if (magic != 0x377F0682U && magic != 0x377F0683U) {
-        return;
+        return false;
     }
     bool big = magic == 0x377F0683U;
     uint32_t ps = old_be32(w, 8);
     if (ps != db->page_size) {
-        return;
+        return false;
     }
     uint32_t s[2] = {0, 0};
     old_wal_sum(w, 0, 24, big, s);
     if (s[0] != old_be32(w, 24) || s[1] != old_be32(w, 28)) {
-        return;
+        return false;
     }
     size_t frame = 24 + (size_t)ps;
     // The frames of the transaction being read, the log's at its commit.
@@ -157,9 +168,83 @@ static void old_wal_read(struct tmail_old_db *db, uint32_t *pages) {
         pending_len = 0;
     }
     ALLOC_DROP(alloc_heap(), pending, pending_cap);
+    return true;
 }
 
-STATUS enum status tmail_old_db_open(str path, struct tmail_old_db **out, struct tmail_err *err) {
+STATUS static enum status old_key(psa_key_type_t type, psa_algorithm_t alg, psa_key_usage_t usage,
+                                  const uint8_t bytes[TMAIL_SESSION_KEY], psa_key_id_t *id) {
+    psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&at, type);
+    psa_set_key_bits(&at, TMAIL_SESSION_KEY * (size_t)8);
+    psa_set_key_usage_flags(&at, usage);
+    psa_set_key_algorithm(&at, alg);
+    return psa_import_key(&at, bytes, TMAIL_SESSION_KEY, id) == PSA_SUCCESS ? status_ok : status_failed;
+}
+
+STATUS static enum status old_mac(psa_key_id_t key, str a, str b, uint8_t out[OLD_MAC]) {
+    psa_mac_operation_t op = PSA_MAC_OPERATION_INIT;
+    size_t got = 0;
+    bool made = psa_mac_sign_setup(&op, key, PSA_ALG_HMAC(PSA_ALG_SHA_512)) == PSA_SUCCESS &&
+                psa_mac_update(&op, (const uint8_t *)a.ptr, a.len) == PSA_SUCCESS &&
+                psa_mac_update(&op, (const uint8_t *)b.ptr, b.len) == PSA_SUCCESS &&
+                psa_mac_sign_finish(&op, out, OLD_MAC, &got) == PSA_SUCCESS && got == OLD_MAC;
+    (void)psa_mac_abort(&op);
+    return made ? status_ok : status_failed;
+}
+
+// The pages' two keys: the store's own, and PBKDF2-HMAC-SHA512 of it, two rounds, with the salt each byte xor 0x3a.
+STATUS static enum status old_keys(struct tmail_old_db *db, const uint8_t key[TMAIL_SESSION_KEY], str salt) {
+    char mixed[OLD_SALT];
+    for (size_t i = 0; i < OLD_SALT; i++) {
+        mixed[i] = (char)((uint8_t)salt.ptr[i] ^ 0x3AU);
+    }
+    psa_key_id_t from = 0;
+    uint8_t one[OLD_MAC], two[OLD_MAC];
+    bool made = old_key(PSA_KEY_TYPE_HMAC, PSA_ALG_HMAC(PSA_ALG_SHA_512), PSA_KEY_USAGE_SIGN_MESSAGE, key, &from) ==
+                    status_ok &&
+                old_mac(from, (str){mixed, OLD_SALT}, (str){"\0\0\0\1", 4}, one) == status_ok &&
+                old_mac(from, (str){(const char *)one, OLD_MAC}, STR(""), two) == status_ok;
+    (void)psa_destroy_key(from);
+    for (size_t i = 0; made && i < TMAIL_SESSION_KEY; i++) {
+        one[i] ^= two[i];
+    }
+    made = made &&
+           old_key(PSA_KEY_TYPE_HMAC, PSA_ALG_HMAC(PSA_ALG_SHA_512), PSA_KEY_USAGE_SIGN_MESSAGE, one, &db->mac) ==
+               status_ok &&
+           old_key(PSA_KEY_TYPE_AES, PSA_ALG_CBC_NO_PADDING, PSA_KEY_USAGE_DECRYPT, key, &db->aes) == status_ok;
+    mbedtls_platform_zeroize(one, sizeof one);
+    mbedtls_platform_zeroize(two, sizeof two);
+    return made ? status_ok : status_failed;
+}
+
+// Page n, sealed, opened where it lies: its first 16 bytes on page 1 stay the salt, which nothing reads.
+STATUS static enum status old_unseal(const struct tmail_old_db *db, uint32_t n, struct buf *page,
+                                     struct tmail_err *err) {
+    size_t from = n == 1 ? OLD_SALT : 0, len = OLD_SEALED_PAGE - OLD_SEALED - from;
+    const char number[] = {(char)n, (char)(n >> 8U), (char)(n >> 16U), (char)(n >> 24U)};
+    uint8_t mac[OLD_MAC], plain[OLD_SEALED_PAGE];
+    str p = buf_str(page);
+    if (old_mac(db->mac, str_slice(p, from, len + OLD_IV), (str){number, sizeof number}, mac) != status_ok ||
+        mbedtls_ct_memcmp(mac, &p.ptr[OLD_SEALED_PAGE - OLD_MAC], OLD_MAC) != 0) {
+        tmail_fail(err, TMAIL_CLASS(store),
+                   "page %u of the session's store doesn't open: another key, or a copy that isn't whole", (unsigned)n);
+        return status_failed;
+    }
+    psa_cipher_operation_t op = PSA_CIPHER_OPERATION_INIT;
+    size_t got = 0, more = 0;
+    bool opened = psa_cipher_decrypt_setup(&op, db->aes, PSA_ALG_CBC_NO_PADDING) == PSA_SUCCESS &&
+                  psa_cipher_set_iv(&op, (const uint8_t *)&p.ptr[from + len], OLD_IV) == PSA_SUCCESS &&
+                  psa_cipher_update(&op, (const uint8_t *)&p.ptr[from], len, plain, sizeof plain, &got) == PSA_SUCCESS &&
+                  psa_cipher_finish(&op, &plain[got], sizeof plain - got, &more) == PSA_SUCCESS && got + more == len;
+    (void)psa_cipher_abort(&op);
+    if (!opened) {
+        return old_damaged(err, "a page that can't be opened");
+    }
+    memcpy(&page->ptr[from], plain, len);
+    return status_ok;
+}
+
+STATUS enum status tmail_old_db_open(str path, const uint8_t *key, struct tmail_old_db **out, struct tmail_err *err) {
     *out = nullptr;
     struct tmail_old_db *db = ALLOC_ZEROED(alloc_heap(), struct tmail_old_db, 1);
     buf_init(&db->wal, alloc_heap());
@@ -183,22 +268,35 @@ STATUS enum status tmail_old_db_open(str path, struct tmail_old_db **out, struct
         return status_failed;
     }
     str head = {bytes, got};
-    if (got < sizeof bytes || !str_eq(str_slice(head, 0, 16), (str){"SQLite format 3", 16})) {
+    bool plain = got == sizeof bytes && str_eq(str_slice(head, 0, 16), (str){"SQLite format 3", 16});
+    if (got < sizeof bytes || plain == (key != nullptr)) {
         tmail_old_db_close(db);
-        return old_damaged(err, "it isn't a SQLite file");
+        return old_damaged(err, key != nullptr ? "it isn't sealed, as the session's store is" : "it isn't a SQLite file");
     }
-    uint32_t ps = old_be16(head, 16);
-    db->page_size = ps == 1 ? 65536U : ps;
-    uint32_t reserved = old_byte(head, 20);
-    if (db->page_size < 512 || (db->page_size & (db->page_size - 1)) != 0 || reserved > 64 ||
-        old_be32(head, 56) != 1) {
-        tmail_old_db_close(db);
-        return old_damaged(err, "its header");
-    }
-    db->usable = db->page_size - reserved;
-    uint32_t pages = old_be32(head, 28);
-    if (pages == 0 || old_be32(head, 24) != old_be32(head, 92)) {
-        pages = (uint32_t)(length / db->page_size);
+    uint32_t pages = 0;
+    if (key != nullptr) {
+        db->page_size = OLD_SEALED_PAGE;
+        db->usable = OLD_SEALED_PAGE - OLD_SEALED;
+        pages = (uint32_t)(length / OLD_SEALED_PAGE);
+        if (netclient_crypto_start(&e) != status_ok || old_keys(db, key, head) != status_ok) {
+            tmail_old_db_close(db);
+            tmail_fail(err, TMAIL_CLASS(store), "the session's key can't be used");
+            return status_failed;
+        }
+    } else {
+        uint32_t ps = old_be16(head, 16);
+        db->page_size = ps == 1 ? 65536U : ps;
+        uint32_t reserved = old_byte(head, 20);
+        if (db->page_size < 512 || (db->page_size & (db->page_size - 1)) != 0 || reserved > 64 ||
+            old_be32(head, 56) != 1) {
+            tmail_old_db_close(db);
+            return old_damaged(err, "its header");
+        }
+        db->usable = db->page_size - reserved;
+        pages = old_be32(head, 28);
+        if (pages == 0 || old_be32(head, 24) != old_be32(head, 92)) {
+            pages = (uint32_t)(length / db->page_size);
+        }
     }
     // Its log, when there is one: what was written last may be there alone.
     struct buf wal_path;
@@ -212,7 +310,12 @@ STATUS enum status tmail_old_db_open(str path, struct tmail_old_db **out, struct
         return status_failed;
     }
     buf_drop(&wal_path);
-    old_wal_read(db, &pages);
+    db->logged = old_wal_read(db, &pages);
+    if (key != nullptr && db->wal.len > 0 && !db->logged) {
+        tmail_old_db_close(db);
+        tmail_fail(err, TMAIL_CLASS(store), "the log beside the session's store isn't whole: copy both again");
+        return status_failed;
+    }
     db->pages = pages;
     *out = db;
     return status_ok;
@@ -223,9 +326,15 @@ void tmail_old_db_close(struct tmail_old_db *db) {
         return;
     }
     platform_file_close(&db->file);
+    (void)psa_destroy_key(db->aes);
+    (void)psa_destroy_key(db->mac);
     buf_drop(&db->wal);
     ALLOC_DROP(alloc_heap(), db->wal_at, db->wal_pages);
     ALLOC_DROP(alloc_heap(), db, 1);
+}
+
+bool tmail_old_db_logged(const struct tmail_old_db *db) {
+    return db->logged;
 }
 
 // Page n (from 1) into out, whole.
@@ -236,7 +345,7 @@ STATUS static enum status old_page(struct tmail_old_db *db, uint32_t n, struct b
     }
     if (n < db->wal_pages && db->wal_at[n] != 0) {
         buf_put(out, str_slice(buf_str(&db->wal), (size_t)db->wal_at[n], db->page_size));
-        return status_ok;
+        return db->mac != 0 ? old_unseal(db, n, out, err) : status_ok;
     }
     struct error e;
     if (platform_file_seek(db->file, (int64_t)(n - 1) * db->page_size, &e) != status_ok) {
@@ -255,7 +364,7 @@ STATUS static enum status old_page(struct tmail_old_db *db, uint32_t n, struct b
         }
         out->len += got;
     }
-    return status_ok;
+    return db->mac != 0 ? old_unseal(db, n, out, err) : status_ok;
 }
 
 // A record's columns, from its payload: each points into it.

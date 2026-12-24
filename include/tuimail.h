@@ -419,6 +419,9 @@ STATUS enum status tmail_secrets_check(struct error *err);
 str tmail_accounts_secret_name(void);
 // The accounts' text, appended; *found false when ix/secrets keeps none.
 STATUS enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err);
+// The key of tuimail's old session's store (ix/secrets' services/tuimail/key), for `tuimail archive` alone.
+#define TMAIL_SESSION_KEY ((size_t)32)
+STATUS enum status tmail_session_key(uint8_t key[static TMAIL_SESSION_KEY], struct error *err);
 // Wipes a buffer that held a secret, then frees it.
 void tmail_secret_drop(struct buf *secret);
 

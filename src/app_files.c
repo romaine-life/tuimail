@@ -2,7 +2,7 @@
 // lists the links to open or copy, A and w the attachments to open or save, one or all.
 //
 // Not as the Rust (ORD-362): copying is ix/platform's clipboard alone, with no OSC 52 for a
-// terminal over SSH (escape codes are ix/tui's), and the clipboard on Linux isn't there yet.
+// terminal over SSH (escape codes are ix/tui's).
 #include "app.h"
 
 #include "decl.h"

@@ -28,6 +28,14 @@ STATUS enum status tmail_bring_bodies(const struct lang_line *line, const struct
                                       size_t *put, struct error *err);
 // What tmail_born does, over line.
 STATUS enum status tmail_born_over(const struct lang_line *line, str born, size_t *brought, struct error *err);
+// The archive of tuimail's session, put from the copy of its store at path, sealed with key (session.c), telling say how
+// far it is; what was read of it and how many messages' records were new here (a record an account).
+struct tmail_session_brought {
+    size_t read, bulk, unplaced, kept, put;
+    bool logged; // its write-ahead log was beside it
+};
+STATUS enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t key[static 32],
+                                       void (*say)(str text), struct tmail_session_brought *out, struct error *err);
 // Whether what lay on the house's log is in (brought.c), and that it is, once all of it was put: kept in the database.
 STATUS enum status tmail_brought_done(const struct lang_line *line, bool *done, struct error *err);
 STATUS enum status tmail_brought_say(const struct lang_line *line, struct error *err);

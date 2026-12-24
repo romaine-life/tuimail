@@ -9,6 +9,7 @@
 // where Windows' Credential Manager kept them before; ix/secrets keeps them the same on every PC.
 #include <mbedtls/platform_util.h>
 #include <stdatomic.h>
+#include <string.h>
 
 #include "tmail.h"
 
@@ -29,9 +30,11 @@ void tmail_secret_drop(struct buf *secret) {
 
 // The secrets tuimail uses, from ix/secrets (its list, src/list.c, says where each comes from): the
 // accounts (an accounts.toml's text, which a birth brings from the wad) and each account's sign-in,
-// by the account's id (tmail_account_id), which tuimail keeps.
+// by the account's id (tmail_account_id), which tuimail keeps; and the key of its old session's store, for `tuimail
+// archive` alone (session.c).
 #define TMAIL_SECRETS(ONE, EACH)                                                                               \
     ONE(accounts, "home/tuimail/accounts")                                                                     \
+    ONE(session_key, "services/tuimail/key")                                                                   \
     EACH(refresh_token, "tuimail/refresh-token/")
 SECRETS_DECLARE(tmail, "tuimail", TMAIL_SECRETS);
 
@@ -55,6 +58,23 @@ enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err
         buf_put(text, buf_str(&value.text));
         *found = true;
     }
+    secrets_value_drop(&value);
+    return st;
+}
+
+enum status tmail_session_key(uint8_t key[static TMAIL_SESSION_KEY], struct error *err) {
+    struct secrets_value value;
+    enum status st = secrets_read(tmail_secret_session_key, &value, err);
+    struct buf bytes;
+    buf_init(&bytes, alloc_heap());
+    if (st == status_ok && (!hex_decode(&bytes, tmail_trim(buf_str(&value.text))) || bytes.len != TMAIL_SESSION_KEY)) {
+        error_set(err, "services/tuimail/key isn't 64 hex digits, as the session's key is");
+        st = status_failed;
+    }
+    if (st == status_ok) {
+        memcpy(key, bytes.ptr, TMAIL_SESSION_KEY);
+    }
+    tmail_secret_drop(&bytes);
     secrets_value_drop(&value);
     return st;
 }

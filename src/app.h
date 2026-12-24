@@ -919,6 +919,7 @@ enum tmail_entry : uint8_t {
     tmail_entry_run,           // none: tuimail itself
     tmail_entry_check,         // --check: where things are and what tuimail found
     tmail_entry_release_ready, // release-ready: at-update's word to the open tuimail
+    tmail_entry_archive,       // archive <file>: the old session's archive brought in from a copy of its store
     tmail_entry_help,          // -h, --help
     tmail_entry_version,       // -V, --version
 };
