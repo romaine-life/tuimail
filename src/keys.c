@@ -65,7 +65,7 @@ static uint64_t key_hash(str account, const str *folder) {
 // The hash, the date moved to unsigned, the UID.
 static void key_sorts(struct buf *out, uint64_t hash, int64_t date, uint32_t uid) {
     buf_clear(out);
-    buf_format(out, "%016" PRIx64 "%016" PRIx64 "%08" PRIx32, hash, (uint64_t)date ^ (1ULL << 63U), uid);
+    buf_format(out, "%016" PRIx64 "%016" PRIx64 "%08" PRIx32, hash, (uint64_t)date ^ (UINT64_C(1) << 63U), uid);
 }
 
 void tmail_orders(str account, str folder, int64_t date, uint32_t uid, struct buf *place, struct buf *order) {
