@@ -120,6 +120,23 @@ enum status tmail_app_list_read(struct tmail_store *store, str id, const str *fo
     return folder == nullptr ? status_ok : tmail_store_messages(store, id, *folder, TMAIL_MAX_LISTED, found, a, err);
 }
 
+// found's messages, moved to the list.
+static void list_add(struct tmail_app *app, size_t i, struct tmail_messages *found) {
+    for (size_t k = 0; k < found->len; k++) {
+        struct tmail_item *it = DECL_PUSH(app->items, app->a);
+        it->account = i;
+        it->message = found->items[k]; // moved
+        buf_init(&it->tree, app->a);
+    }
+    found->len = 0;
+}
+
+static void list_not_read(struct tmail_app *app, const struct tmail_err *err) {
+    app->list_failed = true;
+    buf_clear(&app->list_why);
+    tmail_one_line(tmail_err_text(err), 300, &app->list_why);
+}
+
 // Adds what one account's search or folder holds to the list, as given has it or as it is asked for now; why it couldn't
 // be asked, in list_why.
 static void reload_from(struct tmail_app *app, size_t i, const str *folder, struct tmail_home_ask *given) {
@@ -129,19 +146,49 @@ static void reload_from(struct tmail_app *app, size_t i, const str *folder, stru
     str search = buf_str(&app->search);
     if (given != nullptr || tmail_app_list_read(&app->store, buf_str(&app->accounts.items[i].id), folder,
                                                 app->has_search ? &search : nullptr, found, app->a, &err) == status_ok) {
-        for (size_t k = 0; k < found->len; k++) {
-            struct tmail_item *it = DECL_PUSH(app->items, app->a);
-            it->account = i;
-            it->message = found->items[k]; // moved
-            buf_init(&it->tree, app->a);
-        }
-        found->len = 0;
+        list_add(app, i, found);
     } else {
-        app->list_failed = true;
-        buf_clear(&app->list_why);
-        tmail_one_line(tmail_err_text(&err), 300, &app->list_why);
+        list_not_read(app, &err);
     }
     tmail_messages_drop(&asked);
+}
+
+// Those the servers found that aren't listed: the words are further on in their text.
+static void reload_searched(struct tmail_app *app) {
+    size_t listed = app->items.len, n = app->searched.len;
+    uint32_t *uids = ALLOC(app->a, uint32_t, n + 1);
+    // An account's are together here, and all of one folder: what is shown.
+    for (size_t i = 0; i < app->accounts.len && !app->list_failed; i++) {
+        size_t many = 0;
+        str folder = {};
+        for (size_t k = 0; k < n; k++) {
+            const struct tmail_key *key = &app->searched.items[k];
+            bool there = key->account != i;
+            for (size_t j = 0; j < listed && !there; j++) {
+                there = item_is(&app->items.items[j], key);
+            }
+            if (!there) {
+                folder = buf_str(&key->folder);
+                uids[many++] = key->uid;
+            }
+        }
+        struct tmail_messages found = {0};
+        struct tmail_err err;
+        if (many == 0) {
+            continue;
+        }
+        if (tmail_store_messages_of(&app->store, buf_str(&app->accounts.items[i].id), folder, uids, many, &found,
+                                    app->a, &err) == status_ok) {
+            list_add(app, i, &found);
+        } else {
+            list_not_read(app, &err);
+        }
+        tmail_messages_drop(&found);
+    }
+    ALLOC_DROP(app->a, uids, n + 1);
+    if (app->items.len > listed) {
+        qsort(app->items.items, app->items.len, sizeof app->items.items[0], newest_first);
+    }
 }
 
 // In conversations (tmail_threads_arrange), each message numbered by its account and folder.
@@ -252,6 +299,9 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *given) {
         str folder = buf_str(&app->place.folder);
         reload_from(app, app->place.account, app->has_search ? nullptr : &folder, given);
     }
+    if (app->has_search && !app->list_failed) {
+        reload_searched(app);
+    }
     app->list_tried = platform_timer_ms();
     struct buf name;
     buf_init(&name, app->a);
@@ -303,8 +353,7 @@ void tmail_app_open_place(struct tmail_app *app, struct tmail_app_place *place) 
                                         str_eq(buf_str(&place->folder), buf_str(&app->place.folder))));
     tmail_app_place_set(app, place->all_inboxes, place->account, buf_str(&place->folder));
     buf_drop(&place->folder);
-    app->has_search = false;
-    buf_clear(&app->search);
+    tmail_app_search_end(app);
     if (!same) {
         app->selected = 0;
         app->list_scroll = 0;

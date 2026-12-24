@@ -902,6 +902,10 @@ STATUS enum status tmail_store_reset_folder(struct tmail_store *s, str account, 
 // Messages. A folder's, newest first.
 STATUS enum status tmail_store_messages(struct tmail_store *s, str account, str folder, size_t limit,
                                         struct tmail_messages *out, struct allocator *a, struct tmail_err *err);
+// Those of these uids that are here, in their order.
+STATUS enum status tmail_store_messages_of(struct tmail_store *s, str account, str folder, const uint32_t *uids,
+                                           size_t n, struct tmail_messages *out, struct allocator *a,
+                                           struct tmail_err *err);
 // One message; *found false when it isn't cached (out then owns nothing).
 STATUS enum status tmail_store_message(struct tmail_store *s, str account, str folder, uint32_t uid,
                                        struct tmail_message *out, bool *found, struct allocator *a,

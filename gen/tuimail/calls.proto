@@ -164,6 +164,7 @@ message FindAsk {
   repeated string tags = 9;  // each a tag of it
   uint32 most = 10;
   string after = 11; // the last answer's next
+  repeated uint32 uids = 12; // any: these of the folder, in this order, and nothing else here counts
 }
 
 message FindAnswer {

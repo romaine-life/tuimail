@@ -513,6 +513,43 @@ STATUS enum status tmail_store_messages(struct tmail_store *s, str account, str 
     return store_find(s, &ask, limit, out, a, err);
 }
 
+STATUS enum status tmail_store_messages_of(struct tmail_store *s, str account, str folder, const uint32_t *uids,
+                                           size_t n, struct tmail_messages *out, struct allocator *a,
+                                           struct tmail_err *err) {
+    tmail_messages_drop(out);
+    enum status st = status_ok;
+    for (size_t from = 0; st == status_ok && from < n;) {
+        struct store_asking q;
+        store_begin(&q);
+        size_t many = n - from < STORE_PAGE ? n - from : STORE_PAGE;
+        struct tmail_rec_find_ask ask = {.account = account, .in_folder = true, .folder = folder, .most = (uint32_t)many,
+                                         .uids = {.items = (uint32_t *)&uids[from], .len = many}};
+        struct tmail_rec_find_answer got = {};
+        st = store_ask(s, &q, &tmail_rec_find_call, &ask, &got, err);
+        size_t to = from + many;
+        for (size_t i = 0; st == status_ok && i < got.messages.len; i++) {
+            const struct tmail_rec_message *m = &got.messages.items[i];
+            size_t at = from;
+            while (at < from + many && uids[at] != m->uid) {
+                at++;
+            }
+            if (at == from + many) {
+                continue; // not asked for: an ix from before this call gives the folder's newest
+            }
+            store_message_of(m, DECL_PUSH(*out, a), a);
+            if (got.next.len > 0 && i + 1 == got.messages.len) {
+                to = at + 1;
+            }
+        }
+        from = to;
+        store_end(&q);
+    }
+    if (st != status_ok) {
+        tmail_messages_drop(out);
+    }
+    return st;
+}
+
 STATUS static enum status store_header(struct tmail_store *s, const struct tmail_rec_header_ask *ask,
                                        struct tmail_message *out, bool *found, struct allocator *a,
                                        struct tmail_err *err) {

@@ -381,8 +381,7 @@ static void on_list_key(struct tmail_app *app, struct tui_key_event key) {
     } else if (k == tui_key_esc && app->marked.len > 0) {
         tmail_keys_clear(&app->marked);
     } else if (k == tui_key_esc && app->has_search) {
-        app->has_search = false;
-        buf_clear(&app->search);
+        tmail_app_search_end(app);
         tmail_app_reload(app);
     } else if (k == tui_key_esc || is_char(key, 'h') || k == tui_key_left || k == tui_key_backspace) {
         app->focus = tmail_focus_sidebar;
@@ -456,27 +455,42 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
 
 // --- The prompt -----------------------------------------------------------------------------------
 
+void tmail_app_search_end(struct tmail_app *app) {
+    app->has_search = false;
+    buf_clear(&app->search);
+    tmail_keys_clear(&app->searched);
+}
+
+void tmail_app_search_servers(struct tmail_app *app) {
+    if (!app->has_search || app->demo) {
+        return;
+    }
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        if (!app->place.all_inboxes && i != app->place.account) {
+            continue;
+        }
+        struct tmail_request r;
+        tmail_request_init(&r, tmail_request_search, app->a);
+        buf_put(&r.folder, app->place.all_inboxes ? tmail_app_inbox(&app->accounts.items[i])
+                                                  : buf_str(&app->place.folder));
+        buf_put(&r.query, buf_str(&app->search));
+        tmail_app_send(app, i, &r);
+    }
+}
+
 void tmail_app_run_search(struct tmail_app *app, str query) {
+    tmail_app_search_end(app);
     if (query.len == 0) {
-        app->has_search = false;
-        buf_clear(&app->search);
         tmail_app_reload(app);
         return;
     }
-    buf_clear(&app->search);
     buf_put(&app->search, query);
     app->has_search = true;
     app->selected = 0;
     app->list_scroll = 0;
     tmail_app_reload(app);
     app->focus = tmail_focus_list;
-    if (!app->place.all_inboxes && !app->demo) {
-        struct tmail_request r;
-        tmail_request_init(&r, tmail_request_search, app->a);
-        buf_put(&r.folder, buf_str(&app->place.folder));
-        buf_put(&r.query, query);
-        tmail_app_send(app, app->place.account, &r);
-    }
+    tmail_app_search_servers(app);
 }
 
 static void prompt_enter(struct tmail_app *app) {

@@ -17,8 +17,8 @@
 
 // After a failed connection, requests fail at once for this long instead of each waiting to time out.
 #define OFFLINE_FOR_MS 20'000u
-// IDLE is renewed this often (servers drop it after 30 minutes).
-#define IDLE_FOR_MS ((uint64_t)25 * 60 * 1000)
+// IDLE is renewed this often: a net that is gone without a word is found out by it.
+#define IDLE_FOR_MS 60'000u
 // The most folders whose counts are asked for.
 #define MAX_STATUS 200u
 // How many times a held change may break a connection that was up before it's given up: one that
@@ -324,6 +324,7 @@ struct tmail_worker {
     struct retry_stop *stop;       // stopping ends the watcher's tries (wk_watch_plan) and its pause after a change
     bool stopped;
     bool watching;
+    atomic_bool reached; // by the watcher, after a failure: the next request connects at once
     // The connections in use, the main one's and the watcher's: stopping shuts them down.
     struct tmail_conn *conns[2];
     struct tmail_gate *gate;
@@ -1013,10 +1014,12 @@ static const struct retry_plan wk_watch_plan = {
 struct wk_watch {
     struct tmail_worker *w;
     struct tmail_link link;
+    bool down; // it lost the inbox, and hasn't been back
 };
 
 // One watch: logs in, waits on the inbox with IDLE, reporting each change, until the connection
-// fails or the worker stops.
+// fails or the worker stops. The inbox is also said to have changed as the connection is lost and as it is back: the app
+// checks it then, which tells an idle window that the account is offline, or online again with what came meanwhile.
 static enum retry_try wk_watch_once(void *ctx, uint32_t attempt, struct error *err) {
     (void)attempt;
     struct wk_watch *watch = ctx;
@@ -1033,6 +1036,11 @@ static enum retry_try wk_watch_once(void *ctx, uint32_t attempt, struct error *e
             tmail_imap_selected_drop(&selected);
             up_since = platform_timer_ms();
             tmail_link_back(&watch->link);
+            if (watch->down) {
+                watch->down = false;
+                atomic_store(&w->reached, true);
+                wk_emit_folder(w->gate, tmail_event_changed, STR("INBOX"));
+            }
         }
         while (s == status_ok) {
             bool changed = false;
@@ -1054,6 +1062,10 @@ static enum retry_try wk_watch_once(void *ctx, uint32_t attempt, struct error *e
     }
     if (s != status_ok) {
         tmail_link_failed(&watch->link, STR("watching the inbox"), terr.class);
+        if (up_since != 0) {
+            watch->down = true;
+            wk_emit_folder(w->gate, tmail_event_changed, STR("INBOX"));
+        }
     }
     *err = terr.e;
     if (up_since != 0 && platform_timer_ms() - up_since >= wk_watch_plan.first_pause_ms) {
@@ -1157,7 +1169,8 @@ static void wk_hold_or_fail(struct wk_imap_run *run, struct tmail_request *r, ui
 // Connects for request: false when it couldn't (request held or failed).
 static bool wk_imap_connect(struct wk_imap_run *run, struct wk_helds *requests, struct tmail_request *r, uint32_t tries) {
     struct tmail_worker *w = run->w;
-    bool recently = run->failed && platform_timer_ms() - run->failed_at < OFFLINE_FOR_MS;
+    bool reached = atomic_exchange(&w->reached, false);
+    bool recently = run->failed && !reached && platform_timer_ms() - run->failed_at < OFFLINE_FOR_MS;
     bool retrying = run->held.len > 0;
     if ((recently || retrying) && r->kind != tmail_request_folders) {
         wk_hold_or_fail(run, r, tries);

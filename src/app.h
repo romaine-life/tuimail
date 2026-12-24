@@ -743,6 +743,7 @@ struct tmail_app {
     void (*home_begin)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
+    struct tmail_keys searched; // what the servers found for it, whose words may be further on in the text
     struct tmail_groups tagging; // what a new tag being typed is for
     struct tmail_confirms deletes_waiting; // d's questions still to ask
     // What the mail stopped answering over, so it may have been kept or not.
@@ -980,6 +981,10 @@ const struct tmail_item *tmail_app_selected_item(const struct tmail_app *app);
 // Whether the message under the cursor shows beside the list.
 bool tmail_app_preview_shown(const struct tmail_app *app);
 void tmail_app_run_search(struct tmail_app *app, str query);
+// Asks the servers for the search in effect: the folder's, or in all inboxes each account's for its own.
+void tmail_app_search_servers(struct tmail_app *app);
+// No search is in effect any more; the list is the caller's to read again.
+void tmail_app_search_end(struct tmail_app *app);
 // Sets a flag on messages, here and on the server.
 void tmail_app_set_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
                         bool on);
