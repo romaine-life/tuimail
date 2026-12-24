@@ -1,3 +1,0 @@
-# Seconds a test may take, past the builder's 600: a gigabyte and more of letters put on two disks (size_test), about
-# 35 minutes on a quiet PC and more than an hour on a busy one.
-size_test 7200

@@ -2,8 +2,7 @@
 app_test
 # What reading each hostile message whole costs (test/hostile.h).
 hostile_full_test
-# What the mail costs on two disks: load, size, search, and a PC catching up.
-size_test
+born_test
 fetch_test
 saved_night_test
 store_night_test
