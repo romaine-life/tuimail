@@ -95,9 +95,15 @@ static void home_run(void *arg) {
 // How long after a try that failed the database is asked again.
 #define HOME_AGAIN_MS 3000U
 
+uint64_t tmail_app_home_due(const struct tmail_app *app) {
+    if (app->home_asked != nullptr || !(app->away || app->list_failed || tmail_limit_silent(app->store.limit))) {
+        return UINT64_MAX;
+    }
+    return platform_timer_ms() - app->list_tried < HOME_AGAIN_MS ? app->list_tried + HOME_AGAIN_MS : 0;
+}
+
 void tmail_app_ask_home(struct tmail_app *app) {
-    if (app->home_asked != nullptr || !(app->away || app->list_failed || tmail_limit_silent(app->store.limit)) ||
-        platform_timer_ms() - app->list_tried < HOME_AGAIN_MS) {
+    if (platform_timer_ms() < tmail_app_home_due(app)) {
         return;
     }
     struct allocator *a = alloc_heap();

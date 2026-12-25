@@ -83,8 +83,15 @@ static void alert_part(str text, size_t max, struct buf *out) {
     buf_drop(&p);
 }
 
+uint64_t tmail_notifier_when(const struct tmail_notifier *n) {
+    if (n->pending.len == 0) {
+        return UINT64_MAX;
+    }
+    return n->has_sent ? n->last_sent + TMAIL_NOTIFY_GAP_MS : 0;
+}
+
 bool tmail_notifier_due(struct tmail_notifier *n, uint64_t now, struct buf *title, struct buf *body) {
-    if (n->pending.len == 0 || (n->has_sent && now < n->last_sent + TMAIL_NOTIFY_GAP_MS)) {
+    if (now < tmail_notifier_when(n)) {
         return false;
     }
     struct allocator *a = title->a;

@@ -760,6 +760,7 @@ void tmail_app_drop(struct tmail_app *app) {
     buf_drop(&app->place.folder);
     tmail_items_drop(&app->items);
     tmail_keys_drop(&app->marked);
+    tmail_keys_drop(&app->meant);
     tmail_keys_drop(&app->searched);
     buf_drop(&app->search);
     buf_drop(&app->listed);
@@ -895,6 +896,41 @@ void tmail_app_after_draw(struct tmail_app *app) {
     }
 }
 
+static uint64_t status_for(const struct tmail_app *app) {
+    return app->status.error ? TMAIL_ERROR_FOR : TMAIL_STATUS_FOR;
+}
+
+static bool reader_shows_unread(const struct tmail_app *app) {
+    const struct tmail_app_reader *r = app->reader;
+    return r != nullptr && !r->marked_read && r->has_body;
+}
+
+static uint64_t due_first(uint64_t a, uint64_t b) {
+    return a < b ? a : b;
+}
+
+uint64_t tmail_app_due(const struct tmail_app *app) {
+    uint64_t due = due_first(tmail_app_home_due(app), tmail_app_agents_due(app));
+    if (app->has_status) {
+        due = due_first(due, app->status.at + status_for(app));
+    }
+    if (app->has_moved_at) {
+        due = due_first(due, app->moved_at + TMAIL_PREVIEW_AFTER);
+    }
+    if (reader_shows_unread(app)) {
+        due = due_first(due, app->reader->opened_at + TMAIL_PREVIEW_READ_AFTER);
+    }
+    due = due_first(due, tmail_notifier_when(&app->notifier));
+    uint64_t every = tmail_settings_check_every(&app->settings) * 1000;
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        const struct tmail_app_account *acc = &app->accounts.items[i];
+        if (acc->has_last_check) {
+            due = due_first(due, acc->last_check + every);
+        }
+    }
+    return due;
+}
+
 void tmail_app_on_tick(struct tmail_app *app) {
     tmail_app_ask_home(app);
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
@@ -903,12 +939,9 @@ void tmail_app_on_tick(struct tmail_app *app) {
         tmail_app_listen_for_agents(app);
     }
     tmail_app_ask_agents(app);
-    if (app->has_status) {
-        uint64_t keep = app->status.error ? TMAIL_ERROR_FOR : TMAIL_STATUS_FOR;
-        if (elapsed(app->status.at, keep)) {
-            app->has_status = false;
-            buf_clear(&app->status.text);
-        }
+    if (app->has_status && elapsed(app->status.at, status_for(app))) {
+        app->has_status = false;
+        buf_clear(&app->status.text);
     }
     // The message under a resting cursor shows beside the list…
     if (app->has_moved_at && elapsed(app->moved_at, TMAIL_PREVIEW_AFTER)) {
@@ -918,8 +951,7 @@ void tmail_app_on_tick(struct tmail_app *app) {
         }
     }
     // …and is marked read once it has been shown a moment.
-    const struct tmail_app_reader *r = app->reader;
-    if (r != nullptr && !r->marked_read && r->has_body && elapsed(r->opened_at, TMAIL_PREVIEW_READ_AFTER)) {
+    if (reader_shows_unread(app) && elapsed(app->reader->opened_at, TMAIL_PREVIEW_READ_AFTER)) {
         tmail_app_mark_reader_read(app);
     }
     struct buf title;
@@ -1186,6 +1218,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_agent:
         tmail_app_on_agent_event(app, e);
         break;
+    case tmail_app_agent_left:
+        tmail_app_ask_agents(app);
+        break;
     case tmail_app_job_done:
         job_join(app, e->job);
         break;
@@ -1255,7 +1290,17 @@ void tmail_app_drain(struct tmail_app *app) {
 
 bool tmail_app_wait_event(struct tmail_app *app, uint64_t ms) {
     struct tmail_app_event *e = nullptr;
-    if (platform_queue_recv_ms(app->events, (void *)&e, ms) != platform_recv_got) {
+    struct lang_world *w = lang_world_current();
+    if (w != nullptr) {
+        lang_world_idle(w);
+    }
+    bool got = platform_queue_recv_ms(app->events, (void *)&e, ms) == platform_recv_got;
+    if (w != nullptr) {
+        // While a move holds the app it stays here, but for what the person does (language.h's hold).
+        lang_world_turn(w);
+        lang_world_awake(w, true);
+    }
+    if (!got) {
         return false;
     }
     tmail_app_on_event(app, e);
@@ -1738,6 +1783,7 @@ void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_syn
     }
     struct tmail_known known = {.uidvalidity = s->uidvalidity, .low = s->low, .high = s->high};
     tmail_app_stored(STR("set_known"), tmail_store_set_known(&app->store, id, folder, known, &err), &err);
+    tmail_keys_clear(&app->meant);
     tmail_app_stored(STR("set_counts"), tmail_store_set_counts(&app->store, id, folder, s->unread, s->total, &err),
                      &err);
     acc = &app->accounts.items[i];
@@ -1861,6 +1907,20 @@ bool tmail_app_uidvalidity_read(struct tmail_app *app, size_t account, str folde
 uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder) {
     uint32_t now = 0;
     (void)tmail_app_uidvalidity_read(app, account, folder, &now);
+    return now;
+}
+
+uint32_t tmail_app_uidvalidity_saved(struct tmail_app *app, size_t account, str folder) {
+    for (size_t k = 0; k < app->meant.len; k++) {
+        const struct tmail_key *m = &app->meant.items[k];
+        if (m->account == account && str_eq(buf_str(&m->folder), folder)) {
+            return m->uid;
+        }
+    }
+    uint32_t now = 0;
+    if (tmail_app_uidvalidity_read(app, account, folder, &now)) {
+        tmail_keys_add(&app->meant, account, folder, now, app->a);
+    }
     return now;
 }
 

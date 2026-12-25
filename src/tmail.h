@@ -2029,6 +2029,8 @@ void tmail_agent_reply_unref(struct tmail_agent_reply *r);
 struct tmail_agent_sink {
     void *self;
     void (*ask)(void *self, struct tmail_agent_request *request, struct tmail_agent_reply *reply);
+    // One who asked has stopped waiting (tmail_agent_reply_gone), on a thread of the connection's.
+    void (*left)(void *self);
 };
 
 // tuimail listening for agents, a few connections at a time.
@@ -2182,6 +2184,8 @@ void tmail_notifier_add(struct tmail_notifier *n, str account, str from, str sub
 // What to send at now (platform_timer_ms), if anything: everything waiting, as one notification,
 // its title and text appended to title and body, each on one line and cut.
 bool tmail_notifier_due(struct tmail_notifier *n, uint64_t now, struct buf *title, struct buf *body);
+// From when it is due; UINT64_MAX: nothing waits to be told.
+uint64_t tmail_notifier_when(const struct tmail_notifier *n);
 // How notifications reach the terminal: the setting, or for auto what the terminal named term (its
 // TERM) understands.
 enum tui_notify_code tmail_notify_code(enum tmail_notifications setting, str term);

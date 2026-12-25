@@ -272,7 +272,7 @@ static struct tmail_saved_message *saved_message_new(struct tmail_app *app, stru
                                          uint32_t uid) {
     if (account >= app->accounts.len) return nullptr;
     struct tmail_saved_message *m = lang_new(a, &tmail_saved_message_desc);
-    saved_message_put(m, app, a, account, folder, tmail_app_uidvalidity(app, account, folder), uid);
+    saved_message_put(m, app, a, account, folder, tmail_app_uidvalidity_saved(app, account, folder), uid);
     return m;
 }
 
@@ -362,7 +362,7 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
         if (k->account >= app->accounts.len) continue;
         struct tmail_saved_message *m = lang_list_push(a, &tmail_saved_message_desc, &out->marked);
         str folder = buf_str(&k->folder);
-        saved_message_put(m, app, a, k->account, folder, tmail_app_uidvalidity(app, k->account, folder), k->uid);
+        saved_message_put(m, app, a, k->account, folder, tmail_app_uidvalidity_saved(app, k->account, folder), k->uid);
     }
     const struct tmail_app_reader *r = app->reader;
     if (r != nullptr) {

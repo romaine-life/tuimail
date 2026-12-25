@@ -1,7 +1,7 @@
 // The run (app.rs's App::run and lib.rs's terminal half of start): the terminal taken over, then
-// one loop over what the terminal says, the app's events and a 250 ms tick, as tuitube's. The
-// terminal is read on a thread of its own (the Rust's EventStream), which puts what it reads on the
-// app's queue, so one blocking wait serves both.
+// one loop over what the terminal says, the app's events and what the app does by itself when its time
+// comes (tmail_app_due); between them it sleeps. The terminal is read on a thread of its own (the Rust's
+// EventStream), which puts what it reads on the app's queue, so one blocking wait serves both.
 #include "app.h"
 
 #include <stdatomic.h>
@@ -14,6 +14,8 @@
 #include "tui_native.h"
 #include "tui_term.h"
 
+// How soon after an event tmail_app_on_tick looks at what it left, and how often at most: several that come together
+// are told as one.
 #define TICK_MS 250u
 
 // Set when the run ends: the reader stops at its next wake.
@@ -48,7 +50,8 @@ static void run_reader(void *arg) {
         bool ended = false;
         do {
             struct tui_event *ev = DECL_PUSH(e->terminal, alloc_heap());
-            if (tui_event_read(ev, &err) != status_ok) {
+            // Counted until the app has acted on it: a move waits for it (tui_event_read_handing).
+            if (tui_event_read_handing(ev, &err) != status_ok) {
                 e->terminal.len--;
                 ended = true;
                 break;
@@ -112,22 +115,15 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
     if (!app->away && app->accounts.len > 0) { // else it begins with them (app_home.c)
         run_begin(app);
     }
-    uint64_t next_tick = platform_timer_ms() + TICK_MS;
-    struct lang_world *w = lang_world_current();
+    uint64_t tick = platform_timer_ms() + TICK_MS;
     for (;;) {
         if (run_draw(app, t, err) != status_ok) {
             return status_failed;
         }
         tmail_app_after_draw(app);
         run_say_close(app);
-        // A stopping spot: each turn, written only when where the person is changed (saved.c).
+        // Written only when where the person is changed (saved.c), before the wait, which is a move's stopping spot.
         tmail_saved_checkpoint(app);
-        // And the move's (ORD-1037): in the world's process, held here while a move lends the save
-        // to the new build, with nothing of this turn's unwritten. The tick changes what the save
-        // holds, so the wait below can't be the spot (language.h's lang_world_idle).
-        if (w != nullptr) {
-            lang_world_turn(w);
-        }
         // Every event comes back through here, so the first safe moment after release-ready is
         // seen as it comes.
         tmail_app_restart_if_due(app);
@@ -135,12 +131,16 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
             return status_ok;
         }
         uint64_t now = platform_timer_ms();
-        if (now >= next_tick) {
-            tmail_app_on_tick(app);
-            next_tick = now + TICK_MS;
-            continue;
+        bool came = tmail_app_wait_event(app, tick > now ? tick - now : 0);
+        now = platform_timer_ms();
+        if (came && tick > now + TICK_MS) {
+            tick = now + TICK_MS;
         }
-        (void)tmail_app_wait_event(app, next_tick - now);
+        if (now >= tick) {
+            tmail_app_on_tick(app);
+            tick = tmail_app_due(app);
+            tick = tick > now + TICK_MS ? tick : now + TICK_MS;
+        }
     }
 }
 

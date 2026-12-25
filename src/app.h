@@ -488,6 +488,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_previews, // account (by id): folders, uids, previews
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
+    tmail_app_agent_left, // an agent stopped waiting for its answer (tmail_agent_reply_gone says which)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
     tmail_app_unsubscribed, // job, batch, n: an agent's one click or message to a list (mailed), done
                             // (ok) or why not (error); the message's raw, from account (its id)
@@ -746,6 +747,7 @@ struct tmail_app {
     // Adds the accounts there are, to a window that started without one (entry.c). nullptr: none are waited for.
     void (*home_accounts)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
+    struct tmail_keys meant;  // tmail_app_uidvalidity_saved's, a folder each: uid is the UIDVALIDITY
     struct buf search;        // the search in effect, when has_search
     struct tmail_keys searched; // what the servers found for it, whose words may be further on in the text
     struct tmail_groups tagging; // what a new tag being typed is for
@@ -940,8 +942,10 @@ void tmail_help_text(str data_dir, struct buf *out);
 // tuimail --check: where things are and what tuimail found. Appended.
 void tmail_check_text(str data_dir, const struct tmail_account *accounts, size_t n, const struct tmail_bufs *warnings,
                       bool keychain, struct buf *out);
-// Every so often: the status line's expiry, the message under a resting cursor, periodic checks.
+// What is due: the status line's expiry, the message under a resting cursor, periodic checks, what events left to it.
 void tmail_app_on_tick(struct tmail_app *app);
+// When on_tick has something to do next though no event comes (platform_timer_ms); UINT64_MAX: never.
+uint64_t tmail_app_due(const struct tmail_app *app);
 uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);
 // Looks for new mail in account i (every folder's counts when all).
 void tmail_app_check(struct tmail_app *app, size_t i, bool all);
@@ -954,7 +958,8 @@ bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out);
 void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e);
 // What account i's worker said (e is dropped).
 void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e);
-// Handles every event waiting now; and waits up to ms for one, then handles it and what follows.
+// Handles every event waiting now; and waits up to ms for one, then handles it and what follows: the app's stopping
+// spot for a move (ORD-1037), so what the save holds is written before it.
 void tmail_app_drain(struct tmail_app *app);
 bool tmail_app_wait_event(struct tmail_app *app, uint64_t ms);
 
@@ -974,6 +979,7 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *h);
 
 // Asks for the mail again, on a job, when it couldn't be read: a while after the last try, one ask at a time.
 void tmail_app_ask_home(struct tmail_app *app);
+uint64_t tmail_app_home_due(const struct tmail_app *app); // as tmail_app_due
 // The accounts came to a window that started without one, or its mail can be read at last: it takes them in, and begins
 // with them as a start does. Nothing when it has some, or there are none yet.
 void tmail_app_late_accounts(struct tmail_app *app);
@@ -1082,6 +1088,8 @@ void tmail_app_ask_quit(struct tmail_app *app);
 uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder);
 // The same; false when the mail can't be asked.
 bool tmail_app_uidvalidity_read(struct tmail_app *app, size_t account, str folder, uint32_t *out);
+// The same for the save, made at every turn: asked once a folder until the next sync.
+uint32_t tmail_app_uidvalidity_saved(struct tmail_app *app, size_t account, str folder);
 // Says that what he asked for wasn't done ("Not moved"), as the mail can't be reached.
 void tmail_app_unreached(struct tmail_app *app, const char *not_done);
 // Whether UIDs read in folder under uidvalidity still mean the same messages; if not, or it can't be asked, says so.
@@ -1162,6 +1170,7 @@ void tmail_app_on_agent(struct tmail_app *app, struct tmail_agent_request *reque
 // Answers what nobody waits for any more, or the user didn't answer in time, and asks about the next
 // change when nothing else is open.
 void tmail_app_ask_agents(struct tmail_app *app);
+uint64_t tmail_app_agents_due(const struct tmail_app *app); // as tmail_app_due
 // The user's answer to an agent's change: made if yes (checked again: mail may have changed while
 // it waited).
 void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes);

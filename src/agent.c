@@ -596,13 +596,16 @@ bool tmail_agent_reply_gone(struct tmail_agent_reply *r) {
     return gone;
 }
 
-static void reply_leave(struct tmail_agent_reply *r) {
+// Whether it left unanswered.
+static bool reply_leave(struct tmail_agent_reply *r) {
     platform_mutex_lock(&r->lock);
-    if (!r->answered) {
+    bool gone = !r->answered;
+    if (gone) {
         r->gone = true;
     }
     retry_ready_tell(r->changed);
     platform_mutex_unlock(&r->lock);
+    return gone;
 }
 
 void tmail_agent_reply_unref(struct tmail_agent_reply *r) {
@@ -682,6 +685,7 @@ static bool read_line(struct platform_stream s, size_t cap, uint64_t ms, struct 
 struct watch {
     struct platform_stream stream;
     struct tmail_agent_reply *reply;
+    const struct tmail_agent_sink *sink;
 };
 
 static void watch_run(void *arg) {
@@ -691,7 +695,9 @@ static void watch_run(void *arg) {
     enum platform_stream_failure why;
     struct error err;
     (void)platform_stream_read_within(w->stream, &byte, 1, 0, &got, &why, &err);
-    reply_leave(w->reply);
+    if (reply_leave(w->reply)) {
+        w->sink->left(w->sink->self);
+    }
 }
 
 static void answer_line(bool ok, str text, struct buf *out) {
@@ -726,12 +732,12 @@ static void serve(struct connection *c) {
     bool answer = read;
     if (read && tmail_agent_request_read(buf_str(&line), &request, alloc_heap(), &err) == status_ok) {
         struct tmail_agent_reply *reply = reply_new();
-        struct watch w = {.stream = c->stream, .reply = reply};
+        struct tmail_agent_listener *l = c->l;
+        struct watch w = {.stream = c->stream, .reply = reply, .sink = &l->sink};
         struct platform_thread *watcher = nullptr;
         if (platform_thread_start(watch_run, &w, 64u << 10, "tuimail agent watch", &watcher, &err) != status_ok) {
             watcher = nullptr;
         }
-        struct tmail_agent_listener *l = c->l;
         l->sink.ask(l->sink.self, &request, reply);
         struct error waited; // its end is no failure: what holds then is answered
         (void)retry_ready_wait(reply->changed, STR("tuimail's answer"), WAIT_ANSWER_MS, nullptr, reply_settled, reply,

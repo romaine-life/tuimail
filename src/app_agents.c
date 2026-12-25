@@ -92,6 +92,12 @@ static void agents_sink(void *self, struct tmail_agent_request *request, struct 
     tmail_app_post(q, e);
 }
 
+static void agents_left(void *self) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_agent_left);
+    tmail_app_post(self, e);
+}
+
 void tmail_app_listen_for_agents(struct tmail_app *app) {
     bool wanted = app->settings.agents && app->has_data_dir;
     // The one the tuimail before a release listened on, handed across (saved.c, ORD-728).
@@ -107,7 +113,7 @@ void tmail_app_listen_for_agents(struct tmail_app *app) {
         bool held = false;
         struct tmail_err err;
         struct tmail_agent_listener *l = nullptr;
-        struct tmail_agent_sink sink = {.self = app->events, .ask = agents_sink};
+        struct tmail_agent_sink sink = {.self = app->events, .ask = agents_sink, .left = agents_left};
         enum status listening = taken != -1 ? tmail_agent_adopt(buf_str(&socket), sink, taken, &l, &err)
                                             : tmail_agent_listen(buf_str(&socket), sink, &l, &held, &err);
         if (listening == status_ok) {
@@ -2630,6 +2636,28 @@ static void agents_change(struct tmail_app *app, struct tmail_agent_request *req
     if (reply != nullptr) {
         tmail_agent_reply_unref(reply);
     }
+}
+
+uint64_t tmail_app_agents_due(const struct tmail_app *app) {
+    uint64_t due = UINT64_MAX;
+    for (size_t k = 0; k < app->agent_reads.len; k++) {
+        uint64_t at = app->agent_reads.items[k].at + TMAIL_AGENT_READ_WAIT_MS;
+        due = at < due ? at : due;
+    }
+    for (size_t k = 0; k < app->agent_unsubscribes.len; k++) {
+        const struct tmail_app_unsubscribe *u = &app->agent_unsubscribes.items[k];
+        bool downloading = false;
+        for (size_t n = 0; n < u->results.len; n++) {
+            downloading = downloading || u->results.items[n].downloading;
+        }
+        uint64_t at = u->at + (downloading ? TMAIL_AGENT_READ_WAIT_MS : TMAIL_AGENT_ASK_FOR_MS);
+        due = at < due ? at : due;
+    }
+    for (size_t k = 0; k < app->agent_asks.len; k++) {
+        uint64_t at = app->agent_asks.items[k].at + TMAIL_AGENT_ASK_FOR_MS;
+        due = at < due ? at : due;
+    }
+    return due;
 }
 
 void tmail_app_ask_agents(struct tmail_app *app) {
