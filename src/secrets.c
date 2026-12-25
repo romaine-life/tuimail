@@ -46,10 +46,33 @@ str tmail_accounts_secret_name(void) {
     return tmail_secret_accounts.name;
 }
 
+// Whether there is one. Home gives a PC an app's secrets only once the app has used one there, and a moment later: one
+// that isn't here is asked of home, so tuimail's first window on a PC has the accounts and sign-ins the others have.
+static bool secrets_here_or_home(struct secrets_one one) {
+    struct secrets_version version;
+    struct error none;
+    return secrets_has(one, &version) || (secrets_same(one, &none) == status_ok && secrets_has(one, &version));
+}
+
+static bool secrets_token_kept(str id) {
+    struct secrets_version version;
+    if (secrets_has_each(tmail_secret_refresh_token, id, &version)) {
+        return true;
+    }
+    struct buf name;
+    buf_init(&name, alloc_heap());
+    buf_put(&name, tmail_secret_refresh_token.start);
+    buf_put(&name, id);
+    // A longer name is kept by its sum (secrets.h): it comes by itself, a moment later.
+    bool kept = name.len < SECRETS_NAME &&
+                secrets_here_or_home((struct secrets_one){tmail_secret_refresh_token.app, buf_str(&name)});
+    buf_drop(&name);
+    return kept;
+}
+
 enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err) {
     *found = false;
-    struct secrets_version version;
-    if (!secrets_has(tmail_secret_accounts, &version)) {
+    if (!secrets_here_or_home(tmail_secret_accounts)) {
         return status_ok;
     }
     struct secrets_value value;
@@ -87,8 +110,7 @@ static void secrets_kept_failed(struct tmail_err *err, const char *what, const s
 
 enum status tmail_kept_token_get(str id, struct buf *secret, bool *found, struct tmail_err *err) {
     *found = false;
-    struct secrets_version version;
-    if (!secrets_has_each(tmail_secret_refresh_token, id, &version)) {
+    if (!secrets_token_kept(id)) {
         return status_ok;
     }
     struct secrets_value value;
