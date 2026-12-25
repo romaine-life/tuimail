@@ -18,6 +18,8 @@
 #define MAIL_ARCHIVE_STEP 200U
 #define MAIL_ARCHIVE_BYTES ((uint64_t)8 << 20U)
 #define MAIL_PLACED 50U
+// The messages of a page the server may refuse, one by one, before it is taken for a server in trouble.
+#define MAIL_REFUSED 5U
 
 struct mail_asking {
     struct alloc_arena arena;
@@ -191,6 +193,36 @@ enum tmail_fetch_end tmail_fetch_folders(struct tmail_fetch_account *a) {
 
 // ---- a folder looked at
 
+// What comes of asking for one message of a page alone, after the server said no to the page: refused too, it is passed
+// over, but for a server that refuses more than a few.
+static enum tmail_fetch_end mail_alone(struct tmail_fetch_account *a, enum status st, const struct tmail_err *err,
+                                       size_t *refused) {
+    if (tmail_fetch_ended(a)) {
+        return tmail_fetch_lost; // the rest of the page isn't here
+    }
+    if (st == status_ok) {
+        return tmail_fetch_more;
+    }
+    return ++*refused > MAIL_REFUSED ? tmail_fetch_lost : tmail_fetch_failed(err);
+}
+
+// A page of headers. A server that can't give one of them says no to all: each is asked for alone then, and got lacks the
+// one, so the folder is looked at again.
+static enum tmail_fetch_end mail_page(struct tmail_fetch_account *a, const uint32_t *uids, size_t n,
+                                      struct tmail_headers *got) {
+    struct tmail_err err;
+    if (tmail_imap_headers(&a->im, uids, n, got, &err) == status_ok) {
+        return tmail_fetch_more;
+    }
+    enum tmail_fetch_end end = tmail_fetch_failed(&err);
+    tmail_headers_drop(got);
+    size_t refused = 0;
+    for (size_t i = 0; end == tmail_fetch_more && i < n; i++) {
+        end = mail_alone(a, tmail_imap_headers(&a->im, &uids[i], 1, got, &err), &err, &refused);
+    }
+    return end;
+}
+
 // The headers of uids, sorted, fetched and put, the newest page first when they are older than what is kept: known goes
 // on with each page. Those who wrote them are remembered, to be offered when he writes.
 static enum tmail_fetch_end mail_headers(struct tmail_fetch_account *a, struct tmail_fetch_folder *f,
@@ -200,7 +232,7 @@ static enum tmail_fetch_end mail_headers(struct tmail_fetch_account *a, struct t
         const uint32_t *page = older ? &uids[n - at - some] : &uids[at];
         struct tmail_headers got = {0};
         struct tmail_err err;
-        if (tmail_imap_headers(&a->im, page, some, &got, &err) != status_ok) {
+        if (mail_page(a, page, some, &got) == tmail_fetch_lost) {
             tmail_headers_drop(&got);
             return tmail_fetch_lost;
         }
@@ -574,6 +606,28 @@ static enum tmail_fetch_end mail_download(struct tmail_fetch_account *a, struct 
     return end;
 }
 
+// Which of uids are bulk mail, asked for as a page of headers is: one the server refuses isn't among them, and its
+// download is refused as well.
+static enum tmail_fetch_end mail_bulk(struct tmail_fetch_account *a, const struct tmail_u32s *uids,
+                                      struct tmail_u32s *bulk) {
+    struct tmail_err err;
+    if (tmail_imap_bulk(&a->im, uids->items, uids->len, bulk, &err) == status_ok) {
+        return tmail_fetch_more;
+    }
+    enum tmail_fetch_end end = tmail_fetch_failed(&err);
+    size_t refused = 0;
+    struct tmail_u32s one = {0};
+    bulk->len = 0;
+    for (size_t i = 0; end == tmail_fetch_more && i < uids->len; i++) {
+        end = mail_alone(a, tmail_imap_bulk(&a->im, &uids->items[i], 1, &one, &err), &err, &refused);
+        if (end == tmail_fetch_more && one.len > 0) {
+            *DECL_PUSH(*bulk, alloc_heap()) = uids->items[i];
+        }
+    }
+    tmail_u32s_drop(&one);
+    return end;
+}
+
 // Of the messages in got, those the archive knows are placed, the bulk ones left out, and the others downloaded, as far
 // as one step goes; *through says how far it came.
 static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, struct tmail_fetch_folder *f,
@@ -599,14 +653,14 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
             *DECL_PUSH(ask, arena) = got->items[i].uid;
         }
     }
-    struct tmail_err err;
     // Sorted from the oldest, as a set of UIDs is written.
     for (size_t i = 0; i < ask.len / 2; i++) {
         uint32_t one = ask.items[i];
         ask.items[i] = ask.items[ask.len - 1 - i];
         ask.items[ask.len - 1 - i] = one;
     }
-    if (!TMAIL_ARCHIVE_BULK && ask.len > 0 && tmail_imap_bulk(&a->im, ask.items, ask.len, &bulk, &err) != status_ok) {
+    if (!TMAIL_ARCHIVE_BULK && ask.len > 0 && mail_bulk(a, &ask, &bulk) == tmail_fetch_lost) {
+        tmail_u32s_drop(&bulk);
         return tmail_fetch_lost;
     }
     end = mail_pass(a, buf_str(&f->name), &bulk, TMAIL_PASSED_BULK) == status_ok ? tmail_fetch_more : tmail_fetch_home;
@@ -647,12 +701,31 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
     return end;
 }
 
+// What the archive has twice since 2026-12-25, once again (calls.proto's FoldArchive): once a run, all else being done.
+static void mail_fold(struct tmail_fetch_account *a) {
+    struct tmail_rec_fold_archive_answer got = {};
+    a->folded = true;
+    if (tmail_fetch_ask(a, &tmail_rec_fold_archive_call, alloc_heap(),
+                        &(struct tmail_rec_fold_archive_ask){.account = buf_str(&a->id)}, &got) == status_ok &&
+        got.folded > 0) {
+        struct buf n;
+        buf_init(&n, alloc_heap());
+        buf_format(&n, "%u", (unsigned)got.folded);
+        platform_log_fields(logline_level_info, STR("letters the archive had twice are in it once again"),
+                            &(struct platform_log_field){STR("letters"), buf_str(&n), true}, 1);
+        buf_drop(&n);
+    }
+}
+
 enum tmail_fetch_end tmail_fetch_archive(struct tmail_fetch_account *a) {
     struct tmail_fetch_folder *f = nullptr;
     for (size_t i = 0; i < a->folders.len && f == nullptr; i++) {
         f = a->folders.items[i].archived || a->folders.items[i].known.high == 0 ? nullptr : &a->folders.items[i];
     }
     if (f == nullptr) {
+        if (!a->folded) {
+            mail_fold(a);
+        }
         return tmail_fetch_idle;
     }
     if (f->archive_below == 0) {

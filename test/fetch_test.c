@@ -132,10 +132,18 @@ static void a_moment(uint64_t ms) {
     retry_stop_free(pause);
 }
 
+// Said before the whole test's time is over, or its log wouldn't tell what never came.
+static void still_waits(int tries, const char *what, int line) {
+    if (tries == 500) {
+        (void)fprintf(stderr, "line %d still waits for: %s\n", line, what);
+    }
+}
+
 // Waits up to 30 s for x.
 #define COMES(x)                                                                                                       \
     do {                                                                                                               \
         for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+            still_waits(tries_, #x, __LINE__);                                                                         \
             a_moment(20);                                                                                              \
         }                                                                                                              \
         CHECK(x);                                                                                                      \
@@ -338,19 +346,43 @@ TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold)
     (void)servers_deliver(s, "INBOX", letter(9, ""));
     COMES(row(0, "INBOX", 7).kept_as == 8);
     CHECK_EQ(atomic_load(&s->bodies), 4);
+    // One the server won't give keeps none of the others from coming.
+    atomic_store(&s->withheld, 8);
+    (void)servers_deliver(s, "INBOX", letter(12, ""));
+    (void)servers_deliver(s, "INBOX", letter(13, ""));
+    COMES(row(0, "INBOX", 9).kept_as != 0);
+    CHECK_EQ(row(0, "INBOX", 8).uid, 0U);
+    atomic_store(&s->withheld, 0);
     // A server that only estimates the sizes: what both have is in the archive once all the same, whichever came first.
     atomic_store(&s->estimates, 7);
     const struct archived_letter ten = session_kept(11, 10, "Old"), eleven = session_kept(12, 11, "Old");
     CHECK_EQ(session_loaded(1, &ten, 1), 2U);
     (void)servers_deliver(s, "INBOX", letter(10, ""));
     (void)servers_deliver(s, "INBOX", letter(11, ""));
-    COMES(row(0, "INBOX", 8).kept_as == 11 && row(0, "INBOX", 9).kept_as >= TMAIL_ARCHIVE_FIRST);
+    COMES(row(0, "INBOX", 10).kept_as == 11 && row(0, "INBOX", 11).kept_as >= TMAIL_ARCHIVE_FIRST);
+    COMES(row(0, "INBOX", 8).kept_as != 0); // given now
     CHECK_EQ(session_loaded(0, &eleven, 1), 0U);
-    CHECK_EQ(archive_len(0), 8U);
+    CHECK_EQ(archive_len(0), 10U);
     CHECK(job_ends(&jobs[1]));
 
     servers_free(s);
     pcs_end(t);
+}
+
+// A letter without a Message-ID, of len bytes about, as the archive has it under its number since kept_at.
+static struct archived_letter nameless(uint32_t number, size_t len, int64_t kept_at, const char *more) {
+    struct buf raw;
+    buf_init(&raw, A);
+    buf_format(&raw,
+               "From: Old Radio <radio@example.org>\r\nTo: you@example.org\r\nDate: Thu, 23 Feb 2006 20:16:%02zu +0000\r\n"
+               "Subject: No name\r\n%s\r\n",
+               len % 60, more);
+    while (raw.len < len) {
+        buf_put(&raw, STR("The boat has no name either.\r\n"));
+    }
+    struct tmail_rec_message m = {
+        .account = STR(ME), .uid = number, .date = 1140725760 + (int64_t)(len % 60), .kept_at = kept_at};
+    return (struct archived_letter){.m = m, .raw = buf_str(&raw)};
 }
 
 // What the session kept, met on the server in two folders and once more in one of them.
@@ -371,6 +403,19 @@ TEST(letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again)
     CHECK_EQ(servers_deliver(s, "Boat", letter(TWICE, "")), MANY + 1);
     (void)servers_deliver(s, "Boat", letter(MANY + 1, "")); // new to it
     CHECK_EQ(session_loaded(0, kept_letters, MANY), 2U * MANY);
+    // Four without a Message-ID, known by their bytes: as ix kept them on its first day, the first in a record and the second
+    // in parts, one not the same as the first to the byte, and the first again, of another day.
+    enum : uint32_t { OLD = 201, OWN = TMAIL_ARCHIVE_FIRST + 40 };
+    const size_t big = 2 * (size_t)TMAIL_BODY_PART + 7;
+    const int64_t first_day = 1'798'185'600 + 45'000;
+    const struct archived_letter own[] = {
+        nameless(OWN, 300, first_day, ""), nameless(OWN + 1, big, first_day, ""),
+        nameless(OWN + 2, 300, first_day, "X-Other: 1\r\n"), nameless(OWN + 3, 300, SESSION_KEPT, "")};
+    CHECK_EQ(session_loaded(0, own, 4), 4U * 2U + 3U);
+    for (uint32_t i = 0; i < 2; i++) {
+        CHECK_EQ(servers_deliver(s, "INBOX", own[i].raw), MANY + 1 + i);
+        CHECK_EQ(servers_deliver(s, "Boat", own[i].raw), MANY + 3 + i);
+    }
     job_begins(&jobs[0], &line, &servers);
     COMES(row(1, "Boat", 1).kept_as == 1 && row(1, "Boat", MANY + 2).kept_as >= TMAIL_ARCHIVE_FIRST);
     for (uint32_t n = 1; n <= MANY; n++) {
@@ -381,7 +426,22 @@ TEST(letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again)
         CHECK_EQ(r.archived.len, n == TWICE ? 3U : 2U);
     }
     CHECK_EQ(row(1, "Boat", MANY + 1).kept_as, TWICE);
-    CHECK_EQ(atomic_load(&s->bodies), 1);
+    COMES(row(1, "INBOX", MANY + 2).kept_as != 0 && row(1, "INBOX", MANY + 1).kept_as != 0);
+    CHECK_EQ(atomic_load(&s->bodies), 5);
+    CHECK(job_ends(&jobs[0]));
+    // The archive had both before: the first day's go, where they were seen goes to the archive's own, and no byte is lost.
+    const struct archived_letter old[] = {nameless(OLD, 300, SESSION_KEPT, ""), nameless(OLD + 1, big, SESSION_KEPT, "")};
+    CHECK_EQ(session_loaded(0, old, 2), 2U * 2U + 3U);
+    job_begins(&jobs[0], &line, &servers);
+    COMES(row(1, TMAIL_ARCHIVE_FOLDER, OWN).uid == 0 && row(1, TMAIL_ARCHIVE_FOLDER, OWN + 1).uid == 0);
+    for (uint32_t i = 0; i < 2; i++) {
+        CHECK(row(1, "INBOX", MANY + 1 + i).kept_as == OLD + i && row(1, "Boat", MANY + 3 + i).kept_as == OLD + i);
+        CHECK_EQ(row(1, TMAIL_ARCHIVE_FOLDER, OLD + i).archived.len, 2U);
+        CHECK(str_eq(whole(1, TMAIL_ARCHIVE_FOLDER, OLD + i), own[i].raw));
+        CHECK_EQ(whole(1, TMAIL_ARCHIVE_FOLDER, OWN + i).len, 0U);
+        CHECK(str_eq(whole(1, TMAIL_ARCHIVE_FOLDER, OWN + 2 + i), own[2 + i].raw));
+    }
+    CHECK_EQ(atomic_load(&s->bodies), 5);
     CHECK(job_ends(&jobs[0]));
     servers_free(s);
     pcs_end(t);
@@ -587,6 +647,7 @@ static void windows_turn(struct tmail_app w[2]) {
 #define SHOWS(x)                                                                                                       \
     do {                                                                                                               \
         for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+            still_waits(tries_, #x, __LINE__);                                                                         \
             windows_turn(w);                                                                                           \
             a_moment(10);                                                                                              \
         }                                                                                                              \

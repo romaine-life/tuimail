@@ -128,6 +128,11 @@ service Mail {
   rpc PassArchive(PassArchiveAsk) returns (PassArchiveAnswer) {
     option (changes) = true;
   }
+  // Of the letters without a Message-ID, which ix knew by that alone, those it kept a second time on 2026-12-25: each goes
+  // that has the bytes of one the archive had before, which has its places then. For the releases of these days alone.
+  rpc FoldArchive(FoldArchiveAsk) returns (FoldArchiveAnswer) {
+    option (changes) = true;
+  }
   // Bytes its servers sent, or are about to, added to the account's of that day.
   rpc Spend(SpendAsk) returns (SpendAnswer) {
     option (changes) = true;
@@ -615,6 +620,14 @@ message PassArchiveAsk {
 }
 
 message PassArchiveAnswer {}
+
+message FoldArchiveAsk {
+  string account = 1;
+}
+
+message FoldArchiveAnswer {
+  uint32 folded = 1;
+}
 
 message SpendAsk {
   string account = 1;

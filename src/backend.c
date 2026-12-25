@@ -1570,7 +1570,8 @@ STATUS static enum status be_asked_shown(struct house_node *node, struct lang_wr
                                          const struct tmail_rec_asked *r, struct error *err) {
     bool seen = str_eq(r->kind, STR("seen")), flagged = str_eq(r->kind, STR("flagged"));
     bool answered = str_eq(r->kind, STR("answered")), tag = str_eq(r->kind, STR("tag"));
-    if (!seen && !flagged && !answered && !tag) {
+    bool moves = str_eq(r->kind, STR("move"));
+    if (!seen && !flagged && !answered && !tag && !moves) {
         return status_ok;
     }
     for (size_t i = 0; i < r->uids.len; i++) {
@@ -1581,6 +1582,15 @@ STATUS static enum status be_asked_shown(struct house_node *node, struct lang_wr
             return status_failed;
         }
         if (version == 0) {
+            continue;
+        }
+        if (moves) {
+            // Off its folder's list as it is asked, never after, and gone from there for the archive too: refused, it comes
+            // back to both as the folder is compared whole.
+            if ((m.kept_as != 0 && be_place_gone(node, w, a, &m, r->at, err) != status_ok) ||
+                tmail_rec_message_remove_in(w, key, version, err) != status_ok) {
+                return status_failed;
+            }
             continue;
         }
         m.seen = seen ? r->on : m.seen;
@@ -1984,6 +1994,70 @@ STATUS static enum status be_archive_like(struct house_node *node, struct alloca
     return st;
 }
 
+// The archive's letters without a Message-ID, of one second or from a number on.
+struct be_unnamed {
+    struct allocator *a;
+    str account;
+    int64_t since, till; // kept from since on and before till; both 0 for any
+    uint32_t left;       // the rows still read
+    str *keys;
+    struct tmail_rec_message *records; // their account, folder, number and date
+    size_t len;
+};
+
+static bool be_unnamed_one(void *ctx, str key, uint64_t version, const struct tmail_rec_message *r) {
+    (void)version;
+    struct be_unnamed *u = ctx;
+    if (r->message_id.len == 0 && str_eq(r->folder, STR(TMAIL_ARCHIVE_FOLDER)) && str_eq(r->account, u->account) &&
+        (u->till == 0 || (r->kept_at >= u->since && r->kept_at < u->till))) {
+        BE_ROOM(u->a, u->keys, u->len);
+        BE_ROOM(u->a, u->records, u->len);
+        u->keys[u->len] = lang_str_copy(u->a, key);
+        u->records[u->len++] = (struct tmail_rec_message){.uid = r->uid, .date = r->date};
+    }
+    return --u->left > 0;
+}
+
+// Whether the letter kept at key has the very bytes of body, whose parts, if it is in any, lie at mine.
+STATUS static enum status be_same_bytes(struct house_node *node, struct allocator *a, str key, str mine,
+                                        const struct tmail_rec_body *body, bool *same, struct error *err) {
+    struct tmail_rec_body r = {};
+    uint64_t version = 0;
+    enum status st = tmail_rec_body_get_on(node, alloc_heap(), key, &r, &version, err);
+    *same = st == status_ok && version != 0 && r.size == body->size && r.parts == body->parts && r.hash == body->hash &&
+            str_eq(r.raw, body->raw);
+    tmail_rec_body_clear(alloc_heap(), &r);
+    for (uint32_t i = 0; st == status_ok && *same && i < body->parts; i++) {
+        struct tmail_rec_body_part x = {}, y = {};
+        uint64_t one = 0, other = 0;
+        st = tmail_rec_body_part_get_on(node, alloc_heap(), be_part_key(a, key, i), &x, &one, err);
+        st = st == status_ok ? tmail_rec_body_part_get_on(node, alloc_heap(), be_part_key(a, mine, i), &y, &other, err) : st;
+        *same = one != 0 && other != 0 && str_eq(x.raw, y.raw);
+        tmail_rec_body_part_clear(alloc_heap(), &x);
+        tmail_rec_body_part_clear(alloc_heap(), &y);
+    }
+    return st;
+}
+
+// Whether the account's archive has a letter without a Message-ID of that date and body's bytes, whose parts lie at mine:
+// the first of them, and its number.
+STATUS static enum status be_archive_same(struct house_node *node, struct allocator *a, str account, int64_t date,
+                                          str mine, const struct tmail_rec_body *body, struct tmail_rec_archive *out,
+                                          struct error *err) {
+    struct buf first = be_text(a), last = be_text(a), order = be_text(a);
+    tmail_orders(account, STR(TMAIL_ARCHIVE_FOLDER), date, 0, &first, &order);
+    tmail_orders(account, STR(TMAIL_ARCHIVE_FOLDER), date, UINT32_MAX, &last, &order);
+    str from = buf_str(&first), to = buf_str(&last);
+    struct be_unnamed u = {.a = a, .account = account, .left = BE_SCAN};
+    enum status st = tmail_rec_message_list_by_place_on(node, alloc_heap(), &from, &to, nullptr, be_unnamed_one, &u, err);
+    for (size_t i = 0; st == status_ok && !out->here && i < u.len; i++) {
+        bool same = false;
+        st = be_same_bytes(node, a, u.keys[i], mine, body, &same, err);
+        *out = same ? (struct tmail_rec_archive){.here = true, .number = u.records[i].uid} : *out;
+    }
+    return st;
+}
+
 enum status tmail_rec_in_archive_on(struct house_node *node, struct allocator *a,
                                     const struct tmail_rec_in_archive_ask *in, struct tmail_rec_in_archive_answer *out,
                                     struct error *err) {
@@ -2107,8 +2181,10 @@ enum status tmail_rec_keep_archived_on(struct house_node *node, struct lang_writ
     // A new one, but it came with the old session's archive while it was downloaded, or only its bytes' length says that it
     // was there: that one is the archive's.
     struct tmail_rec_archive like = {};
-    if (be_archive_like(node, a, in->account, m->message_id, (uint32_t)in->archived->body->size, &like, err) !=
-        status_ok) {
+    const struct tmail_rec_body *body = in->archived->body;
+    // One without a Message-ID is known by its bytes, which are here now.
+    if ((m->message_id.len > 0 ? be_archive_like(node, a, in->account, m->message_id, (uint32_t)body->size, &like, err)
+                               : be_archive_same(node, a, in->account, m->date, key, body, &like, err)) != status_ok) {
         return status_failed;
     }
     if (like.here && like.number != number) {
@@ -2153,6 +2229,55 @@ enum status tmail_rec_place_archived_on(struct house_node *node, struct lang_wri
         }
     }
     return status_ok;
+}
+
+// 2026-12-25 on Nelson's PCs, whose mail was fetched for the first time that day, in Unix seconds.
+enum : int64_t { BE_TWICE_SINCE = 1'798'185'600, BE_TWICE_TILL = BE_TWICE_SINCE + 86'400 };
+
+enum status tmail_rec_fold_archive_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                      const struct tmail_rec_fold_archive_ask *in,
+                                      struct tmail_rec_fold_archive_answer *out, struct error *err) {
+    str archive = STR(TMAIL_ARCHIVE_FOLDER);
+    const uint32_t before = TMAIL_ARCHIVE_FIRST - 1;
+    const struct tmail_rec_records_keys keys = {.prefix = be_key(a, in->account, &archive, nullptr),
+                                                .after = be_key(a, in->account, &archive, &before)};
+    // They were the first ix kept itself.
+    struct be_unnamed u = {
+        .a = a, .account = in->account, .since = BE_TWICE_SINCE, .till = BE_TWICE_TILL, .left = BE_REMOVES};
+    enum status st = tmail_rec_message_list_keys_on(node, alloc_heap(), &keys, be_unnamed_one, &u, err);
+    for (size_t i = 0; st == status_ok && i < u.len; i++) {
+        struct tmail_rec_message twice;
+        struct tmail_rec_body body;
+        struct tmail_rec_archive like = {};
+        uint64_t version = 0, whole = 0;
+        st = tmail_rec_message_get_on(node, a, u.keys[i], &twice, &version, err);
+        st = st == status_ok ? tmail_rec_body_get_on(node, a, u.keys[i], &body, &whole, err) : st;
+        if (st == status_ok && version != 0 && whole != 0) {
+            st = be_archive_same(node, a, in->account, twice.date, u.keys[i], &body, &like, err);
+        }
+        if (st != status_ok || !like.here || like.number >= TMAIL_ARCHIVE_FIRST) {
+            continue; // the archive hadn't it before
+        }
+        // Where it is, and was, on the server goes to that one; and the folders' rows say its number.
+        str key = be_key(a, in->account, &archive, &like.number);
+        struct tmail_rec_message kept, both = twice;
+        uint64_t was = 0;
+        st = tmail_rec_message_get_on(node, a, key, &kept, &was, err);
+        if (st == status_ok) {
+            be_session_kept(a, &both, &kept);
+            kept.archived = both.archived;
+            st = tmail_rec_message_put_in(w, key, &kept, &was, err);
+        }
+        for (size_t p = 0; st == status_ok && p < twice.archived.len; p++) {
+            const struct tmail_rec_archived_place *seen = &twice.archived.items[p];
+            st = seen->gone_at == 0 ? be_place(node, w, a, key, &kept, was, seen, err) : st;
+        }
+        struct be_keys k = be_keys_page(a);
+        st = st == status_ok ? tmail_rec_message_remove_in(w, u.keys[i], version, err) : st;
+        st = st == status_ok ? be_body_gone(node, w, a, u.keys[i], &k, err) : st;
+        out->folded += st == status_ok ? 1 : 0;
+    }
+    return st;
 }
 
 enum status tmail_rec_pass_archive_on(struct house_node *node, struct lang_writing *w, struct allocator *a,

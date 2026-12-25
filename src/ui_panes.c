@@ -180,7 +180,7 @@ static void sidebar_line(struct tmail_ui *u, const struct tmail_row *row, bool s
     };
     tmail_ui_push(out, u->a, spans, sizeof spans / sizeof spans[0]);
     if (selected) {
-        out->lines[out->len - 1].style = tui_style_bg(tui_style(), c->selected);
+        tmail_ui_mark_row(&out->lines[out->len - 1], c);
     }
 }
 
@@ -464,7 +464,7 @@ static void list_row(struct tmail_ui *u, const struct tmail_item *item, bool sel
     };
     tmail_ui_push(out, u->a, spans, sizeof spans / sizeof spans[0]);
     if (selected) {
-        out->lines[out->len - 1].style = tui_style_bg(tui_style(), c->selected);
+        tmail_ui_mark_row(&out->lines[out->len - 1], c);
     } else if (marked) {
         out->lines[out->len - 1].style = tui_style_bg(tui_style(), c->panel);
     }

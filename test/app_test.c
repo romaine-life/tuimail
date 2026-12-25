@@ -322,8 +322,8 @@ static void keys_read_together_in_a_letter_are_all_done(void) {
     tmail_app_drop(&app);
 }
 
-// An address whose first letter is typed and the rest so fast that it is read together: Tab goes on, and doesn't put the one
-// offered for that letter in its place, which would send the letter to somebody else.
+// An address whose first letter is typed and the rest so fast that it is read together: Tab, among them too, goes on, and
+// doesn't put the one offered for that letter in its place, which would send the letter to somebody else.
 static void an_address_typed_fast_is_not_taken_for_another(void) {
     struct tmail_app app;
     app_new(&app);
@@ -336,15 +336,27 @@ static void an_address_typed_fast_is_not_taken_for_another(void) {
     press(&app, 'l');
     CHECK(app.composer->suggestions.len > 0);
     const char *rest = "ena@c.example";
-    struct tui_event events[13];
+    struct tui_event events[15];
     for (size_t i = 0; i < 13; i++) {
         events[i] = char_event(rest[i], false);
     }
-    tmail_app_on_terminal_events(&app, events, 13);
-    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_tab), 0));
+    events[13] = key_event(tui_key_tab);
+    events[14] = char_event('x', false);
+    tmail_app_on_terminal_events(&app, events, 15);
     tmail_composer_draft(app.composer, &draft);
-    CHECK(str_eq(tmail_trim(buf_str(&draft.to)), STR("lena@c.example")));
+    CHECK(str_eq(tmail_trim(buf_str(&draft.to)), STR("lena@c.example")) && str_eq(buf_str(&draft.cc), STR("x")));
     CHECK(app.composer->field == tmail_field_cc);
+    tmail_draft_drop(&draft);
+    // Nor is one offered for what is pasted, with keys read after it either.
+    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_tab), 0));
+    CHECK(app.composer->field == tmail_field_bcc);
+    struct tui_event pasted[] = {{.kind = tui_event_paste}, key_event(tui_key_tab), char_event('y', false)};
+    buf_init(&pasted[0].paste, app.a);
+    buf_put(&pasted[0].paste, STR("leo"));
+    tmail_app_on_terminal_events(&app, pasted, 3);
+    tui_event_drop(&pasted[0]);
+    tmail_composer_draft(app.composer, &draft);
+    CHECK(str_eq(buf_str(&draft.bcc), STR("leo")) && app.composer->field == tmail_field_subject);
     tmail_draft_drop(&draft);
     tmail_app_drop(&app);
 }

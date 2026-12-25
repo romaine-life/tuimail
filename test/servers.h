@@ -59,6 +59,7 @@ struct servers {
     atomic_bool cuts;    // the message taken, the connection ended
     atomic_bool later;   // nobody signs in to send: 454
     atomic_bool stands;  // a message's text is asked for, and then not read
+    atomic_uint withheld;  // the UID of a message it gives nothing of: NO, to all asked for with it
     atomic_uint estimates; // how many bytes more than a message has it says, as a server that only estimates does
 };
 
@@ -339,6 +340,11 @@ static const char *servers_do(struct servers *s, struct servers_folder **at, str
         bool expunges = str_eq(what, STR("EXPUNGE")), moves = str_eq(what, STR("MOVE"));
         if ((expunges || moves) && atomic_load(&s->refuses)) {
             return "NO [CANNOT] this mailbox is read-only today";
+        }
+        const uint32_t withheld = atomic_load(&s->withheld);
+        if (str_eq(what, STR("FETCH")) && withheld != 0 && servers_has(rest, "BODY") &&
+            servers_in(set, withheld, (*at)->next - 1)) {
+            return "NO [CANNOT] one of them can't be read";
         }
         if (str_eq(what, STR("FETCH"))) {
             servers_fetch(s, *at, set, rest, true, out);

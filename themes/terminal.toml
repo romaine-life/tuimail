@@ -1,5 +1,6 @@
 # The terminal's own colors: its background, its text color and its sixteen
-# ANSI colors, so the terminal's color scheme is what tuimail shows.
+# ANSI colors, so the terminal's color scheme is what tuimail shows. The
+# selected row alone is ix's menu's.
 
 name = "Terminal"
 
@@ -8,7 +9,7 @@ name = "Terminal"
 [palette]
 bg = "default"           # the background
 bg_alt = "default"       # popups, the search box, the composer's fields
-surface = "blue"         # the selected row
+surface = "#00008b"      # the selected row
 overlay = "bright-black" # borders of what doesn't have the keys
 comment = "bright-black" # key hints, read mail, placeholders
 subtext = "white"        # senders of read mail, dates, headers' names

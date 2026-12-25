@@ -622,7 +622,8 @@ void tmail_app_composer_paste(struct tmail_app *app, str pasted) {
     if (file && c->field != tmail_field_body) {
         tmail_app_attach(app, p);
     } else {
-        tmail_composer_paste(c, pasted, &app->store);
+        // An address is offered for what he types, not for one pasted whole: Tab must not put another there.
+        tmail_composer_paste(c, pasted, app->types ? &app->store : nullptr);
     }
     buf_drop(&path);
 }

@@ -69,6 +69,7 @@ struct tmail_fetch_account {
     bool up;
     bool waits;   // the inbox's wait has its thread
     bool failing; // said in ix.log once
+    bool folded;  // the archive's copies of 2026-12-25
     struct retry_pace pace;
     struct tmail_fetch_folders folders;
     uint64_t folders_at;

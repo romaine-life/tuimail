@@ -724,6 +724,7 @@ struct tmail_app {
     struct tmail_confirm *confirm;
     uint64_t confirm_at;
     bool ask_send; // the keys being handled were read together: a letter they send is asked about, always
+    bool types;    // what comes as a paste now is such keys (write_pasted)
     uint64_t next_job;
     struct tmail_app_sent sent;
     struct tmail_agent_listener *agents; // listening for AI agents
@@ -1230,6 +1231,9 @@ str tmail_ui_keep(struct tmail_ui *u, str s);
 str tmail_ui_keep_buf(struct tmail_ui *u, struct buf *b);
 struct tui_style tmail_ui_fg(struct tui_color c);
 struct tui_style tmail_ui_bold(struct tui_color c);
+// The row the cursor is on. What is dim elsewhere, or in a tag's color, is in the text's there: on that ground neither can be
+// read.
+void tmail_ui_mark_row(struct tui_line *line, const struct tmail_colors *c);
 // A box with a round border, in the accent color when it has the keys.
 struct tui_block tmail_ui_bordered(bool focused, const struct tmail_colors *c);
 // A scrollbar on area's right border.

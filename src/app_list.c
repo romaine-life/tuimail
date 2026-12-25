@@ -1633,6 +1633,12 @@ bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
     buf_init(&idb, a);
     list_put(&idb, &app->accounts.items[account].id);
     str id = buf_str(&idb);
+    // The unread among the first of them, and so on: read now, as what asks takes them off the list.
+    const size_t all = n;
+    uint32_t *unread_to = ALLOC_ZEROED(a, uint32_t, all + 1);
+    for (size_t k = 0; k < all; k++) {
+        unread_to[k + 1] = unread_to[k] + tmail_app_unread_among(app, account, folder, &uids[k], 1);
+    }
     if (!app->demo) {
         struct tmail_rec_asked r = {.kind = STR("move"),
                                     .folder = folder,
@@ -1648,13 +1654,15 @@ bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
             n = asked;
         }
         if (n == 0) {
+            ALLOC_DROP(a, unread_to, all + 1);
             changed_list_drop(&changed);
             tmail_keys_drop(&keys);
             buf_drop(&idb);
             return false;
         }
     }
-    uint32_t unread = tmail_app_unread_among(app, account, folder, uids, n);
+    const uint32_t unread = unread_to[n];
+    ALLOC_DROP(a, unread_to, all + 1);
     if (app->demo) {
         struct tmail_rec_asked r = {.kind = STR("move"), .folder = folder, .uids = {(uint32_t *)uids, n}, .to = to};
         (void)tmail_app_send(app, account, &r);
@@ -1674,6 +1682,7 @@ bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, 
         tmail_moves_drop(&moved);
         tmail_app_refresh_counts(app, account, to);
     } else {
+        // Their rows went with the ask; what is here of their texts goes now.
         tmail_app_stored(STR("remove"), tmail_store_remove(&app->store, id, folder, uids, n, &err), &err);
     }
     tmail_app_note_removed(app, account, folder, n, unread);

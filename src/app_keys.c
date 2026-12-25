@@ -1044,10 +1044,18 @@ static bool mends_text(const struct tmail_app *app, struct tui_key_event key) {
            k == tui_key_down || k == tui_key_home || k == tui_key_end;
 }
 
+// A Tab in one of a letter's one-line fields: on to the next, or the address offered.
+static bool goes_on(const struct tmail_app *app, struct tui_key_event key) {
+    return key.code.key == tui_key_tab && is_writing(app) && app->composer != nullptr && app->prompt == nullptr &&
+           app->palette == nullptr && app->composer->field != tmail_field_body;
+}
+
 // The text so far, written as a paste.
 static void write_pasted(struct tmail_app *app, struct tui_event *paste) {
     if (paste->paste.len > 0) {
+        app->types = true;
         on_terminal(app, paste);
+        app->types = false;
         buf_clear(&paste->paste);
     }
 }
@@ -1079,7 +1087,7 @@ static void on_events(struct tmail_app *app, struct tui_event *events, size_t n)
         } else if (!same_code(k->code, last->code)) {
             repeated = false;
         }
-        if (last != nullptr && !typed(*last) && !mends_text(app, *last)) {
+        if (last != nullptr && !typed(*last) && !mends_text(app, *last) && !goes_on(app, *last)) {
             before_typed = false;
         }
         last = k;
@@ -1109,7 +1117,7 @@ static void on_events(struct tmail_app *app, struct tui_event *events, size_t n)
         }
         return;
     }
-    bool submit = last->code.key == tui_key_enter && before_typed && !in_body(app);
+    bool submit = false;
     // A command is done only as the last key: anywhere else it may be a paste's.
     struct tui_key_event final = *last;
     bool chord = (final.modifiers & (TUI_KEY_CONTROL | TUI_KEY_ALT)) != 0 && final.code.key != tui_key_enter;
@@ -1125,7 +1133,11 @@ static void on_events(struct tmail_app *app, struct tui_event *events, size_t n)
             put_utf8(&paste.paste, k->code.ch);
         } else if (k->code.key == tui_key_enter && in_body(app)) {
             buf_put_byte(&paste.paste, '\n');
+        } else if (goes_on(app, *k)) {
+            write_pasted(app, &paste);
+            tmail_app_on_key(app, *k);
         } else if (k->code.key == tui_key_enter || k->code.key == tui_key_tab) {
+            submit = k == last && k->code.key == tui_key_enter && before_typed;
             buf_put_byte(&paste.paste, ' ');
         } else if (mends_text(app, *k)) {
             write_pasted(app, &paste);

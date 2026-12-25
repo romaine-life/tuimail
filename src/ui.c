@@ -125,6 +125,23 @@ struct tui_style tmail_ui_bold(struct tui_color c) {
     return tui_style_add(tmail_ui_fg(c), TUI_BOLD);
 }
 
+// Marked by the accent color behind it. The terminal's own background is no color to write in (as one it is its text's), so
+// there the two are turned round.
+static struct tui_style ui_on_accent(const struct tmail_colors *c) {
+    return c->bg.kind == tui_color_reset ? tui_style_add(tui_style_bg(tmail_ui_fg(c->accent), c->bg), TUI_REVERSED)
+                                         : tui_style_bg(tmail_ui_fg(c->bg), c->accent);
+}
+
+void tmail_ui_mark_row(struct tui_line *line, const struct tmail_colors *c) {
+    line->style = tui_style_bg(tui_style(), c->selected);
+    for (size_t i = 0; i < line->len; i++) {
+        struct tui_style *s = &line->spans[i].style;
+        if (tui_color_eq(s->fg, c->dim) || tui_color_eq(s->fg, c->tag)) {
+            *s = tui_style_fg(*s, c->text);
+        }
+    }
+}
+
 // A box with a round border all round, as tuigram's panes; the border of what has the keys is in
 // the accent color.
 struct tui_block tmail_ui_bordered(bool focused, const struct tmail_colors *c) {
@@ -402,7 +419,7 @@ static void ui_composer_files(struct tmail_ui *u, struct tui_rect value, bool fo
         buf_drop(&size);
         bool chosen = focused && i == m->attachment;
         struct tui_style style =
-            chosen ? tui_style_bg(tmail_ui_fg(c->bg), c->accent) : tmail_ui_fg(c->text);
+            chosen ? ui_on_accent(c) : tmail_ui_fg(c->text);
         spans[used++] = tui_span_styled(tmail_ui_keep_buf(u, &chip), style);
         spans[used++] = tui_span(STR(" "));
     }
@@ -529,7 +546,7 @@ static void ui_composer(struct tmail_ui *u, struct tui_rect area) {
         } else if (input != nullptr) {
             tui_textarea_set_style(input, tui_style_bg(tmail_ui_fg(c->text), focused ? c->selected : c->bg));
             tui_textarea_set_cursor_style(input, focused && !m->sending
-                                                     ? tui_style_bg(tmail_ui_fg(c->bg), c->accent)
+                                                     ? ui_on_accent(c)
                                                      : tui_style_bg(tmail_ui_fg(c->text), focused ? c->selected : c->bg));
             tui_textarea_render(input, value, u->buf);
         }
@@ -553,7 +570,7 @@ static void ui_composer(struct tmail_ui *u, struct tui_rect area) {
     struct tui_rect body = tui_rect(inner.x, (uint16_t)y, inner.width, (uint16_t)(bottom > y ? bottom - y : 0));
     bool focused = m->field == tmail_field_body;
     tui_textarea_set_style(&m->body, tui_style_bg(tmail_ui_fg(c->text), c->bg));
-    tui_textarea_set_cursor_style(&m->body, focused && !m->sending ? tui_style_bg(tmail_ui_fg(c->bg), c->accent)
+    tui_textarea_set_cursor_style(&m->body, focused && !m->sending ? ui_on_accent(c)
                                                                    : tui_style_bg(tmail_ui_fg(c->text), c->bg));
     if (body.height > 0) {
         tui_textarea_render(&m->body, body, u->buf);
@@ -795,7 +812,7 @@ static void ui_prompt(struct tmail_ui *u, struct tui_rect area) {
     struct tui_rect inner = ui_popup_draw(u, &p, rect);
     struct tui_textarea *input = &app->prompt->input;
     tui_textarea_set_style(input, tui_style_bg(tmail_ui_fg(c->text), c->panel));
-    tui_textarea_set_cursor_style(input, tui_style_bg(tmail_ui_fg(c->bg), c->accent));
+    tui_textarea_set_cursor_style(input, ui_on_accent(c));
     tui_textarea_render(input, tui_rect_inner(inner, (struct tui_margin){.horizontal = 1, .vertical = 0}), u->buf);
 }
 
@@ -1122,7 +1139,7 @@ static void ui_setting(struct tmail_ui *u, struct tui_text *out, size_t row, str
     }
     tmail_ui_push(out, u->a, spans, 3);
     if (chosen) {
-        out->lines[out->len - 1].style = tui_style_bg(tui_style(), c->selected);
+        tmail_ui_mark_row(&out->lines[out->len - 1], c);
     }
 }
 
@@ -1197,7 +1214,7 @@ static void ui_help(struct tmail_ui *u, struct tui_rect area) {
     size_t height = (keys.len > settings.len ? keys.len : settings.len) + 2;
     height = height < area.height ? height : area.height;
     struct tui_rect popup = tmail_ui_centered(area, (uint16_t)width, (uint16_t)height);
-    struct tui_style active = tui_style_bg(tmail_ui_bold(c->bg), c->accent);
+    struct tui_style active = tui_style_add(ui_on_accent(c), TUI_BOLD);
     struct tui_style idle = tmail_ui_fg(c->dim);
     struct tui_span tabs[5] = {
         tui_span(STR(" ")),
@@ -1361,7 +1378,7 @@ void tmail_ui_palette_open(struct tmail_ui *u, const struct fzt_host_frame *fzt,
         ui_lit(&line, tmail_ui_keep_buf(u, &description), found.len > 1 ? &found.items[1] : nullptr, dim, matched);
         fzt_index_lists_drop(&found);
         if (row->is_selected) {
-            line.style = tui_style_bg(tui_style(), c->selected);
+            tmail_ui_mark_row(&line, c);
         }
         tui_text_push_line(&text, line);
     }
