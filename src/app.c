@@ -1205,6 +1205,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         job_join(app, e->job);
         tmail_app_on_home(app, e->home);
         break;
+    case tmail_app_accounts:
+        tmail_app_late_accounts(app);
+        break;
     case tmail_app_extracted:
         job_join(app, e->job);
         tmail_app_on_extracted(app, e);

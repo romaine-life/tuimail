@@ -303,6 +303,32 @@ static void start_restore(struct tmail_app *app) {
     }
 }
 
+static void start_accounts_came(void *events) {
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_accounts);
+    tmail_app_post(events, e);
+}
+
+// The accounts there are now, for a window that started without one: a PC where tuimail wasn't used before gets them
+// from home a moment after its first window looked for them, or once home can be reached.
+static void start_accounts(struct tmail_app *app) {
+    struct tmail_accounts came;
+    struct tmail_bufs warnings;
+    struct error err;
+    if (tmail_accounts_load(&came, &warnings, app->a, &err) != status_ok) {
+        tmail_app_error(app, str_from(err.text));
+        return;
+    }
+    for (size_t i = 0; i < came.len; i++) {
+        (void)tmail_app_add_account(app, &came.items[i]);
+    }
+    if (warnings.len > 0) {
+        tmail_app_error(app, buf_str(&warnings.items[0]));
+    }
+    tmail_bufs_drop(&warnings);
+    tmail_accounts_drop(&came);
+}
+
 // tuimail itself, on the terminal: settings are moved in.
 static int start_app(const struct buf *data_dir, struct tmail_settings *settings, const struct tmail_accounts *accounts,
                      const struct tmail_bufs *warnings, bool keychain) {
@@ -341,10 +367,17 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     // What was saved is laid over the mail only once it is there.
     app.home_first = start_import;
     app.home_back = start_restore;
+    app.home_accounts = start_accounts;
     if (away) {
         tmail_one_line(tmail_err_text(&terr), 300, &app.list_why);
-    } else {
+    } else if (accounts->len > 0) {
         start_restore(&app);
+    }
+    if (accounts->len == 0) {
+        tmail_accounts_await(start_accounts_came, app.events);
+        if (tmail_accounts_here()) { // they came as this began
+            start_accounts_came(app.events);
+        }
     }
     // What can't be said before the app is up: the first of them, as an error.
     struct buf note;
@@ -371,6 +404,7 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     struct buf moving;
     buf_init(&moving, a);
     buf_put(&moving, buf_str(&app.release.moving));
+    tmail_accounts_await(nullptr, nullptr); // before what it is told on goes
     tmail_app_drop(&app);
     tmail_limit_free(limit);
     if (s != status_ok) {

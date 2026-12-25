@@ -417,6 +417,11 @@ STATUS enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read
 STATUS enum status tmail_secrets_check(struct error *err);
 // The accounts' secret's name in ix/secrets ("home/tuimail/accounts").
 str tmail_accounts_secret_name(void);
+// Whether this PC has the accounts. Asking is their use here (ix/secrets' secrets_used), upon which home sends them.
+bool tmail_accounts_here(void);
+// came is told each time the accounts are changed or come from another PC, on the thread that took them in: it only hands
+// that on. One waits at a time, the open mail app; with nullptr none does, and none is being told once this returns.
+void tmail_accounts_await(void (*came)(void *ctx), void *ctx);
 // The accounts' text, appended; *found false when ix/secrets keeps none.
 STATUS enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err);
 // The key of tuimail's old session's store (ix/secrets' services/tuimail/key), for `tuimail archive` alone.

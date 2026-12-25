@@ -157,6 +157,35 @@ struct tmail_messages *tmail_home_found(struct tmail_home_ask *h, size_t i) {
     return &h->of[i].found;
 }
 
+// The mail can be read: the first account's inbox, then what was saved laid over it, and what a run begins. Without an
+// account only the list is read. What was saved waits for one then: laid over nothing it would be lost, a message being
+// written too, as the next save is without it.
+static void home_ready(struct tmail_app *app) {
+    const bool any = app->accounts.len > 0;
+    if (any) {
+        tmail_app_place_set(app, false, 0, tmail_app_inbox(&app->accounts.items[0]));
+        tmail_app_sync_sidebar(app);
+    }
+    tmail_app_reload(app);
+    if (any && app->home_back != nullptr) {
+        app->home_back(app);
+    }
+    if (any && app->home_begin != nullptr) {
+        app->home_begin(app);
+    }
+}
+
+void tmail_app_late_accounts(struct tmail_app *app) {
+    if (app->away || app->accounts.len > 0 || app->home_accounts == nullptr) {
+        return;
+    }
+    app->home_accounts(app);
+    if (app->accounts.len > 0) {
+        tmail_log_note(STR("the accounts came after the start"), TMAIL_NO_ACCOUNT);
+        home_ready(app);
+    }
+}
+
 void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h) {
     app->home_asked = nullptr;
     app->list_tried = platform_timer_ms();
@@ -173,17 +202,8 @@ void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h) {
         app->away = false;
         app->store.away = false;
         app->list_failed = false;
-        if (app->accounts.len > 0) {
-            tmail_app_place_set(app, false, 0, tmail_app_inbox(&app->accounts.items[0]));
-            tmail_app_sync_sidebar(app);
-        }
-        tmail_app_reload(app);
-        if (app->home_back != nullptr) {
-            app->home_back(app);
-        }
-        if (app->home_begin != nullptr) {
-            app->home_begin(app);
-        }
+        home_ready(app);
+        tmail_app_late_accounts(app); // they may have come meanwhile
         return;
     }
     // He may be elsewhere by now, or have read the list himself.

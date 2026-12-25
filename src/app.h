@@ -506,6 +506,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
     tmail_app_sign_in_opened, // raw: the link a sign-in waits on, to open in the browser (app_sign_in.c)
     tmail_app_home,           // job: the mail asked for again (home), or why it still can't be (app_home.c)
+    tmail_app_accounts,       // the accounts are here, or changed (tmail_accounts_await)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
@@ -742,6 +743,8 @@ struct tmail_app {
     bool (*home_first)(struct tmail_store *store, str dir, struct tmail_err *err);
     void (*home_back)(struct tmail_app *app);
     void (*home_begin)(struct tmail_app *app);
+    // Adds the accounts there are, to a window that started without one (entry.c). nullptr: none are waited for.
+    void (*home_accounts)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
     struct tmail_keys searched; // what the servers found for it, whose words may be further on in the text
@@ -971,6 +974,9 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *h);
 
 // Asks for the mail again, on a job, when it couldn't be read: a while after the last try, one ask at a time.
 void tmail_app_ask_home(struct tmail_app *app);
+// The accounts came to a window that started without one, or its mail can be read at last: it takes them in, and begins
+// with them as a start does. Nothing when it has some, or there are none yet.
+void tmail_app_late_accounts(struct tmail_app *app);
 // What that job brought: the start's reading when the app was away, the app then as a start leaves it, else the list.
 void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h);
 // What it found of account i.

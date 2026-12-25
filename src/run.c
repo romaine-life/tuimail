@@ -109,7 +109,7 @@ static void run_begin(struct tmail_app *app) {
 
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
     app->home_begin = run_begin;
-    if (!app->away) {
+    if (!app->away && app->accounts.len > 0) { // else it begins with them (app_home.c)
         run_begin(app);
     }
     uint64_t next_tick = platform_timer_ms() + TICK_MS;
