@@ -7,7 +7,7 @@
 #include "bring.h"
 #include "fetch.h"
 
-static const struct tmail_fetch_servers *const here_servers = &tmail_house_servers;
+static const struct tmail_fetch_servers *const here_servers = nullptr;
 
 bool tmail_job_fetches(void) {
     return here_servers != nullptr;
