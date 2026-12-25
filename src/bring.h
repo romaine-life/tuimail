@@ -47,7 +47,8 @@ STATUS enum status tmail_session_bring(const struct lang_line *line, str path, c
                                        struct tmail_session_brought *out, struct error *err);
 // The same from a copy laid for ix's start: dir, beside a birth's born, has session.db, and its session.db-wal when it
 // has one, put there both at once. ix.log says what came of it. The copy stays, as the sign-ins are in it too; one that
-// is refused is moved to <dir>-refused. ok when none is laid; else it is to be run again.
+// is refused is moved to <dir>-refused. ok when none is laid; else it is to be run again: a file named rest in dir halts
+// it so between two batches, for as long as it lies there.
 #define TMAIL_SESSION_LAID "mail-session"
 STATUS enum status tmail_session_laid(const struct lang_line *line, str dir, const uint8_t *key, struct error *err);
 // Whether what lay on the house's log is in (brought.c), and that it is, once all of it was put: kept in the database.

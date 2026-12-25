@@ -50,7 +50,7 @@ struct session {
     struct tmail_session_brought *out;
     struct error *err;
     enum status st;
-    bool away; // it failed as home couldn't be asked, not by the copy
+    bool away; // it failed as home couldn't be asked or it rests, not by the copy
     struct tmail_bufs names; // accounts and folders, each once
     struct {
         struct allocator *a;
@@ -186,7 +186,26 @@ static void session_mark(struct session *s, bool all) {
     buf_drop(&beside);
 }
 
+// Whether a file named rest lies beside the copy at path: whoever feels the loading at a PC halts it so. The next try, a
+// minute on, goes on from there once the file is gone.
+static bool session_rests(str path, struct error *err) {
+    struct buf rest;
+    buf_init(&rest, alloc_heap());
+    platform_path_join(&rest, platform_path_parent(path), STR("rest"));
+    const bool there = platform_is_file(buf_str(&rest));
+    if (there) {
+        error_set(err, "a file named rest lies beside the old mail session's copy");
+    }
+    buf_drop(&rest);
+    return there;
+}
+
 static bool session_flush(struct session *s) {
+    if (session_rests(s->path, s->err)) {
+        s->st = status_failed;
+        s->away = true;
+        return false;
+    }
     size_t more = 0;
     const struct {
         const char *type;
@@ -362,6 +381,9 @@ enum status tmail_session_bring(const struct lang_line *line, str path, const ui
     out->before = mark.all != 0;
     if (out->before) {
         return status_ok;
+    }
+    if (session_rests(path, err)) { // before the copy is opened, as each try reads its way to the first batch
+        return status_failed;
     }
     uint8_t own[TMAIL_SESSION_KEY];
     if (key == nullptr && tmail_session_key(own, err) != status_ok) {
