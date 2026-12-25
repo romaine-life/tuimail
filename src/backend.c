@@ -1246,6 +1246,24 @@ static bool be_archive_later(void *ctx, str key, uint64_t version, const struct 
     return true;
 }
 
+// Whether text has word, or its other name as a word of its own, which the words index takes for the same
+// (lang_word_other).
+static bool be_has_word(str text, str word) {
+    if (tmail_holds_like(text, word)) {
+        return true;
+    }
+    char folded[LANG_WORD_MAX];
+    size_t at = 0, len = 0;
+    const str other = lang_word_next(word, &at, folded, &len) ? lang_word_other((str){folded, len}) : (str){0};
+    at = 0;
+    for (str w; other.len > 0 && tmail_next_word(text, &at, &w);) {
+        if (w.len == other.len && tmail_begins_like(w, other)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Whether the pieces of key's words have every word of words between them.
 STATUS static enum status be_archive_across(struct house_node *node, struct allocator *a, str key, str words, bool *all,
                                             struct error *err) {
@@ -1259,7 +1277,7 @@ STATUS static enum status be_archive_across(struct house_node *node, struct allo
         for (str word; version != 0 && i < 64 && tmail_next_word(words, &at, &word); i++) {
             word = str_slice(word, 0, word.len < 60 ? word.len : 60); // a long one is kept cut
             every |= 1ULL << i;
-            has |= tmail_holds_like(piece.text, word) ? 1ULL << i : 0;
+            has |= be_has_word(piece.text, word) ? 1ULL << i : 0;
         }
         tmail_rec_words_clear(alloc_heap(), &piece);
     }
