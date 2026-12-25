@@ -201,25 +201,21 @@ void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t 
 void tmail_app_start_from(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_pending_kind kind) {
     struct buf raw;
     buf_init(&raw, app->a);
-    bool found = false;
+    enum tmail_body_at at = tmail_body_here;
     const struct tmail_app_reader *r = app->reader;
     if (r != nullptr && r->account == i && r->uid == uid && str_eq(buf_str(&r->folder), folder) && r->has_raw) {
         buf_put(&raw, buf_str(&r->raw));
-        found = true;
     } else {
         struct tmail_err err;
-        if (tmail_store_body(&app->store, buf_str(&app->accounts.items[i].id), folder, uid, &raw, &found, &err) !=
-            status_ok) {
-            found = false;
-        }
+        at = tmail_app_body(app, i, folder, uid, false, &raw, &err);
     }
-    if (found) {
+    if (at == tmail_body_here) {
         tmail_app_start_with(app, i, folder, uid, buf_str(&raw), kind);
-    } else if (app->demo) {
+    } else if (at != tmail_body_coming && app->demo) {
         tmail_app_error(app, STR("That message isn't downloaded"));
-    } else if (str_eq(folder, STR(TMAIL_ASKED_FOLDER))) {
+    } else if (at != tmail_body_coming && str_eq(folder, STR(TMAIL_ASKED_FOLDER))) {
         tmail_app_error(app, STR("Its text isn't here any more"));
-    } else if (tmail_app_want_body(app, i, folder, uid)) {
+    } else if (at == tmail_body_coming || tmail_app_want_body(app, i, folder, uid)) {
         tmail_app_info(app, STR("Downloading the message…"));
         struct tmail_app_pending p = {.has = true, .kind = kind, .account = i, .uid = uid};
         buf_init(&p.folder, app->a);

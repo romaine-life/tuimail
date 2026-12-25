@@ -937,6 +937,10 @@ STATUS enum status tmail_store_remove(struct tmail_store *s, str account, str fo
 // A message kept, appended to out; *found false when it isn't.
 STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
                                     bool *found, struct tmail_err *err);
+// As tmail_store_body, but only while its parts come soon: past that *late is set, *found false and nothing appended
+// (late nullptr: as long as it takes).
+STATUS enum status tmail_store_body_soon(struct tmail_store *s, str account, str folder, uint32_t uid,
+                                         struct buf *out, bool *found, bool *late, struct tmail_err *err);
 // Keeps a message whole: a downloaded one, or one at the next UID of a folder kept here alone. Its preview comes later
 // (tmail_store_set_preview): making one may lay out HTML.
 STATUS enum status tmail_store_keep_body(struct tmail_store *s, str account, str folder, uint32_t uid, str raw,

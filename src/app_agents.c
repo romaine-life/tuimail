@@ -1068,20 +1068,18 @@ static void agents_read(struct tmail_app *app, const struct tmail_agent_read_arg
     size_t max = agents_max_chars(args);
     struct buf raw;
     buf_init(&raw, app->a);
-    bool found = false;
     struct tmail_err err;
     struct buf why;
     buf_init(&why, app->a);
-    if (tmail_store_body(&app->store, buf_str(&app->accounts.items[key.account].id), buf_str(&key.folder), key.uid,
-                         &raw, &found, &err) == status_ok &&
-        found) {
+    const enum tmail_body_at at = tmail_app_body(app, key.account, buf_str(&key.folder), key.uid, false, &raw, &err);
+    if (at == tmail_body_here) {
         agents_render(app, &key, buf_str(&raw), max, reply);
         buf_drop(&key.folder);
-    } else if (app->demo) {
+    } else if (at != tmail_body_coming && app->demo) {
         tmail_agent_answer_error(reply, STR("This message's text isn't on this computer"));
         tmail_agent_reply_unref(reply);
         buf_drop(&key.folder);
-    } else if (!agents_download(app, &key, &why)) {
+    } else if (at != tmail_body_coming && !agents_download(app, &key, &why)) {
         tmail_agent_answer_error(reply, buf_str(&why));
         tmail_agent_reply_unref(reply);
         buf_drop(&key.folder);
@@ -1252,16 +1250,14 @@ static void agents_save(struct tmail_app *app, const struct tmail_agent_save_arg
     buf_drop(&dir);
     struct buf raw;
     buf_init(&raw, app->a);
-    bool found = false;
     struct tmail_err err;
     struct buf why;
     buf_init(&why, app->a);
-    if (tmail_store_body(&app->store, buf_str(&app->accounts.items[key.account].id), buf_str(&key.folder), key.uid,
-                         &raw, &found, &err) == status_ok &&
-        found) {
+    const enum tmail_body_at at = tmail_app_body(app, key.account, buf_str(&key.folder), key.uid, false, &raw, &err);
+    if (at == tmail_body_here) {
         agents_save_raw(app, buf_str(&raw), args->index, who, reply);
         buf_drop(&key.folder);
-    } else if (!agents_download(app, &key, &why)) {
+    } else if (at != tmail_body_coming && !agents_download(app, &key, &why)) {
         tmail_agent_answer_error(reply, buf_str(&why));
         tmail_agent_reply_unref(reply);
         buf_drop(&key.folder);
@@ -1675,17 +1671,15 @@ static void agents_unsubscribe(struct tmail_app *app, str who, const struct tmai
     for (size_t n = 0; n < keys->len; n++) {
         const struct tmail_key *key = &keys->items[n];
         str folder = buf_str(&key->folder);
-        bool found = false;
         struct tmail_err err;
         buf_clear(&raw);
         buf_clear(&why);
-        if (tmail_store_body(&app->store, buf_str(&app->accounts.items[key->account].id), folder, key->uid, &raw,
-                             &found, &err) == status_ok &&
-            found) {
+        const enum tmail_body_at at = tmail_app_body(app, key->account, folder, key->uid, false, &raw, &err);
+        if (at == tmail_body_here) {
             agents_unsubscribe_one(app, batch, n, key->account, buf_str(&raw));
-        } else if (app->demo) {
+        } else if (at != tmail_body_coming && app->demo) {
             agents_unsubscribe_done(app, batch, n, false, STR("This message's text isn't on this computer"));
-        } else if (agents_download(app, key, &why)) {
+        } else if (at == tmail_body_coming || agents_download(app, key, &why)) {
             u = agents_batch(app, batch);
             if (u != nullptr) {
                 u->results.items[n].downloading = true;

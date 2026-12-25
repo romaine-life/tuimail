@@ -1,8 +1,11 @@
 // app.rs's tests of the list, the reader, flags, tags and undo carried over: an app on the demo's
 // first account and mail, in memory, connecting nowhere.
 #include "../src/app.h"
+#include "../src/keys.h"
 
 #include <platform/test_waited.h>
+#include <retry.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -582,6 +585,83 @@ static void a_messages_files_are_saved_together(void) {
     tmail_app_drop(&app);
 }
 
+// The way from home: each ask takes slow_ms, or ends as its stop is used.
+static uint32_t slow_ms;
+static atomic_uint slow_asks;
+
+STATUS static enum status slow_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer,
+                                     struct error *err) {
+    (void)ctx;
+    atomic_fetch_add(&slow_asks, 1);
+    const uint64_t there = platform_timer_ms() + slow_ms;
+    while (platform_timer_ms() < there) {
+        if (stop != nullptr && retry_stopped(stop)) {
+            error_set(err, "it was stopped");
+            return status_failed;
+        }
+        platform_retry_pause_ms(2);
+    }
+    struct buf why;
+    buf_init(&why, alloc_heap());
+    const enum lang_answer_end end = lang_answer(alone.host, ask, answer, &why);
+    buf_drop(&why);
+    if (end != lang_answer_given) {
+        error_set(err, "no answer");
+        return status_failed;
+    }
+    return status_ok;
+}
+
+// A message with files over a slow way from home, whose parts take longer than the window may stand still: the window goes
+// on, the message opens once it is there, one he left for another isn't read on, and the app ends at once in the middle.
+static void a_big_message_is_read_beside_the_window(void) {
+    enum : size_t { PARTS = 8, SIZE = PARTS * TMAIL_BODY_PART };
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    CHECK(app.items.len > 2);
+    struct buf raw;
+    buf_init(&raw, app.a);
+    buf_put(&raw, STR("From: ann@example.org\r\nSubject: big\r\n\r\n"));
+    while (raw.len < SIZE) {
+        buf_put(&raw, STR("A line of the big message, and there are many of them in it.\r\n"));
+    }
+    raw.len = SIZE;
+    for (size_t i = 0; i < 2; i++) {
+        const struct tmail_message *m = &app.items.items[i].message;
+        struct tmail_err err;
+        CHECK(tmail_store_keep_body(&app.store, buf_str(&app.accounts.items[0].id), buf_str(&m->folder), m->uid,
+                                    buf_str(&raw), &err) == status_ok);
+    }
+    app.store.line = lang_line_to((struct lang_carrier){.carry = slow_carry});
+    slow_ms = 60; // eight parts: longer than the window reads a message itself
+    app.selected = 0;
+    tmail_app_open_selected(&app, false);
+    CHECK(app.reader != nullptr && !app.reader->has_raw && !app.reader->has_error && app.readings.len == 1);
+    wait_for_layout(&app);
+    CHECK(app.reader->has_raw && str_eq(buf_str(&app.reader->raw), buf_str(&raw)) && app.readings.len == 0);
+
+    app.selected = 1;
+    tmail_app_open_selected(&app, false);
+    CHECK(!app.reader->has_raw && app.readings.len == 1);
+    const uint32_t uid = app.items.items[2].message.uid;
+    app.selected = 2;
+    tmail_app_open_selected(&app, false);
+    const unsigned asked = atomic_load(&slow_asks);
+    wait_for_layout(&app);
+    for (int i = 0; i < 100 && app.readings.len > 0; i++) {
+        (void)tmail_app_wait_event(&app, 20);
+    }
+    CHECK(app.readings.len == 0 && app.reader->uid == uid && app.reader->has_raw && app.reader->raw.len < SIZE);
+    CHECK(atomic_load(&slow_asks) - asked < PARTS / 2);
+
+    app.selected = 1;
+    tmail_app_open_selected(&app, false);
+    CHECK(app.readings.len == 1);
+    buf_drop(&raw);
+    tmail_app_drop(&app);
+}
+
 int main(void) {
     delete_moves_to_trash_and_from_trash_asks_first();
     deleting_from_several_folders_asks_about_each_that_needs_it();
@@ -595,6 +675,7 @@ int main(void) {
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();
     an_app_that_ends_gives_a_waiting_sign_in_up();
     a_messages_files_are_saved_together();
+    a_big_message_is_read_beside_the_window();
     alone_end();
     return check_end("app_test");
 }

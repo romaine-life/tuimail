@@ -309,6 +309,7 @@ void tmail_app_event_free(struct tmail_app_event *e) {
     if (e->home != nullptr) {
         tmail_home_ask_free(e->home);
     }
+    tmail_app_reading_free(e->reading);
     if (e->terminal.items != nullptr) {
         ALLOC_DROP(e->terminal.a, e->terminal.items, e->terminal.cap);
     }
@@ -551,9 +552,14 @@ void tmail_app_confirm_close(struct tmail_app *app) {
 }
 
 void tmail_app_reader_close(struct tmail_app *app) {
+    tmail_app_bodies_left(app);
     struct tmail_app_reader *r = app->reader;
     if (r == nullptr) {
         return;
+    }
+    if (app->picker != nullptr &&
+        (app->picker->kind == tmail_picker_links || app->picker->kind == tmail_picker_attachments)) {
+        tmail_app_picker_close(app); // its lines are numbers of this message's
     }
     buf_drop(&r->folder);
     tmail_message_drop(&r->message);
@@ -697,6 +703,7 @@ void tmail_app_drop(struct tmail_app *app) {
     if (app->dealing != nullptr) {
         retry_stop_now(app->dealing); // as its
     }
+    tmail_app_bodies_stop(app);
     for (size_t i = 0; i < app->jobs.len; i++) {
         platform_thread_join(app->jobs.items[i].thread);
     }
@@ -1067,6 +1074,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
         job_join(app, e->job);
         tmail_app_on_sent(app, e);
         break;
+    case tmail_app_body_read:
+        job_join(app, e->job);
+        tmail_app_on_body_read(app, e);
+        break;
     case tmail_app_home:
         job_join(app, e->job);
         tmail_app_on_home(app, e->home);
@@ -1158,7 +1169,7 @@ void tmail_app_body_came(struct tmail_app *app, size_t i, str folder, uint32_t u
         buf_put(&r->raw, bytes);
         r->has_raw = true;
         tmail_app_render(app);
-    } else {
+    } else if (!r->has_raw) { // one he has open stays: it was asked for again for an agent
         buf_clear(&r->error);
         buf_put(&r->error, said);
         r->has_error = true;

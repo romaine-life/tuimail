@@ -530,6 +530,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_home,           // job: the mail asked for again (home), or why it still can't be (app_home.c)
     tmail_app_accounts,       // the accounts are here, or changed (tmail_accounts_await)
     tmail_app_signed_in,      // job: account (its id) signed in (ok: tokens, has_tokens) or why not (error)
+    tmail_app_body_read,      // job: a message's bytes (raw) read beside the window (reading), or why not (error; app_body.c)
 };
 // --- The commands (palette.c, palette.rs's COMMANDS) -----------------------------------------------
 
@@ -662,6 +663,7 @@ struct tmail_app_event {
     struct tmail_app_putting *put; // when kind is tmail_app_put
     struct tmail_app_dealing *deal; // when kind is tmail_app_dealt
     struct tmail_home_ask *home; // the event's
+    struct tmail_app_reading *reading; // when kind is tmail_app_body_read; the event's
 };
 // An event of kind, owning nothing more yet.
 void tmail_app_event_init(struct tmail_app_event *e, enum tmail_app_event_kind kind);
@@ -700,6 +702,14 @@ struct tmail_job {
 struct tmail_jobs {
     struct allocator *a;
     struct tmail_job *items;
+    size_t len;
+    size_t cap;
+};
+
+// The messages being read beside the window (app_body.c). Each is its thread's event's to free.
+struct tmail_app_readings {
+    struct allocator *a;
+    struct tmail_app_reading **items;
     size_t len;
     size_t cap;
 };
@@ -748,6 +758,7 @@ struct tmail_app {
     uint64_t list_tried;    // when it was asked last
     struct retry_stop *dealing;    // ends what is being done about one of E's list; nullptr: nothing is
     struct retry_stop *home_asked; // ends the ask for it under way, made again by itself (app_home.c); nullptr: none is
+    struct tmail_app_readings readings;
     // Of a start whose database couldn't be asked (away), once it can: what else it reads first, on the asking job, then
     // what it lays over the mail (entry.c), and what a run begins (run.c). Each may be nullptr.
     bool (*home_first)(struct tmail_store *store, str dir, struct tmail_err *err);
@@ -887,6 +898,8 @@ void tmail_app_search_archive(struct tmail_app *app, str query);
 void tmail_app_archive_found(struct tmail_app *app, str query, const struct tmail_founds *found);
 // An archived message, account's number message, opened in the reader as its own: to read, reply to and forward.
 void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message);
+// One of the archive's that was read beside the window (app_body.c): opened, or why not (bytes) said.
+void tmail_app_archived_came(struct tmail_app *app, size_t i, int64_t message, enum tmail_answer answer, str bytes);
 
 // The app is ending: a sign-in waiting in the browser gives up, so its thread can be joined; then
 // it's freed.
@@ -974,6 +987,25 @@ void tmail_app_follow_place(struct tmail_app *app);
 size_t tmail_app_send(struct tmail_app *app, size_t i, struct tmail_rec_asked *r);
 // Looks for new mail in folder, or in every folder of the account when it is empty.
 void tmail_app_check(struct tmail_app *app, size_t i, str folder);
+// --- A message's bytes (app_body.c) ---------------------------------------------------------------
+
+enum tmail_body_at : uint8_t {
+    tmail_body_here,   // they are in raw
+    tmail_body_coming, // more than comes soon: they are read beside the window, and tmail_app_body_came follows
+    tmail_body_none,   // home hasn't them
+    tmail_body_unread, // they can't be read now: err
+};
+// The bytes of message (i, folder, uid), appended to raw. opened: only for him to read, so what is still coming is left as
+// he opens another (tmail_app_bodies_left).
+enum tmail_body_at tmail_app_body(struct tmail_app *app, size_t i, str folder, uint32_t uid, bool opened,
+                                  struct buf *raw, struct tmail_err *err);
+void tmail_app_bodies_left(struct tmail_app *app);
+void tmail_app_bodies_stop(struct tmail_app *app); // the app ends: their threads do too
+void tmail_app_reading_free(struct tmail_app_reading *r); // nullptr: nothing
+// What the message he opened says when it can't be read; why follows.
+#define TMAIL_UNREAD_NOW "This message can't be read now (Enter tries again): "
+void tmail_app_on_body_read(struct tmail_app *app, struct tmail_app_event *e);
+
 // Asks for a message whose text isn't here yet: tmail_app_body_came follows. False with why on the status line.
 bool tmail_app_want_body(struct tmail_app *app, size_t i, str folder, uint32_t uid);
 // No search is in effect any more, here or on the servers; the list is the caller's to read again.

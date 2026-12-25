@@ -108,45 +108,21 @@ void tmail_app_search_archive(struct tmail_app *app, str query) {
     tmail_founds_drop(&found);
 }
 
-void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message) {
-    if (app->accounts.len == 0) {
-        return;
-    }
-    struct buf raw;
-    buf_init(&raw, app->a);
-    bool found = false;
-    struct tmail_err err;
-    if (message <= 0 || message > UINT32_MAX ||
-        tmail_store_body(&app->store, account, STR(TMAIL_ARCHIVE_FOLDER), (uint32_t)message, &raw, &found, &err) !=
-            status_ok) {
-        if (message > 0 && message <= UINT32_MAX) {
-            tmail_app_errorf(app, "The archive: %s", err.e.text);
-        } else {
-            tmail_app_error(app, STR("The archive has no such message"));
-        }
-        buf_drop(&raw);
-        return;
-    }
-    if (!found) {
-        tmail_app_error(app, STR("The archive has no such message"));
-        buf_drop(&raw);
-        return;
-    }
-    size_t index = 0;
-    (void)tmail_app_account_index(app, account, &index);
+// The archive's message, its bytes raw, opened to read.
+static void archive_open(struct tmail_app *app, size_t index, int64_t message, str raw) {
     tmail_app_reader_close(app);
     struct tmail_app_reader *r = ALLOC_ZEROED(app->a, struct tmail_app_reader, 1);
     r->account = index;
     buf_init(&r->folder, app->a);
     buf_put(&r->folder, STR(TMAIL_ARCHIVE_FOLDER));
     buf_init(&r->raw, app->a);
-    buf_put(&r->raw, buf_str(&raw));
+    buf_put(&r->raw, raw);
     r->has_raw = true;
     buf_init(&r->error, app->a);
     buf_init(&r->message.folder, app->a);
     buf_put(&r->message.folder, STR(TMAIL_ARCHIVE_FOLDER));
     buf_init(&r->message.preview, app->a);
-    tmail_summarize(buf_str(&raw), &r->message.summary, app->a);
+    tmail_summarize(raw, &r->message.summary, app->a);
     r->message.flags.seen = true;
     r->message.size = (uint32_t)(raw.len < UINT32_MAX ? raw.len : UINT32_MAX);
     r->has_archived = true;
@@ -155,6 +131,47 @@ void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message
     r->marked_read = true;
     app->reader = r;
     app->focus = tmail_focus_reader;
-    buf_drop(&raw);
     tmail_app_render(app);
+}
+
+void tmail_app_archived_came(struct tmail_app *app, size_t i, int64_t message, enum tmail_answer answer, str bytes) {
+    if (answer == tmail_answer_found) {
+        archive_open(app, i, message, bytes);
+    } else if (answer == tmail_answer_failed) {
+        tmail_app_errorf(app, "The archive: %.*s", (int)bytes.len, bytes.ptr);
+    } else {
+        tmail_app_error(app, STR("The archive has no such message"));
+    }
+}
+
+void tmail_app_read_archived(struct tmail_app *app, str account, int64_t message) {
+    if (app->accounts.len == 0) {
+        return;
+    }
+    size_t index = 0;
+    const bool here = tmail_app_account_index(app, account, &index);
+    const str folder = STR(TMAIL_ARCHIVE_FOLDER);
+    struct buf raw;
+    buf_init(&raw, app->a);
+    bool found = false;
+    struct tmail_err err;
+    enum tmail_body_at at = tmail_body_none;
+    if (message > 0 && message <= UINT32_MAX && here) {
+        at = tmail_app_body(app, index, folder, (uint32_t)message, true, &raw, &err);
+    } else if (message > 0 && message <= UINT32_MAX) { // of an account that isn't ix's any more
+        at = tmail_store_body(&app->store, account, folder, (uint32_t)message, &raw, &found, &err) != status_ok
+                 ? tmail_body_unread
+             : found ? tmail_body_here
+                     : tmail_body_none;
+    }
+    if (at == tmail_body_coming) {
+        tmail_app_info(app, STR("Reading the message…"));
+    } else {
+        tmail_app_archived_came(app, index, message,
+                                at == tmail_body_here     ? tmail_answer_found
+                                : at == tmail_body_unread ? tmail_answer_failed
+                                                          : tmail_answer_gone,
+                                at == tmail_body_unread ? str_from(err.e.text) : buf_str(&raw));
+    }
+    buf_drop(&raw);
 }

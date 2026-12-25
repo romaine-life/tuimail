@@ -442,15 +442,9 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     r->marked_read = item->message.flags.seen;
     app->reader = r;
     size_t account = item->account;
-    str id = buf_str(&app->accounts.items[account].id);
-    bool found = false;
     struct tmail_err err;
-    bool asked = tmail_store_body(&app->store, id, buf_str(&r->folder), r->uid, &r->raw, &found, &err) == status_ok;
-    if (!asked) {
-        found = false;
-        buf_clear(&r->raw);
-    }
-    r->has_raw = found;
+    const enum tmail_body_at at = tmail_app_body(app, account, buf_str(&r->folder), r->uid, true, &r->raw, &err);
+    r->has_raw = at == tmail_body_here;
     if (enter) {
         app->focus = tmail_focus_reader;
         tmail_app_mark_reader_read(app);
@@ -458,10 +452,12 @@ void tmail_app_open_selected(struct tmail_app *app, bool enter) {
     r = app->reader;
     if (r->has_raw) {
         tmail_app_render(app);
-    } else if (!asked) {
-        buf_put(&r->error, STR("This message can't be read now (Enter tries again): "));
+    } else if (at == tmail_body_unread) {
+        buf_put(&r->error, STR(TMAIL_UNREAD_NOW));
         tmail_one_line(tmail_err_text(&err), 300, &r->error);
         r->has_error = true;
+    } else if (at == tmail_body_coming) {
+        return; // tmail_app_body_came
     } else if (app->demo) {
         buf_put(&r->error, STR("This message's text isn't on this computer"));
         r->has_error = true;

@@ -781,10 +781,16 @@ STATUS enum status tmail_store_remove(struct tmail_store *s, str account, str fo
 
 // ---- bodies -------------------------------------------------------------------------------------
 
+// How long the window's thread reads a message's parts itself: at home some MB come in that time. The rest of a message
+// with files is not waited for: it is read beside the window then, from its first part on.
+#define STORE_SOON_MS 250U
+
+// The message key names, from all its parts. late: only while they come soon; past that nothing is given and *late set.
 STATUS static enum status store_whole(const struct lang_line *line, struct retry_stop *stop, str key, struct buf *out,
-                                      bool *found, struct error *err) {
+                                      bool *found, bool *late, struct error *err) {
     *found = false;
     size_t start = out->len;
+    const uint64_t began = platform_timer_ms();
     struct tmail_rec_body_read_ask ask = {.key = key};
     enum status st = status_ok;
     for (bool more = true; st == status_ok && more; ask.part++) {
@@ -799,6 +805,10 @@ STATUS static enum status store_whole(const struct lang_line *line, struct retry
             // The parts' bytes when they come to its size and hash: one half-written is none.
             str all = str_slice(buf_str(out), start, out->len - start);
             *found = got.parts == 0 || (!more && all.len == got.size && tmail_hash(TMAIL_HASH_START, all) == got.hash);
+            if (more && late != nullptr && platform_timer_ms() - began > STORE_SOON_MS) {
+                *late = true;
+                more = false;
+            }
         }
         store_end(&q);
     }
@@ -810,23 +820,29 @@ STATUS static enum status store_whole(const struct lang_line *line, struct retry
 }
 
 enum status tmail_line_body(const struct lang_line *line, str key, struct buf *out, bool *found, struct error *err) {
-    return store_whole(line, nullptr, key, out, found, err);
+    return store_whole(line, nullptr, key, out, found, nullptr, err);
 }
 
-STATUS static enum status store_body(struct tmail_store *s, str key, struct buf *out, bool *found, struct error *err) {
+STATUS static enum status store_body(struct tmail_store *s, str key, struct buf *out, bool *found, bool *late,
+                                     struct error *err) {
     struct store_waiting w;
     enum status st = store_wait(s, &w, err);
-    return st == status_ok ? store_waited(s, store_whole(&s->line, w.stop, key, out, found, err), err) : st;
+    return st == status_ok ? store_waited(s, store_whole(&s->line, w.stop, key, out, found, late, err), err) : st;
 }
 
 STATUS enum status tmail_store_body(struct tmail_store *s, str account, str folder, uint32_t uid, struct buf *out,
                                     bool *found, struct tmail_err *err) {
+    return tmail_store_body_soon(s, account, folder, uid, out, found, nullptr, err);
+}
+
+STATUS enum status tmail_store_body_soon(struct tmail_store *s, str account, str folder, uint32_t uid,
+                                         struct buf *out, bool *found, bool *late, struct tmail_err *err) {
     struct buf key;
     buf_init(&key, alloc_heap());
     tmail_key(&key, account, &folder, &uid);
     struct error e;
-    enum status st = store_body(s, buf_str(&key), out, found, &e);
-    if (st == status_ok && !*found && !str_eq(folder, STR(TMAIL_ARCHIVE_FOLDER))) {
+    enum status st = store_body(s, buf_str(&key), out, found, late, &e);
+    if (st == status_ok && !*found && (late == nullptr || !*late) && !str_eq(folder, STR(TMAIL_ARCHIVE_FOLDER))) {
         // The archive has it, when it was fetched for that.
         struct store_asking q;
         store_begin(&q);
@@ -837,7 +853,7 @@ STATUS enum status tmail_store_body(struct tmail_store *s, str account, str fold
         store_end(&q);
         if (number != 0) {
             tmail_key(&key, account, &STR(TMAIL_ARCHIVE_FOLDER), &number);
-            st = store_body(s, buf_str(&key), out, found, &e);
+            st = store_body(s, buf_str(&key), out, found, late, &e);
         }
     }
     buf_drop(&key);

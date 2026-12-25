@@ -904,15 +904,15 @@ static void asks_ended(struct tmail_app *app, const struct asks_mine *m, const s
     case asks_body: {
         struct buf raw;
         buf_init(&raw, app->a);
-        bool found = false;
         struct tmail_err err;
-        if (failed == nullptr &&
-            tmail_store_body(&app->store, account, folder, m->uid, &raw, &found, &err) != status_ok) {
+        const enum tmail_body_at at =
+            failed == nullptr ? tmail_app_body(app, m->account, folder, m->uid, false, &raw, &err) : tmail_body_none;
+        if (at == tmail_body_unread) {
             tmail_app_body_came(app, m->account, folder, m->uid, tmail_answer_failed, tmail_err_text(&err));
-        } else {
-            enum tmail_answer answer = failed != nullptr ? tmail_answer_failed
-                                       : found           ? tmail_answer_found
-                                                         : tmail_answer_gone;
+        } else if (at != tmail_body_coming) {
+            enum tmail_answer answer = failed != nullptr       ? tmail_answer_failed
+                                       : at == tmail_body_here ? tmail_answer_found
+                                                               : tmail_answer_gone;
             tmail_app_body_came(app, m->account, folder, m->uid, answer, failed != nullptr ? why : buf_str(&raw));
         }
         buf_drop(&raw);
