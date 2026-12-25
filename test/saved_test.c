@@ -326,6 +326,57 @@ static void save_path(struct buf *path) {
     if (platform_file_exists(buf_str(path))) (void)platform_file_remove(buf_str(path), &err);
 }
 
+static struct buf late_save;
+
+static void late_back(struct tmail_app *app) {
+    struct error err;
+    CHECK(tmail_saved_open(app, buf_str(&late_save), &err) == status_ok);
+}
+
+static void late_accounts(struct tmail_app *app) {
+    struct tmail_accounts accounts = {0};
+    tmail_demo_accounts(&accounts, app->a);
+    (void)tmail_app_add_account(app, &accounts.items[0]);
+    tmail_accounts_drop(&accounts);
+}
+
+// A start whose accounts aren't here yet, as a PC's first is: what was saved, a message half written above all, isn't
+// written over meanwhile, and is there once they come.
+static void a_message_half_written_waits_for_accounts_that_come_late(void) {
+    save_path(&late_save);
+    struct tmail_app app;
+    app_new(&app);
+    late_back(&app);
+    somewhere(&app);
+    tmail_saved_checkpoint(&app);
+    struct buf was;
+    encoded(&app, &was);
+    struct allocator *a = app.a;
+    tmail_app_drop(&app);
+
+    struct tmail_store store = {.line = mail.line};
+    struct tmail_settings settings;
+    tmail_settings_init(&settings, a);
+    tmail_app_init(&app, a, &store, &settings, nullptr, 0, false, nullptr, true);
+    app.home_accounts = late_accounts;
+    app.home_back = late_back;
+    tmail_saved_checkpoint(&app); // as the run does at every turn
+    struct tmail_app_event *e = ALLOC_ZEROED(alloc_heap(), struct tmail_app_event, 1);
+    tmail_app_event_init(e, tmail_app_accounts);
+    tmail_app_on_event(&app, e);
+    tmail_saved_checkpoint(&app);
+    CHECK(app.accounts.len == 1 && app.composer != nullptr);
+    struct buf is;
+    encoded(&app, &is);
+    CHECK(str_eq(buf_str(&was), buf_str(&is)));
+    buf_drop(&was);
+    buf_drop(&is);
+    tmail_app_drop(&app);
+    struct error err;
+    (void)platform_file_remove(buf_str(&late_save), &err);
+    buf_drop(&late_save);
+}
+
 // The settings: the declared defaults until one is changed on the settings tab, which the save keeps
 // (only that one) and the next start reads back.
 static void a_setting_changed_is_kept(void) {
@@ -758,6 +809,7 @@ int main(void) {
     buf_drop(&account);
     tmail_accounts_drop(&accounts);
     where_you_were_comes_back();
+    a_message_half_written_waits_for_accounts_that_come_late();
     if (SAVED_NIGHT) {
         the_kit();
         what_is_gone_falls_back();

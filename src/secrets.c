@@ -51,6 +51,37 @@ bool tmail_accounts_here(void) {
     return secrets_has(tmail_secret_accounts, &version);
 }
 
+static struct {
+    struct platform_mutex lock; // held while told, so that nobody is being told once none waits
+    bool watching;              // ix/secrets tells for ix's life, so it is asked once
+    void (*came)(void *ctx);
+    void *ctx;
+} secrets_awaited = {.lock = PLATFORM_MUTEX_INIT};
+
+static void secrets_accounts_changed(void *ctx, const struct secrets_change *change) {
+    (void)ctx;
+    if (!str_eq(change->name, tmail_secret_accounts.name)) {
+        return;
+    }
+    platform_mutex_lock(&secrets_awaited.lock);
+    if (secrets_awaited.came != nullptr) {
+        secrets_awaited.came(secrets_awaited.ctx);
+    }
+    platform_mutex_unlock(&secrets_awaited.lock);
+}
+
+void tmail_accounts_await(void (*came)(void *ctx), void *ctx) {
+    platform_mutex_lock(&secrets_awaited.lock);
+    secrets_awaited.came = came;
+    secrets_awaited.ctx = ctx;
+    const bool watch = came != nullptr && !secrets_awaited.watching;
+    secrets_awaited.watching = secrets_awaited.watching || watch;
+    platform_mutex_unlock(&secrets_awaited.lock);
+    if (watch) {
+        secrets_watch_app(tmail_secrets, secrets_accounts_changed, nullptr);
+    }
+}
+
 // Whether there is one. Home gives a PC an app's secrets only once the app has used one there, and a moment later, one
 // after the other: a sign-in that isn't here yet is asked of home. It waits for home, so never on the window's thread.
 static bool secrets_token_kept(str id) {
