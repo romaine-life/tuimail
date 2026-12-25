@@ -303,7 +303,7 @@ STATUS enum status tmail_store_import(struct tmail_store *s, str path, struct tm
     };
     for (size_t t = 0; im->result == status_ok && t < sizeof tables / sizeof tables[0]; t++) {
         bool found = false;
-        if (tmail_old_db_rows(db, str_from(tables[t].table), tables[t].row, im, &found, err) != status_ok) {
+        if (tmail_old_db_rows(db, str_from(tables[t].table), TMAIL_OLD_ALL, tables[t].row, im, &found, err) != status_ok) {
             im->result = status_failed;
         }
         (void)import_flush(im);

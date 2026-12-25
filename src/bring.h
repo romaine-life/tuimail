@@ -28,14 +28,28 @@ STATUS enum status tmail_bring_bodies(const struct lang_line *line, const struct
                                       size_t *put, struct error *err);
 // What tmail_born does, over line.
 STATUS enum status tmail_born_over(const struct lang_line *line, str born, size_t *brought, struct error *err);
-// The archive of tuimail's session, put from the copy of its store at path, sealed with key (session.c), telling say how
-// far it is; what was read of it and how many messages' records were new here (a record an account).
+// Records of one of the archive's types, as a birth's file or the old session's store has them, put as tmail_bring or
+// tmail_bring_bodies does; those that are in aren't sent. The messages first, which say what the rest is of, and a body
+// last. keyed is left in another order.
+STATUS enum status tmail_bring_archived(const struct lang_line *line, str type, struct tmail_rec_keyed *keyed, size_t count,
+                                        size_t *put, struct error *err);
+// The archive of tuimail's old session, put from the copy of its store at path, sealed with key (session.c; nullptr: the
+// one ix's secrets have). Beside the copy it is written how far it is in (session.db-taken): it goes on from there.
 struct tmail_session_brought {
+    // Of the copy, those of the tries before too: messages read, bulk mail, those in no account, those for the archive,
+    // and how many messages' records were new here (one an account).
     size_t read, bulk, unplaced, kept, put;
-    bool logged; // its write-ahead log was beside it
+    bool logged;  // its write-ahead log was beside it
+    bool before;  // all of it was in already
+    bool refused; // it failed by the copy itself, which another try won't mend: another key's, or not whole
 };
-STATUS enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t key[static 32],
-                                       void (*say)(str text), struct tmail_session_brought *out, struct error *err);
+STATUS enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t *key,
+                                       struct tmail_session_brought *out, struct error *err);
+// The same from a copy laid for ix's start: dir, beside a birth's born, has session.db, and its session.db-wal when it
+// has one, put there both at once. ix.log says what came of it. The copy stays, as the sign-ins are in it too; one that
+// is refused is moved to <dir>-refused. ok when none is laid; else it is to be run again.
+#define TMAIL_SESSION_LAID "mail-session"
+STATUS enum status tmail_session_laid(const struct lang_line *line, str dir, const uint8_t *key, struct error *err);
 // Whether what lay on the house's log is in (brought.c), and that it is, once all of it was put: kept in the database.
 STATUS enum status tmail_brought_done(const struct lang_line *line, bool *done, struct error *err);
 STATUS enum status tmail_brought_say(const struct lang_line *line, struct error *err);

@@ -251,32 +251,32 @@ struct born_file {
     size_t put;
 };
 
+enum status tmail_bring_archived(const struct lang_line *line, str type, struct tmail_rec_keyed *keyed, size_t count,
+                                 size_t *put, struct error *err) {
+    if (str_eq(type, STR(WAD_BORN_TUIMAIL_BODY)) || count == 0) {
+        return tmail_bring_bodies(line, keyed, count, put, err);
+    }
+    // Those that are in aren't sent again: a load run again goes past them fast.
+    bool *there = ALLOC_ZEROED(alloc_heap(), bool, count);
+    size_t missing = 0;
+    enum status st = tmail_bring_there(line, type, keyed, count, there, err);
+    for (size_t i = 0; st == status_ok && i < count; i++) {
+        if (!there[i]) {
+            keyed[missing++] = keyed[i];
+        }
+    }
+    ALLOC_DROP(alloc_heap(), there, count);
+    return st == status_ok ? tmail_bring(line, type, keyed, missing, put, err) : st;
+}
+
 STATUS static enum status born_put(void *ctx, const struct wad_born_record *records, size_t count,
                                    struct error *err) {
     struct born_file *f = ctx;
-    if (count == 0) {
-        return status_ok;
-    }
     struct tmail_rec_keyed *keyed = ALLOC(alloc_heap(), struct tmail_rec_keyed, count);
-    bool *there = ALLOC_ZEROED(alloc_heap(), bool, count);
     for (size_t i = 0; i < count; i++) {
         keyed[i] = (struct tmail_rec_keyed){.key = records[i].key, .bytes = records[i].bytes};
     }
-    enum status st = status_ok;
-    if (str_eq(f->type, STR(WAD_BORN_TUIMAIL_BODY))) {
-        st = tmail_bring_bodies(f->line, keyed, count, &f->put, err);
-    } else {
-        // Those that are in aren't sent again: a load run again goes past them fast.
-        size_t missing = 0;
-        st = tmail_bring_there(f->line, f->type, keyed, count, there, err);
-        for (size_t i = 0; st == status_ok && i < count; i++) {
-            if (!there[i]) {
-                keyed[missing++] = keyed[i];
-            }
-        }
-        st = st == status_ok ? tmail_bring(f->line, f->type, keyed, missing, &f->put, err) : st;
-    }
-    ALLOC_DROP(alloc_heap(), there, count);
+    enum status st = tmail_bring_archived(f->line, f->type, keyed, count, &f->put, err);
     ALLOC_DROP(alloc_heap(), keyed, count);
     return st;
 }
@@ -300,5 +300,11 @@ enum status tmail_born_over(const struct lang_line *line, str born, size_t *brou
 
 enum status tmail_born(str born, size_t *brought, struct error *err) {
     const struct lang_line line = tmail_line();
-    return tmail_born_over(&line, born, brought, err);
+    struct buf laid;
+    buf_init(&laid, alloc_heap());
+    platform_path_join(&laid, platform_path_parent(born), STR(TMAIL_SESSION_LAID));
+    enum status st = tmail_born_over(&line, born, brought, err);
+    st = st == status_ok ? tmail_session_laid(&line, buf_str(&laid), nullptr, err) : st;
+    buf_drop(&laid);
+    return st;
 }

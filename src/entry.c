@@ -2,11 +2,9 @@
 // itself. main.c is this repo's program; in the world the tuimail role calls tmail_main.
 #include "app.h"
 
-#include <mbedtls/platform_util.h>
 #include <one_copy.h>
 #include <stdatomic.h>
 
-#include "bring.h"
 #include "language.h"
 #include "platform/file.h"
 #include "platform/tty.h"
@@ -67,9 +65,6 @@ bool tmail_entry_parse(const str *args, size_t n, enum tmail_entry *out, struct 
         if (n >= 2) {
             bad = 1;
         }
-    } else if (str_eq(first, STR("archive")) && n >= 2) {
-        *out = tmail_entry_archive;
-        bad = n > 2 ? 2 : n;
     } else if (str_eq(first, STR("-h")) || str_eq(first, STR("--help"))) {
         *out = tmail_entry_help;
     } else if (str_eq(first, STR("-V")) || str_eq(first, STR("--version"))) {
@@ -96,7 +91,6 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "\n"
                      "Usage: tuimail [-h | --help] [-V | --version] [--check]\n"
                      "       tuimail release-ready\n"
-                     "       tuimail archive <a copy of the old session's session.db>\n"
                      "\n"
                      "Inside the app, ? lists the keys and q quits. Accounts are ix's\n"
                      "secret home/tuimail/accounts (an accounts.toml's text); --check says what\n"
@@ -111,10 +105,6 @@ void tmail_help_text(str data_dir, struct buf *out) {
                      "tuimail release-ready tells the tuimail you have open that a new release\n"
                      "is installed: it restarts onto it once nothing is being written or on\n"
                      "its way and its window isn't the one in front. The installer runs it.\n"
-                     "\n"
-                     "tuimail archive puts the mail your old session kept, but its bulk mail,\n"
-                     "in the archive here. It only reads the copy, and what is here already\n"
-                     "stays as it is, so it can be run again.\n"
                      "\n"
                      "Sign-ins are kept by ix's secrets, the same on each PC, and the\n"
                      "settings changed with ? in tuimail's save. A cache of your mail is\n"
@@ -215,35 +205,6 @@ void tmail_check_text(str data_dir, const struct tmail_account *accounts, size_t
     for (size_t i = 0; i < warnings->len; i++) {
         buf_format(out, "warning      %.*s\n", (int)warnings->items[i].len, warnings->items[i].ptr);
     }
-}
-
-// The old session's archive, from a copy of its store (session.c).
-static int run_archive(str path) {
-    uint8_t key[TMAIL_SESSION_KEY];
-    struct tmail_session_brought got = {0};
-    struct error err;
-    enum status s = tmail_session_key(key, &err);
-    if (s == status_ok) {
-        const struct lang_line line = tmail_line();
-        s = tmail_session_bring(&line, path, key, print, &got, &err);
-    }
-    mbedtls_platform_zeroize(key, sizeof key);
-    struct buf said;
-    buf_init(&said, alloc_heap());
-    buf_format(&said,
-               "%zu messages read: %zu for the archive (%zu records new here, one for each account a message is in), "
-               "%zu bulk mail and %zu in no account left in the store; %s\n",
-               got.read, got.kept, got.put, got.bulk, got.unplaced,
-               got.logged ? "with its log" : "no log (session.db-wal) was beside it");
-    if (got.read > 0) {
-        print(buf_str(&said));
-    }
-    buf_drop(&said);
-    if (s != status_ok) {
-        print_error(str_from(err.text));
-        return 1;
-    }
-    return 0;
 }
 
 // The commands that never take the terminal: help, the version and release-ready.
@@ -528,9 +489,6 @@ int tmail_main(const str *args, size_t count) {
         break;
     case tmail_entry_check:
         code = start(true);
-        break;
-    case tmail_entry_archive:
-        code = run_archive(args[1]);
         break;
     case tmail_entry_help:
     case tmail_entry_version:

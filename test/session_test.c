@@ -1,5 +1,5 @@
-// The mail tuimail's old session kept comes in whole from a copy of its sealed store, and what can't be opened is
-// refused, never read wrong. test/session_store is a made-up store, copied while it was open, sealed as SQLCipher 4
+// The mail tuimail's old session kept comes in whole from a copy of its sealed store, laid for ix's start, and what can't
+// be opened is refused, never read wrong. test/session_store is a made-up store, copied while it was open, sealed as SQLCipher 4
 // does with the key 01 02 .. 20: 70 letters (session_letter); 2 is bulk mail, 3 is in no account, 1 in two accounts, and
 // 6 and that 1 left INBOX are in its log alone.
 #include <platform/file.h>
@@ -28,13 +28,70 @@ static void session_letter(uint32_t i, struct buf *raw) {
     }
 }
 
-static void said(str text) {
-    (void)text;
-}
-
 static void put_file(str path, const unsigned char *bytes, size_t len) {
     struct error err;
     CHECK(platform_file_write(path, (str){(const char *)bytes, len}, &err) == status_ok);
+}
+
+// The copy laid at dir for ix's start, its log beside it.
+static void lay(str dir, const unsigned char *db, size_t len) {
+    struct error err;
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    CHECK(platform_dir_create_all(dir, &err) == status_ok);
+    platform_path_join(&path, dir, STR("session.db"));
+    put_file(buf_str(&path), db, len);
+    buf_put(&path, STR("-wal"));
+    put_file(buf_str(&path), session_log, sizeof session_log);
+    buf_drop(&path);
+}
+
+// A house that goes away after so many asks.
+static size_t asks_left;
+
+STATUS static enum status asks_carry(void *ctx, str ask, struct retry_stop *stop, struct buf *answer, struct error *err) {
+    (void)ctx, (void)stop;
+    struct buf why;
+    buf_init(&why, alloc_heap());
+    const bool given = asks_left > 0 && lang_answer(alone.host, ask, answer, &why) == lang_answer_given;
+    asks_left -= asks_left > 0 ? 1 : 0;
+    buf_drop(&why);
+    if (!given) {
+        error_set(err, "home went away");
+    }
+    return given ? status_ok : status_failed;
+}
+
+// A copy laid for ix's start, home gone at each ask in turn: it goes on until all is in, and isn't read again. One that
+// can't be read is moved aside, not tried for ever.
+static void laid_for_a_start(const uint8_t key[static 32], const unsigned char *torn) {
+    struct buf dir, aside, path;
+    buf_init(&dir, alloc_heap());
+    platform_path_join(&dir, buf_str(&alone.own), STR(TMAIL_SESSION_LAID));
+    buf_init(&aside, alloc_heap());
+    buf_format(&aside, "%.*s-refused", (int)dir.len, dir.ptr);
+    buf_init(&path, alloc_heap());
+    platform_path_join(&path, buf_str(&dir), STR("session.db"));
+    struct lang_told told = LANG_TOLD_INIT;
+    const struct lang_line line = lang_line_to((struct lang_carrier){.carry = asks_carry, .told = &told});
+    struct error err;
+    CHECK(tmail_session_laid(&line, buf_str(&dir), key, &err) == status_ok); // none is laid
+    lay(buf_str(&dir), session_db, sizeof session_db);
+    size_t tries = 0;
+    for (asks_left = 0; tmail_session_laid(&line, buf_str(&dir), key, &err) != status_ok; asks_left = ++tries) {
+        CHECK(tries < 100 && platform_is_file(buf_str(&path)));
+    }
+    struct tmail_session_brought got;
+    CHECK(tries > 1 && tmail_session_bring(&line, buf_str(&path), key, &got, &err) == status_ok && got.before);
+    CHECK(got.read == SESSION_LETTERS && got.kept == SESSION_LETTERS - 2);
+    CHECK(platform_dir_remove_all(buf_str(&dir), &err) == status_ok);
+    lay(buf_str(&dir), torn, sizeof session_db);
+    asks_left = 100;
+    CHECK(tmail_session_laid(&line, buf_str(&dir), key, &err) == status_ok);
+    CHECK(!platform_is_dir(buf_str(&dir)) && platform_is_dir(buf_str(&aside)));
+    buf_drop(&path);
+    buf_drop(&aside);
+    buf_drop(&dir);
 }
 
 TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
@@ -57,7 +114,7 @@ TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
 
     // Another key opens nothing.
     key[31] ^= 1U;
-    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, said, &got, &err) == status_failed && got.read == 0);
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_failed && got.read == 0);
     key[31] ^= 1U;
 
     // A log that isn't whole isn't passed over.
@@ -65,14 +122,16 @@ TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
     memcpy(bent, session_log, sizeof bent);
     bent[17] ^= 1U;
     put_file(buf_str(&log), bent, sizeof bent);
-    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, said, &got, &err) == status_failed && got.read == 0);
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_failed && got.read == 0);
     put_file(buf_str(&log), session_log, sizeof session_log);
 
-    // Whole, and a second time nothing more.
-    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, said, &got, &err) == status_ok);
+    // Whole, from a copy laid for ix's start, and a second time nothing more.
+    unsigned char *torn = ALLOC(alloc_heap(), unsigned char, sizeof session_db);
+    memcpy(torn, session_db, sizeof session_db);
+    torn[sizeof session_db / 2] ^= 1U;
+    laid_for_a_start(key, torn);
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_ok && got.put == 0 && !got.refused);
     CHECK(got.read == SESSION_LETTERS && got.bulk == 1 && got.unplaced == 1 && got.kept == SESSION_LETTERS - 2 && got.logged);
-    CHECK(got.put == SESSION_LETTERS - 1);
-    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, said, &got, &err) == status_ok && got.put == 0);
     for (uint32_t i = 1; i <= SESSION_LETTERS; i++) {
         struct buf want, is;
         buf_init(&want, alloc_heap());
@@ -100,11 +159,11 @@ TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
 
     // A copy with one byte changed is refused where it is.
     CHECK(platform_file_remove(buf_str(&log), &err) == status_ok);
-    unsigned char *torn = ALLOC(alloc_heap(), unsigned char, sizeof session_db);
-    memcpy(torn, session_db, sizeof session_db);
-    torn[sizeof session_db / 2] ^= 1U;
+    buf_clear(&log);
+    buf_format(&log, "%.*s-taken", (int)path.len, path.ptr); // what says it is in
+    CHECK(platform_file_remove(buf_str(&log), &err) == status_ok);
     put_file(buf_str(&path), torn, sizeof session_db);
-    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, said, &got, &err) == status_failed);
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_failed);
     ALLOC_DROP(alloc_heap(), torn, sizeof session_db);
     buf_drop(&path);
     buf_drop(&log);

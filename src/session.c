@@ -1,21 +1,33 @@
 // The mail archive of tuimail's session (romaine-life/tuimail's `session`, on the home cluster), brought into tuimail's
-// own from a copy of its store, session.db: `tuimail archive <the copy>`. The copy is only read, by old_db.c, each page
-// checked and opened with the session's key. What it holds of a message becomes the records its archive folder keeps
-// (tmail.h, TMAIL_ARCHIVE_FOLDER), as genesis's wad made them: the UID is the session's own number of the message, and
-// one record an account it was in, with its places there. Bulk mail stays in the store (tmail_bulk). A record that is
-// there already is left as it is, so a bringing cut off anywhere is run again from the start.
+// own from a copy of its store, session.db, laid for ix's start to take in (tmail_session_laid). The copy is only read,
+// by old_db.c, each page checked and opened with the session's key. What it holds of a message becomes the records its
+// archive folder keeps (tmail.h, TMAIL_ARCHIVE_FOLDER), as genesis's wad made them: the UID is the session's own number
+// of the message, and one record an account it was in, with its places there. Bulk mail stays in the store (tmail_bulk).
+// A record that is there already is left as it is. Beside the copy it is written how far that is in, so what is cut off
+// anywhere goes on from there at the next start, and what is all in isn't read again.
 #include <stdlib.h>
 #include <string.h>
 
+#include <mbedtls/platform_util.h>
 #include <platform/core.h>
 #include <platform/file.h>
+#include <wad_born.h>
 
 #include "decl.h"
 #include "keys.h"
 #include "store.h"
 
-// What is put at once at most, about: a message's body is copied until then. And how often it says how far it is.
+// What is put at once at most, about: a message's body is copied until then. And how often ix.log says how far it is.
 enum : size_t { SESSION_PUTS = 64, SESSION_BYTES = (size_t)4 << 20U, SESSION_SAY_EVERY = 5000 };
+
+// How far a copy is in, beside it as session.db-taken, written once what it says is in. Of that copy alone.
+struct session_mark {
+    uint8_t salt[16]; // the copy's first bytes, its own
+    uint64_t length;
+    int64_t last;  // the number of the last message seen to
+    uint64_t all;  // 1: that is every one
+    uint64_t read, bulk, unplaced, kept, put;
+};
 
 struct session_place {
     int64_t message;
@@ -32,10 +44,13 @@ struct session_records {
 
 struct session {
     const struct lang_line *line;
+    str path;
+    struct session_mark mark; // written
+    int64_t last;             // the last message gathered
     struct tmail_session_brought *out;
-    void (*say)(str text);
     struct error *err;
     enum status st;
+    bool away; // it failed as home couldn't be asked, not by the copy
     struct tmail_bufs names; // accounts and folders, each once
     struct {
         struct allocator *a;
@@ -79,6 +94,9 @@ static bool session_place(void *ctx, int64_t rowid, const struct tmail_old_value
     if (n < 7 || !is_text(&c[0]) || !is_text(&c[1]) || !is_u32(&c[2]) || !is_u32(&c[3]) || c[4].kind != tmail_old_int ||
         c[5].kind != tmail_old_int || (c[6].kind != tmail_old_null && (c[6].kind != tmail_old_int || c[6].i == 0))) {
         return session_not(s, "a row of archive_places that isn't a message's place");
+    }
+    if (c[4].i <= s->mark.last) { // that message was seen to before
+        return true;
     }
     struct session_place *p = DECL_PUSH(s->places, alloc_heap());
     *p = (struct session_place){.message = c[4].i,
@@ -128,22 +146,66 @@ static void session_sender(struct allocator *a, str shown, struct tmail_rec_mess
     m->from_name = name;
 }
 
+// The mark beside the copy at path: nothing said in it when there is none, or it is another copy's.
+static struct session_mark session_marked(str path) {
+    struct session_mark of = {}, there = {};
+    struct platform_file file;
+    struct error err;
+    size_t got = 0;
+    if (platform_file_open(path, platform_open_read, &file, &err) == status_ok) {
+        if (platform_file_length(file, &of.length, &err) != status_ok ||
+            platform_file_read_some(file, of.salt, sizeof of.salt, &got, &err) != status_ok) {
+            of = (struct session_mark){};
+        }
+        platform_file_close(&file);
+    }
+    struct buf beside, bytes;
+    buf_init(&beside, alloc_heap());
+    buf_init(&bytes, alloc_heap());
+    buf_format(&beside, "%.*s-taken", (int)path.len, path.ptr);
+    if (platform_file_read(buf_str(&beside), &bytes, &err) == status_ok && bytes.len == sizeof there) {
+        memcpy(&there, bytes.ptr, sizeof there);
+    }
+    buf_drop(&bytes);
+    buf_drop(&beside);
+    return there.length == of.length && memcmp(there.salt, of.salt, sizeof of.salt) == 0 ? there : of;
+}
+
+// What is in now, all of it when all. One that isn't written costs time alone: the next start goes on from the one before.
+static void session_mark(struct session *s, bool all) {
+    const struct tmail_session_brought *b = s->out;
+    struct session_mark *m = &s->mark;
+    m->last = s->last;
+    m->all = all ? 1 : 0;
+    m->read = b->read, m->bulk = b->bulk, m->unplaced = b->unplaced, m->kept = b->kept, m->put = b->put;
+    struct buf beside;
+    struct error err;
+    buf_init(&beside, alloc_heap());
+    buf_format(&beside, "%.*s-taken", (int)s->path.len, s->path.ptr);
+    (void)platform_file_replace_unsynced(buf_str(&beside), (str){(const char *)m, sizeof *m}, &err);
+    buf_drop(&beside);
+}
+
 static bool session_flush(struct session *s) {
-    size_t parts = 0;
-    if (s->st == status_ok) {
-        s->st = tmail_bring(s->line, STR("tuimail.body-part"), s->parts.items, s->parts.len, &parts, s->err);
-    }
-    if (s->st == status_ok) {
-        s->st = tmail_bring(s->line, STR("tuimail.message"), s->messages.items, s->messages.len, &s->out->put, s->err);
-    }
-    size_t bodies = 0;
-    if (s->st == status_ok) { // last: with its words, from its parts, into its message's record
-        s->st = tmail_bring_bodies(s->line, s->bodies.items, s->bodies.len, &bodies, s->err);
+    size_t more = 0;
+    const struct {
+        const char *type;
+        const struct session_records *of;
+        size_t *put;
+    } in[] = {{WAD_BORN_TUIMAIL_MESSAGE, &s->messages, &s->out->put},
+              {WAD_BORN_TUIMAIL_BODY_PART, &s->parts, &more},
+              {WAD_BORN_TUIMAIL_BODY, &s->bodies, &more}};
+    for (size_t i = 0; s->st == status_ok && i < sizeof in / sizeof in[0]; i++) {
+        s->st = tmail_bring_archived(s->line, str_from(in[i].type), in[i].of->items, in[i].of->len, in[i].put, s->err);
+        s->away = s->st != status_ok;
     }
     alloc_arena_finish(&s->arena);
     alloc_arena_init(&s->arena, alloc_heap());
     s->messages = s->bodies = s->parts = (struct session_records){.a = &s->arena.allocator};
     s->bytes = 0;
+    if (s->st == status_ok) {
+        session_mark(s, false);
+    }
     return s->st == status_ok;
 }
 
@@ -199,12 +261,16 @@ static size_t session_places_of(const struct session *s, int64_t message) {
     return low;
 }
 
-static void session_say(const struct session *s) {
-    struct buf line;
-    buf_init(&line, alloc_heap());
-    buf_format(&line, "%zu messages read, %zu records new here\n", s->out->read, s->out->put);
-    s->say(buf_str(&line));
-    buf_drop(&line);
+static void session_say(const char *what, const struct tmail_session_brought *b) {
+    struct buf counts;
+    buf_init(&counts, alloc_heap());
+    buf_format(&counts,
+               "%zu messages read: %zu for the archive (%zu records new here), %zu bulk mail and %zu in no account "
+               "left out",
+               b->read, b->kept, b->put, b->bulk, b->unplaced);
+    const struct platform_log_field field = {STR("counts"), buf_str(&counts), true};
+    platform_log_fields(logline_level_info, str_from(what), &field, 1);
+    buf_drop(&counts);
 }
 
 // archive_messages: id (the rowid), hash, message_id, size, date, sender, recipients, subject, raw, kept_at.
@@ -218,6 +284,7 @@ static bool session_message(void *ctx, int64_t rowid, const struct tmail_old_val
         return session_not(s, "a message whose number is ix's own to give");
     }
     str raw = c[8].s;
+    s->last = rowid;
     s->out->read++;
     size_t i = session_places_of(s, rowid);
     const struct session_place *p = s->places.items;
@@ -265,16 +332,16 @@ static bool session_message(void *ctx, int64_t rowid, const struct tmail_old_val
         return false;
     }
     if (s->out->read % SESSION_SAY_EVERY == 0) {
-        session_say(s);
+        session_say("the old mail session's archive is being taken in", s->out);
     }
     return true;
 }
 
-STATUS static enum status session_rows(struct session *s, struct tmail_old_db *db, const char *table,
+STATUS static enum status session_rows(struct session *s, struct tmail_old_db *db, const char *table, int64_t after,
                                        tmail_old_row_fn *row) {
     struct tmail_err terr;
     bool found = false;
-    enum status st = tmail_old_db_rows(db, str_from(table), row, s, &found, &terr);
+    enum status st = tmail_old_db_rows(db, str_from(table), after, row, s, &found, &terr);
     if (s->st != status_ok) {
         return status_failed; // said already
     }
@@ -287,25 +354,38 @@ STATUS static enum status session_rows(struct session *s, struct tmail_old_db *d
     return st;
 }
 
-enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t key[static TMAIL_SESSION_KEY],
-                                void (*say)(str text), struct tmail_session_brought *out, struct error *err) {
-    *out = (struct tmail_session_brought){0};
+enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t *key,
+                                struct tmail_session_brought *out, struct error *err) {
+    const struct session_mark mark = session_marked(path);
+    *out = (struct tmail_session_brought){
+        .read = mark.read, .bulk = mark.bulk, .unplaced = mark.unplaced, .kept = mark.kept, .put = mark.put};
+    out->before = mark.all != 0;
+    if (out->before) {
+        return status_ok;
+    }
+    uint8_t own[TMAIL_SESSION_KEY];
+    if (key == nullptr && tmail_session_key(own, err) != status_ok) {
+        return status_failed;
+    }
     struct tmail_old_db *db = nullptr;
     struct tmail_err terr;
-    if (tmail_old_db_open(path, key, &db, &terr) != status_ok) {
+    enum status st = tmail_old_db_open(path, key != nullptr ? key : own, &db, &terr);
+    mbedtls_platform_zeroize(own, sizeof own);
+    if (st != status_ok) {
         *err = terr.e;
+        out->refused = true;
         return status_failed;
     }
     out->logged = tmail_old_db_logged(db);
-    struct session s = {.line = line, .out = out, .say = say, .err = err, .st = status_ok};
+    struct session s = {.line = line, .path = path, .mark = mark, .last = mark.last, .out = out, .err = err};
     alloc_arena_init(&s.arena, alloc_heap());
     s.messages = s.bodies = s.parts = (struct session_records){.a = &s.arena.allocator};
-    enum status st = session_rows(&s, db, "archive_places", session_place);
+    st = session_rows(&s, db, "archive_places", TMAIL_OLD_ALL, session_place);
     if (st == status_ok && s.places.len > 0) {
         qsort(s.places.items, s.places.len, sizeof s.places.items[0], session_order);
     }
     if (st == status_ok) {
-        st = session_rows(&s, db, "archive_messages", session_message);
+        st = session_rows(&s, db, "archive_messages", mark.last, session_message);
     }
     if (st == status_ok && !session_flush(&s)) {
         st = status_failed;
@@ -315,9 +395,48 @@ enum status tmail_session_bring(const struct lang_line *line, str path, const ui
                   s.places.len - s.placed);
         st = status_failed;
     }
+    if (st == status_ok) {
+        session_mark(&s, true);
+    }
+    out->refused = st != status_ok && !s.away;
     tmail_old_db_close(db);
     alloc_arena_finish(&s.arena);
     ALLOC_DROP(alloc_heap(), s.places.items, s.places.cap);
     tmail_bufs_drop(&s.names);
+    return st;
+}
+
+// A copy that can't be read: another try reads it no better, so it is out of the way of the next start, and stays.
+static void session_refused(str dir, const struct error *why) {
+    struct buf aside;
+    buf_init(&aside, alloc_heap());
+    buf_format(&aside, "%.*s-refused", (int)dir.len, dir.ptr);
+    struct error err;
+    (void)platform_dir_remove_all(buf_str(&aside), &err); // one refused before it
+    const bool moved = platform_file_rename(dir, buf_str(&aside), &err) == status_ok;
+    const struct platform_log_field fields[] = {{STR("why"), error_text(why), true},
+                                                {STR("lies"), moved ? buf_str(&aside) : dir, true}};
+    platform_log_fields(logline_level_error, STR("the copy of the old mail session's store isn't taken in"), fields, 2);
+    buf_drop(&aside);
+}
+
+enum status tmail_session_laid(const struct lang_line *line, str dir, const uint8_t *key, struct error *err) {
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    platform_path_join(&path, dir, STR("session.db"));
+    enum status st = status_ok;
+    if (platform_is_file(buf_str(&path))) {
+        struct tmail_session_brought got;
+        st = tmail_session_bring(line, buf_str(&path), key, &got, err);
+        if (got.refused) {
+            session_refused(dir, err);
+            st = status_ok;
+        } else if (st == status_ok && !got.before) {
+            session_say(got.logged ? "the old mail session's archive is in ix, what was in its log too"
+                                   : "the old mail session's archive is in ix; no session.db-wal was beside it",
+                        &got);
+        }
+    }
+    buf_drop(&path);
     return st;
 }

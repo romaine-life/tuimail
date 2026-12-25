@@ -427,6 +427,7 @@ struct old_walk {
     struct tmail_old_db *db;
     tmail_old_row_fn *row;
     void *ctx;
+    int64_t after; // rows up to this number are passed over, their pages unread
     struct buf payload;
     struct buf overflow;
     uint32_t visited; // pages read, at most the file's: a loop ends there
@@ -476,18 +477,18 @@ STATUS static enum status old_walk_page(struct old_walk *w, uint32_t n, uint32_t
 // One cell of a table's page: a child's pages, or a row.
 STATUS static enum status old_walk_cell(struct old_walk *w, str p, size_t at, bool interior, uint32_t depth,
                                         struct tmail_err *err) {
-    if (interior) {
-        if (at + 4 > p.len) {
-            return old_damaged(err, "a cell past its page");
-        }
-        return old_walk_page(w, old_be32(p, at), depth + 1, err);
-    }
     uint64_t size = 0;
-    uint64_t rowid = 0;
-    size_t a = old_varint(p, at, p.len, &size);
+    uint64_t rowid = 0; // an interior cell's: the last one in its child
+    size_t a = interior ? 4 : old_varint(p, at, p.len, &size);
     size_t b = a == 0 ? 0 : old_varint(p, at + a, p.len, &rowid);
     if (b == 0) {
         return old_damaged(err, "a cell past its page");
+    }
+    if ((int64_t)rowid <= w->after) {
+        return status_ok;
+    }
+    if (interior) {
+        return old_walk_page(w, old_be32(p, at), depth + 1, err);
     }
     if (old_payload(w, p, at + a + b, size, err) != status_ok) {
         return status_failed;
@@ -538,9 +539,9 @@ STATUS static enum status old_walk_page(struct old_walk *w, uint32_t n, uint32_t
     return s;
 }
 
-STATUS static enum status old_walk_tree(struct tmail_old_db *db, uint32_t root, tmail_old_row_fn *row, void *ctx,
-                                        struct tmail_err *err) {
-    struct old_walk w = {.db = db, .row = row, .ctx = ctx};
+STATUS static enum status old_walk_tree(struct tmail_old_db *db, uint32_t root, int64_t after, tmail_old_row_fn *row,
+                                        void *ctx, struct tmail_err *err) {
+    struct old_walk w = {.db = db, .row = row, .ctx = ctx, .after = after};
     buf_init(&w.payload, alloc_heap());
     buf_init(&w.overflow, alloc_heap());
     enum status s = old_walk_page(&w, root, 0, err);
@@ -566,16 +567,16 @@ static bool old_find_table(void *ctx, int64_t rowid, const struct tmail_old_valu
     return true;
 }
 
-STATUS enum status tmail_old_db_rows(struct tmail_old_db *db, str table, tmail_old_row_fn *row, void *ctx, bool *found,
-                                     struct tmail_err *err) {
+STATUS enum status tmail_old_db_rows(struct tmail_old_db *db, str table, int64_t after, tmail_old_row_fn *row, void *ctx,
+                                     bool *found, struct tmail_err *err) {
     struct old_find f = {.name = table};
     *found = false;
-    if (old_walk_tree(db, 1, old_find_table, &f, err) != status_ok) {
+    if (old_walk_tree(db, 1, TMAIL_OLD_ALL, old_find_table, &f, err) != status_ok) {
         return status_failed;
     }
     if (f.root == 0) {
         return status_ok;
     }
     *found = true;
-    return old_walk_tree(db, f.root, row, ctx, err);
+    return old_walk_tree(db, f.root, after, row, ctx, err);
 }

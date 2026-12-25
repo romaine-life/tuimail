@@ -30,8 +30,8 @@ void tmail_secret_drop(struct buf *secret) {
 
 // The secrets tuimail uses, from ix/secrets (its list, src/list.c, says where each comes from): the
 // accounts (an accounts.toml's text, which a birth brings from the wad) and each account's sign-in,
-// by the account's id (tmail_account_id), which tuimail keeps; and the key of its old session's store, for `tuimail
-// archive` alone (session.c).
+// by the account's id (tmail_account_id), which tuimail keeps; and the key of its old session's store, for
+// a copy of it laid for ix's start alone (session.c).
 #define TMAIL_SECRETS(ONE, EACH)                                                                               \
     ONE(accounts, "home/tuimail/accounts")                                                                     \
     ONE(session_key, "services/tuimail/key")                                                                   \

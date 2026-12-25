@@ -874,11 +874,12 @@ STATUS enum status tmail_old_db_open(str path, const uint8_t *key, struct tmail_
 void tmail_old_db_close(struct tmail_old_db *db);
 // Whether its write-ahead log was beside it, and is read.
 bool tmail_old_db_logged(const struct tmail_old_db *db);
-// Each row of table in rowid order, with its rowid and its columns (those a row made before a column
-// was added lack it), until row returns false; *found false when there's no such table.
+// Each row of table in rowid order whose number is over after (TMAIL_OLD_ALL: every row), with its rowid and its columns
+// (those a row made before a column was added lack it), until row returns false; *found false when there's no such table.
+#define TMAIL_OLD_ALL INT64_MIN
 typedef bool tmail_old_row_fn(void *ctx, int64_t rowid, const struct tmail_old_value *cols, size_t n);
-STATUS enum status tmail_old_db_rows(struct tmail_old_db *db, str table, tmail_old_row_fn *row, void *ctx, bool *found,
-                                     struct tmail_err *err);
+STATUS enum status tmail_old_db_rows(struct tmail_old_db *db, str table, int64_t after, tmail_old_row_fn *row, void *ctx,
+                                     bool *found, struct tmail_err *err);
 
 // Folders.
 STATUS enum status tmail_store_folders(struct tmail_store *s, str account, struct tmail_folders *out,
