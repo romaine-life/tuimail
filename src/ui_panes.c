@@ -271,7 +271,7 @@ static str list_empty_text(const struct tmail_app *app) {
     }
     if (app->accounts.len == 0) {
         // The add-account form isn't ported (ORD-362): accounts are added in the file.
-        return STR("No account yet: they come from ix's secret home/tuimail/accounts.");
+        return STR("No account here yet: they come from ix's secret home/tuimail/accounts, and show as soon as this PC has it.");
     }
     bool checking = false;
     for (size_t i = 0; i < app->accounts.len; i++) {

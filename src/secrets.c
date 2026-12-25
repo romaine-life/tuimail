@@ -46,14 +46,13 @@ str tmail_accounts_secret_name(void) {
     return tmail_secret_accounts.name;
 }
 
-// Whether there is one. Home gives a PC an app's secrets only once the app has used one there, and a moment later: one
-// that isn't here is asked of home, so tuimail's first window on a PC has the accounts and sign-ins the others have.
-static bool secrets_here_or_home(struct secrets_one one) {
+bool tmail_accounts_here(void) {
     struct secrets_version version;
-    struct error none;
-    return secrets_has(one, &version) || (secrets_same(one, &none) == status_ok && secrets_has(one, &version));
+    return secrets_has(tmail_secret_accounts, &version);
 }
 
+// Whether there is one. Home gives a PC an app's secrets only once the app has used one there, and a moment later, one
+// after the other: a sign-in that isn't here yet is asked of home. It waits for home, so never on the window's thread.
 static bool secrets_token_kept(str id) {
     struct secrets_version version;
     if (secrets_has_each(tmail_secret_refresh_token, id, &version)) {
@@ -63,16 +62,17 @@ static bool secrets_token_kept(str id) {
     buf_init(&name, alloc_heap());
     buf_put(&name, tmail_secret_refresh_token.start);
     buf_put(&name, id);
+    const struct secrets_one one = {tmail_secret_refresh_token.app, buf_str(&name)};
+    struct error none;
     // A longer name is kept by its sum (secrets.h): it comes by itself, a moment later.
-    bool kept = name.len < SECRETS_NAME &&
-                secrets_here_or_home((struct secrets_one){tmail_secret_refresh_token.app, buf_str(&name)});
+    bool kept = name.len < SECRETS_NAME && secrets_same(one, &none) == status_ok && secrets_has(one, &version);
     buf_drop(&name);
     return kept;
 }
 
 enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err) {
     *found = false;
-    if (!secrets_here_or_home(tmail_secret_accounts)) {
+    if (!tmail_accounts_here()) {
         return status_ok;
     }
     struct secrets_value value;

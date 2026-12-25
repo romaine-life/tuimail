@@ -303,6 +303,26 @@ static void start_restore(struct tmail_app *app) {
     }
 }
 
+// The accounts that came after the start: a PC where tuimail wasn't used before gets them from home a moment after it
+// first looked for them, or once home can be reached. The window is there meanwhile.
+static void start_accounts(struct tmail_app *app) {
+    struct tmail_accounts came;
+    struct tmail_bufs warnings;
+    struct error err;
+    if (tmail_accounts_load(&came, &warnings, app->a, &err) != status_ok) {
+        tmail_app_error(app, str_from(err.text));
+        return;
+    }
+    for (size_t i = 0; i < came.len; i++) {
+        (void)tmail_app_add_account(app, &came.items[i]);
+    }
+    if (warnings.len > 0) {
+        tmail_app_error(app, buf_str(&warnings.items[0]));
+    }
+    tmail_bufs_drop(&warnings);
+    tmail_accounts_drop(&came);
+}
+
 // tuimail itself, on the terminal: settings are moved in.
 static int start_app(const struct buf *data_dir, struct tmail_settings *settings, const struct tmail_accounts *accounts,
                      const struct tmail_bufs *warnings, bool keychain) {
@@ -341,6 +361,7 @@ static int start_app(const struct buf *data_dir, struct tmail_settings *settings
     // What was saved is laid over the mail only once it is there.
     app.home_first = start_import;
     app.home_back = start_restore;
+    app.home_accounts = start_accounts;
     if (away) {
         tmail_one_line(tmail_err_text(&terr), 300, &app.list_why);
     } else {

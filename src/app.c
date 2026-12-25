@@ -897,6 +897,7 @@ void tmail_app_after_draw(struct tmail_app *app) {
 
 void tmail_app_on_tick(struct tmail_app *app) {
     tmail_app_ask_home(app);
+    tmail_app_late_accounts(app);
     // Agents turned off on the settings tab (tmail_app_agents_allowed): stopped here, once what was
     // refused has been answered.
     if (!app->settings.agents && app->agents != nullptr) {

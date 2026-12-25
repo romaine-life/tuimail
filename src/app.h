@@ -742,6 +742,8 @@ struct tmail_app {
     bool (*home_first)(struct tmail_store *store, str dir, struct tmail_err *err);
     void (*home_back)(struct tmail_app *app);
     void (*home_begin)(struct tmail_app *app);
+    // Of a start without an account: adds those that came since, once (entry.c). nullptr: none are waited for.
+    void (*home_accounts)(struct tmail_app *app);
     struct tmail_keys marked; // picked with Space
     struct buf search;        // the search in effect, when has_search
     struct tmail_keys searched; // what the servers found for it, whose words may be further on in the text
@@ -971,6 +973,9 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *h);
 
 // Asks for the mail again, on a job, when it couldn't be read: a while after the last try, one ask at a time.
 void tmail_app_ask_home(struct tmail_app *app);
+// On each tick of a window that started without an account: takes in those that came since (home_accounts), and begins
+// with them as a start does. It waits for nothing.
+void tmail_app_late_accounts(struct tmail_app *app);
 // What that job brought: the start's reading when the app was away, the app then as a start leaves it, else the list.
 void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h);
 // What it found of account i.
