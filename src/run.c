@@ -104,10 +104,7 @@ static void run_say_close(const struct tmail_app *app) {
 // What a run begins once the mail can be read: at its start, or as the database can be asked at last.
 static void run_begin(struct tmail_app *app) {
     tmail_app_listen_for_agents(app);
-    for (size_t i = 0; i < app->accounts.len; i++) {
-        tmail_app_redo_deletes(app, i);
-        tmail_app_check(app, i, true);
-    }
+    tmail_app_follow(app);
 }
 
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {

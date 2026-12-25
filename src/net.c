@@ -246,6 +246,7 @@ struct tmail_conn {
     struct platform_stream stream;
     struct netclient_tls *tls; // nullptr while plain
     void (*using)(void *ctx, struct tmail_conn *conn, bool up); // the endpoint's
+    void (*came)(void *ctx, size_t bytes);
     void *ctx;
 };
 
@@ -289,12 +290,15 @@ STATUS static enum status net_conn_read(void *self, void *buffer, size_t cap, ui
             tmail_fail_from(err, net_tls_class(why), &e);
             return status_failed;
         }
-        return status_ok;
+    } else {
+        enum platform_stream_failure why = platform_stream_other;
+        if (platform_stream_read_within(c->stream, buffer, cap, ms, got, &why, &e) != status_ok) {
+            tmail_fail_from(err, net_stream_class(why), &e);
+            return status_failed;
+        }
     }
-    enum platform_stream_failure why = platform_stream_other;
-    if (platform_stream_read_within(c->stream, buffer, cap, ms, got, &why, &e) != status_ok) {
-        tmail_fail_from(err, net_stream_class(why), &e);
-        return status_failed;
+    if (c->came != nullptr) {
+        c->came(c->ctx, *got);
     }
     return status_ok;
 }
@@ -445,7 +449,7 @@ enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, st
     bool timed_out = false;
     struct tmail_class class;
     struct error cause;
-    if (net_dial(host, e->port, way, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
+    if (net_dial(e->at.len > 0 ? e->at : host, e->port, way, deadline, &stream, &dialed, &timed_out, &class, &cause) != status_ok) {
         if (timed_out) {
             tmail_fail(err, TMAIL_CLASS(timeout), "%.*s didn't answer", (int)shown.len, shown.ptr);
         } else {
@@ -466,7 +470,7 @@ enum status tmail_connect(const struct tmail_endpoint *e, enum tmail_way way, st
     struct tmail_conn *c = nullptr;
     if (result == status_ok) {
         c = ALLOC(alloc_heap(), struct tmail_conn, 1);
-        *c = (struct tmail_conn){.stream = stream, .using = e->using, .ctx = e->ctx};
+        *c = (struct tmail_conn){.stream = stream, .using = e->using, .came = e->came, .ctx = e->ctx};
         if (c->using != nullptr) {
             c->using(c->ctx, c, true);
         }

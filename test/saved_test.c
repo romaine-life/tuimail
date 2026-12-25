@@ -79,8 +79,6 @@ static void the_kit(void) {
                                                    .threads = false, .has_threads = true,
                                                    .confirm_delete = true, .has_confirm_delete = true,
                                                    .confirm_send = false, .has_confirm_send = true,
-                                                   .check_minutes = 15, .has_check_minutes = true,
-                                                   .fetch_count = 100, .has_fetch_count = true,
                                                    .sidebar_width = 30, .has_sidebar_width = true,
                                                    .downloads = STR("/home/sam/mail"), .has_downloads = true,
                                                    .agents = false, .has_agents = true,
@@ -141,7 +139,7 @@ static void mail_fill(str account) {
     }
     CHECK(tmail_store_add_headers(&mail, account, STR("INBOX"), headers, messages, &err) == status_ok);
     for (uint32_t i = 0; i < messages; i++) {
-        CHECK(tmail_store_save_body(&mail, account, STR("INBOX"), i + 1, buf_str(&raws[i]), &err) == status_ok);
+        CHECK(tmail_store_keep_body(&mail, account, STR("INBOX"), i + 1, buf_str(&raws[i]), &err) == status_ok);
         tmail_summary_drop(&headers[i].summary);
         buf_drop(&raws[i]);
     }
@@ -231,9 +229,14 @@ static void where_you_were_comes_back(void) {
     struct tmail_app before;
     app_new(&before);
     somewhere(&before);
+    const struct tmail_key open = {
+        .account = 0, .folder = before.items.items[2].message.folder, .uid = before.items.items[2].message.uid};
+    CHECK(tmail_app_set_flag(&before, &open, 1, tmail_flag_seen, false));
     struct tmail_app after;
     app_new(&after);
     carried(&before, &after);
+    // Left unread, it stays so for however long it is shown: a start isn't he.
+    CHECK(after.reader != nullptr && !after.reader->message.flags.seen && after.reader->marked_read);
 
     CHECK(!after.place.all_inboxes && str_eq(buf_str(&after.place.folder), STR("INBOX")));
     CHECK(after.selected == 2);
@@ -383,7 +386,7 @@ static void a_setting_changed_is_kept(void) {
     struct tmail_settings defaults;
     tmail_settings_init(&defaults, alloc_heap());
     CHECK(defaults.agents && defaults.threads && defaults.confirm_send && !defaults.confirm_delete);
-    CHECK(defaults.check_minutes == 5 && defaults.fetch_count == 300 && defaults.sidebar_width == 28);
+    CHECK(defaults.sidebar_width == 28);
     CHECK(str_eq(buf_str(&defaults.theme), STR(TMAIL_THEME_DEFAULT)));
     CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_auto);
     decl_drop(&tmail_settings_decl, &defaults);
@@ -498,24 +501,17 @@ static void the_mail_away_is_said_and_comes_back(void) {
     tmail_app_drop(&app);
 }
 
-// What the app asked of the servers, by kind, and the last one's folder.
+// What the app asked of the servers, by kind.
 struct asked_of {
-    unsigned moves, deletes, appends, others;
-    uint32_t uidvalidity;
-    size_t folder; // its length
-    size_t uids;
+    unsigned moves, others;
 };
 
-static void on_asked(void *self, size_t account, const struct tmail_request *r) {
+static void on_asked(void *self, size_t account, const struct tmail_rec_asked *r) {
     (void)account;
     struct asked_of *of = self;
-    of->moves += r->kind == tmail_request_move ? 1 : 0;
-    of->deletes += r->kind == tmail_request_delete ? 1 : 0;
-    of->appends += r->kind == tmail_request_append ? 1 : 0;
-    of->others += r->kind == tmail_request_flag || r->kind == tmail_request_tag ? 1 : 0;
-    of->uidvalidity = r->uidvalidity;
-    of->folder = r->folder.len;
-    of->uids = r->uids.len;
+    bool move = str_eq(r->kind, STR("move"));
+    of->moves += move ? 1 : 0;
+    of->others += move ? 0 : 1;
 }
 
 static void press(struct tmail_app *app, char key) {
@@ -527,26 +523,8 @@ static bool says(const struct tmail_app *app, const char *text) {
     return app->has_status && str_find(said, str_from(text)) < said.len;
 }
 
-// The server's list of folders comes: the inbox, and Trash if it has one.
-static void folders_come(struct tmail_app *app, bool trash) {
-    static const char *const names[] = {"INBOX", "Bin"};
-    struct tmail_event *e = ALLOC(alloc_heap(), struct tmail_event, 1);
-    tmail_event_init(e, tmail_event_folders, alloc_heap());
-    for (size_t i = 0; i < (trash ? 2 : 1); i++) {
-        struct tmail_folder *f = DECL_PUSH(e->folders, alloc_heap());
-        tmail_folder_init(f, alloc_heap());
-        buf_put(&f->name, str_from(names[i]));
-        buf_put(&f->shown, str_from(names[i]));
-        f->role = i == 0 ? tmail_folder_inbox : tmail_folder_trash;
-        f->selectable = true;
-    }
-    tmail_app_on_worker(app, 0, e);
-    ALLOC_DROP(alloc_heap(), e, 1);
-}
-
 // The mail not to be asked: no delete is offered for ever as Trash isn't known, nothing is moved or changed that z
-// couldn't take back, and z then takes back what was last done. A copy of what was sent goes to whatever folder the
-// server says is for it.
+// couldn't take back, and z then takes back what was last done.
 static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
     struct tmail_app app;
     app_new(&app);
@@ -562,12 +540,10 @@ static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
     CHECK(of.others == 1 && app.items.items[0].message.flags.flagged == !starred);
 
     app.store = (struct tmail_store){.line = tmail_line()}; // none is set: each ask fails
-    folders_come(&app, true);
-    CHECK(tmail_app_folder_for(&app.accounts.items[0], tmail_folder_trash) != nullptr);
     press(&app, 'd');
     CHECK(app.confirm == nullptr && says(&app, "Not deleted: the mail can't be reached"));
     press(&app, 'e');
-    CHECK(app.items.len == listed && of.moves == 0 && of.deletes == 0);
+    CHECK(app.items.len == listed && of.moves == 0);
     press(&app, 's');
     CHECK(of.others == 1 && says(&app, "can't be reached"));
     press(&app, 'z');
@@ -577,19 +553,25 @@ static void with_the_mail_away_nothing_is_done_that_cant_be_undone(void) {
     tmail_folders_drop(&app.accounts.items[0].folders);
     app.accounts.items[0].folders = (struct tmail_folders){0};
     press(&app, 'd');
-    CHECK(app.confirm == nullptr && of.deletes == 0 && says(&app, "Not deleted: the mail can't be reached"));
-    tmail_app_keep_sent_copy(&app, 0, STR("Subject: hello\r\n\r\nHello\r\n"));
-    CHECK(of.appends == 1 && of.folder == 0);
+    CHECK(app.confirm == nullptr && says(&app, "Not deleted: the mail can't be reached"));
 
     app.store = (struct tmail_store){.line = mail.line};
     press(&app, 'z');
     CHECK(of.others == 2 && app.items.items[0].message.flags.flagged == starred && app.items.len == listed);
-    folders_come(&app, false); // known to have no Trash
+    struct tmail_folder *inbox = DECL_PUSH(app.accounts.items[0].folders, app.a); // known to have no Trash
+    tmail_folder_init(inbox, app.a);
+    buf_put(&inbox->name, STR("INBOX"));
+    inbox->role = tmail_folder_inbox;
     press(&app, 'd');
-    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_delete_forever && of.deletes == 0);
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_delete_forever);
     uint32_t uid = app.items.items[0].message.uid;
     CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &uid, 1));
-    CHECK(of.deletes == 1 && of.uidvalidity == 77);
+    struct tmail_pending_deletes pending = {0};
+    struct tmail_err err;
+    CHECK(tmail_store_pending_deletes(&app.store, buf_str(&app.accounts.items[0].id), &pending, app.a, &err) ==
+              status_ok &&
+          pending.len == 1 && pending.items[0].uidvalidity == 77);
+    tmail_pending_deletes_drop(&pending);
     tmail_app_drop(&app);
 }
 
@@ -703,11 +685,10 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
     const uint32_t moved = both[0], here = both[1];
     CHECK(tmail_store_remove(&app.store, buf_str(&app.accounts.items[0].id), STR("INBOX"), &moved, 1, &gone) ==
           status_ok);
-    const unsigned sent = of.deletes;
     CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, &moved, 1));
-    CHECK(says(&app, "Not deleted: 1 message") && of.deletes == sent && deletes_kept(&app) == 1);
+    CHECK(says(&app, "Not deleted: 1 message") && deletes_kept(&app) == 1);
     CHECK(tmail_app_delete_forever(&app, 0, STR("INBOX"), 77, both, 2));
-    CHECK(says(&app, "1 deleted. Not deleted: 1 message") && of.deletes == sent + 1 && deletes_kept(&app) == 2);
+    CHECK(says(&app, "1 deleted. Not deleted: 1 message") && deletes_kept(&app) == 2);
     CHECK(tmail_store_done_deletes(&app.store, buf_str(&app.accounts.items[0].id), STR("INBOX"), &here, 1, &gone) ==
           status_ok);
     CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &kept, 1, STR("Archive")));
@@ -716,12 +697,161 @@ static void what_was_made_though_nobody_answered_is_found_so(void) {
     CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &kept, 1, &noted, app.a, &err) ==
           status_ok);
     CHECK(deletes_kept(&app) == 1);
-    CHECK(tmail_store_reset_folder(&app.store, id, STR("INBOX"), &err) == status_ok);
+    CHECK(tmail_store_remove(&app.store, id, STR("INBOX"), &cleared, 1, &err) == status_ok);
     CHECK(tmail_store_add_pending_deletes(&app.store, id, STR("INBOX"), 77, &cleared, 1, &noted, app.a, &err) ==
           status_ok);
     CHECK(noted.len == 0 && deletes_kept(&app) == 1); // the one he was told is deleted
     // That one listed again, and moved away: it isn't deleted either.
     CHECK(tmail_app_move_messages(&app, 0, STR("INBOX"), &goes, 1, STR("Archive")) && deletes_kept(&app) == 0);
+    tmail_app_drop(&app);
+}
+
+// Puts a made-up message, a draft or one to send, asked for before as each of tried; its id, and in ok whether it was put.
+static uint32_t puts_message(struct tmail_app *app, bool draft, const struct tmail_tries *tried, bool *ok) {
+    struct tmail_app_putting *p = tmail_app_putting_new(app, draft ? tmail_app_put_draft : tmail_app_put_send, 0);
+    buf_put(&p->raw, STR("Subject: made up\r\n\r\nHello\r\n"));
+    buf_put(&p->folder, draft ? STR("Drafts") : STR("Sent"));
+    buf_put(&p->message_id, STR("made-up@example.org"));
+    for (size_t i = 0; i < tried->len; i++) {
+        tmail_tries_add(&p->tried, tried->items[i], alloc_heap());
+    }
+    CHECK(tmail_app_put_start(app, p));
+    struct tmail_app_event *e = nullptr;
+    CHECK(platform_queue_recv_ms(app->events, (void *)&e, 30'000) == platform_recv_got);
+    CHECK(e != nullptr && e->kind == tmail_app_put);
+    *ok = e->ok;
+    uint32_t id = e->put->id;
+    tmail_app_on_event(app, e);
+    return id;
+}
+
+static size_t still_asked(struct tmail_app *app) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct tmail_rec_asks_answer got = {};
+    struct error err;
+    CHECK(tmail_line_ask(&app->store.line, &tmail_rec_asks_call, &arena.allocator,
+                         &(struct tmail_rec_asks_ask){.account = buf_str(&app->accounts.items[0].id)}, &got,
+                         &err) == status_ok);
+    size_t n = got.asked.len;
+    alloc_arena_finish(&arena);
+    return n;
+}
+
+// What home is told of one asked for, as the PC that asks the servers tells it.
+static void home_told(struct tmail_app *app, struct tmail_rec_set_asked_ask ask) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct error err;
+    ask.account = buf_str(&app->accounts.items[0].id);
+    ask.at = 1;
+    CHECK(tmail_line_ask(&app->store.line, &tmail_rec_set_asked_call, &arena.allocator, &ask,
+                         &(struct tmail_rec_set_asked_answer){}, &err) == status_ok);
+    alloc_arena_finish(&arena);
+}
+
+// Asked for once more, and again: refused both times, for the same reason, and each is one more try.
+static bool refuses(struct tmail_app *app, bool draft, struct tmail_tries *tried, const char *why) {
+    bool same = true;
+    for (int i = 0; i < 2; i++) {
+        bool ok = false;
+        const uint32_t id = puts_message(app, draft, tried, &ok);
+        same = same && !ok && id != 0 && says(app, why) && !says(app, "Not known");
+        tmail_tries_add(tried, (struct tmail_try){.id = id, .draft = draft}, app->a);
+    }
+    return same;
+}
+
+// A message whose asking had no answer, asked for again: one is made, however far the first came.
+static void a_message_asked_for_twice_goes_once(void) {
+    const struct lang_call *lost = nullptr;
+    struct tmail_app app;
+    app_new(&app);
+    app.demo = false;
+    app.store = (struct tmail_store){
+        .line = lang_line_to((struct lang_carrier){.carry = late_carry, .ctx = &lost})};
+    const struct tmail_tries none = {};
+    for (int draft = 0; draft < 2; draft++) {
+        bool ok = true;
+        const size_t before = still_asked(&app);
+        struct tmail_tries tried = {};
+        // It came, twice, and nobody said so; then not at all: each takes the place of the one before.
+        lost = &tmail_rec_ask_call;
+        for (int i = 0; i < 3; i++) {
+            late_never = i == 2;
+            const uint32_t id = puts_message(&app, draft == 1, &tried, &ok);
+            CHECK(!ok && id != 0 && still_asked(&app) == before + 1 && says(&app, "Not known whether it was s"));
+            tmail_tries_add(&tried, (struct tmail_try){.id = id, .draft = draft == 1}, app.a);
+        }
+        late_never = false;
+        // Home goes silent before it is asked for: the next time is as this one was.
+        lost = &tmail_rec_next_uid_call;
+        CHECK(puts_message(&app, draft == 1, &tried, &ok) == 0 && !ok && still_asked(&app) == before + 1);
+        lost = nullptr;
+        const uint32_t there = puts_message(&app, draft == 1, &tried, &ok);
+        CHECK(ok && there != 0 && still_asked(&app) == before + 1);
+        tmail_tries_add(&tried, (struct tmail_try){.id = there, .draft = draft == 1}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = there, .state = STR("begun")});
+        CHECK(refuses(&app, draft == 1, &tried, "on its way"));
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
+        if (draft == 0) {
+            // Sent: what is there under its id is the copy for Sent.
+            CHECK(refuses(&app, false, &tried, "it went the first time"));
+            CHECK(still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = there});
+        }
+        CHECK(refuses(&app, draft == 1, &tried, "done the first time"));
+        CHECK(still_asked(&app) == before);
+        if (draft == 1) {
+            // Saved, and now to be sent: that isn't done yet.
+            const uint32_t sent = puts_message(&app, false, &tried, &ok);
+            CHECK(ok && still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = sent, .given_up = true});
+        }
+        tmail_tries_drop(&tried);
+    }
+    // Sent, and nobody said so; saved in Drafts after, which never came: it isn't sent again, however often he asks. One
+    // that is being sent is refused so too, and goes again once the server didn't take it.
+    for (int done = 0; done < 2; done++) {
+        bool ok = false;
+        const size_t before = still_asked(&app);
+        struct tmail_tries tried = {};
+        const uint32_t first = puts_message(&app, false, &none, &ok);
+        CHECK(ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = first}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .state = STR("begun")});
+        lost = &tmail_rec_ask_call;
+        late_never = true;
+        const uint32_t never = puts_message(&app, done == 1, &tried, &ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = never, .draft = done == 1}, app.a);
+        late_never = false;
+        lost = nullptr;
+        CHECK(refuses(&app, false, &tried, "on its way"));
+        if (done == 1) {
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .copied = true});
+            CHECK(refuses(&app, false, &tried, "done the first time") && still_asked(&app) == before);
+        } else {
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = first, .state = STR("failed")});
+            const uint32_t again = puts_message(&app, false, &tried, &ok);
+            CHECK(ok && still_asked(&app) == before + 1);
+            home_told(&app, (struct tmail_rec_set_asked_ask){.id = again, .given_up = true});
+        }
+        tmail_tries_drop(&tried);
+    }
+    // One that may have gone isn't sent again without a word; one a server refused is.
+    for (int unsure = 0; unsure < 2; unsure++) {
+        bool ok = false;
+        struct tmail_tries tried = {};
+        const uint32_t id = puts_message(&app, false, &none, &ok);
+        CHECK(ok);
+        tmail_tries_add(&tried, (struct tmail_try){.id = id}, app.a);
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = id, .state = STR("begun")});
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = id, .state = STR("failed"), .unsure = unsure == 1});
+        const uint32_t again = puts_message(&app, false, &tried, &ok);
+        CHECK(ok == (unsure == 0) && (ok || says(&app, "it may have gone")));
+        home_told(&app, (struct tmail_rec_set_asked_ask){.id = ok ? again : id, .given_up = true});
+        tmail_tries_drop(&tried);
+    }
     tmail_app_drop(&app);
 }
 
@@ -757,14 +887,13 @@ static void a_silent_home_holds_up_no_key(void) {
     app.store = (struct tmail_store){
         .line = lang_line_to((struct lang_carrier){.carry = silent_carry, .ctx = &silent, .told = &told}),
         .limit = limit};
-    struct platform_waited w;
-    platform_waited_begin(&w);
+    uint64_t began = platform_timer_ms();
     tmail_app_reload(&app);
-    CHECK(platform_waited_end(&w) < 10'000);
+    CHECK(platform_timer_ms() - began < 10'000);
     CHECK(app.list_failed && app.items.len == listed && tmail_limit_silent(limit));
     CHECK(shows(&app, "can't reach the mail"));
 
-    platform_waited_begin(&w);
+    began = platform_timer_ms();
     app.list_tried -= 10'000;
     unsigned asks = atomic_load(&silent.asks);
     for (int i = 0; i < 20; i++) {
@@ -777,7 +906,7 @@ static void a_silent_home_holds_up_no_key(void) {
     tmail_app_on_terminal_events(&app, &q, 1);
     CHECK(app.quit);
     tmail_app_drop(&app);
-    CHECK(platform_waited_end(&w) < 2'500);
+    CHECK(platform_timer_ms() - began < 2'500);
     CHECK(atomic_load(&silent.asks) <= asks + 1);
 
     // It answers again: the list is there, and what he does is asked for.
@@ -818,6 +947,7 @@ int main(void) {
         a_silent_home_holds_up_no_key();
         with_the_mail_away_nothing_is_done_that_cant_be_undone();
         what_was_made_though_nobody_answered_is_found_so();
+        a_message_asked_for_twice_goes_once();
     }
     alone_end();
     CHECK(alloc_live() == before);

@@ -16,6 +16,7 @@
 #include "secrets/declare.h"
 
 #include <platform/core.h>
+#include <platform/secret.h>
 #include <platform/system.h>
 #include <platform/thread.h>
 
@@ -82,6 +83,11 @@ void tmail_accounts_await(void (*came)(void *ctx), void *ctx) {
     }
 }
 
+void tmail_sign_in_name(str id, struct buf *out) {
+    buf_put(out, tmail_secret_refresh_token.start);
+    buf_put(out, id);
+}
+
 // Whether there is one. Home gives a PC an app's secrets only once the app has used one there, and a moment later, one
 // after the other: a sign-in that isn't here yet is asked of home. It waits for home, so never on the window's thread.
 static bool secrets_token_kept(str id) {
@@ -91,8 +97,7 @@ static bool secrets_token_kept(str id) {
     }
     struct buf name;
     buf_init(&name, alloc_heap());
-    buf_put(&name, tmail_secret_refresh_token.start);
-    buf_put(&name, id);
+    tmail_sign_in_name(id, &name);
     const struct secrets_one one = {tmail_secret_refresh_token.app, buf_str(&name)};
     struct error none;
     // A longer name is kept by its sum (secrets.h): it comes by itself, a moment later.
@@ -116,11 +121,30 @@ enum status tmail_accounts_text(struct buf *text, bool *found, struct error *err
     return st;
 }
 
+static struct {
+    void (*told)(void *ctx);
+    void *ctx;
+} secrets_watched;
+
+static void secrets_moved(void *ctx, const struct secrets_change *change) {
+    (void)ctx;
+    // A sign-in kept here is the job's own, renewed, or the window's, which asks for the account itself.
+    if (!change->here || str_eq(change->name, tmail_secret_accounts.name)) {
+        secrets_watched.told(secrets_watched.ctx);
+    }
+}
+
+void tmail_secrets_watch(void (*told)(void *ctx), void *ctx) {
+    secrets_watched.told = told;
+    secrets_watched.ctx = ctx;
+    secrets_watch_app(tmail_secrets, secrets_moved, nullptr);
+}
+
 enum status tmail_session_key(uint8_t key[static TMAIL_SESSION_KEY], struct error *err) {
     struct secrets_value value;
     enum status st = secrets_read(tmail_secret_session_key, &value, err);
     struct buf bytes;
-    buf_init(&bytes, alloc_heap());
+    buf_init(&bytes, platform_secret_heap());
     if (st == status_ok && (!hex_decode(&bytes, tmail_trim(buf_str(&value.text))) || bytes.len != TMAIL_SESSION_KEY)) {
         error_set(err, "services/tuimail/key isn't 64 hex digits, as the session's key is");
         st = status_failed;
@@ -197,7 +221,7 @@ enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool 
     buf_put(&target, id);
     buf_put(&target, STR("#refresh-token.tuimail"));
     struct buf token;
-    buf_init(&token, alloc_heap());
+    buf_init(&token, platform_secret_heap());
     bool found = false;
     struct error e;
     enum status st = read(buf_str(&target), &token, &found, &e);
@@ -215,8 +239,8 @@ enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool 
 // --- Tokens ------------------------------------------------------------------------------------------
 
 void tmail_tokens_init(struct tmail_tokens *t) {
-    buf_init(&t->access, alloc_heap());
-    buf_init(&t->refresh, alloc_heap());
+    buf_init(&t->access, platform_secret_heap());
+    buf_init(&t->refresh, platform_secret_heap());
     t->renew_at_ms = 0;
 }
 
@@ -350,7 +374,7 @@ STATUS static enum status secrets_access_token(struct tmail_credentials *c, stru
         return secrets_need_password(err);
     }
     struct buf refresh;
-    buf_init(&refresh, alloc_heap());
+    buf_init(&refresh, platform_secret_heap());
     platform_mutex_lock(&c->tokens_lock);
     if (c->has_tokens && tmail_tokens_fresh(&c->tokens)) {
         buf_put(secret, buf_str(&c->tokens.access));
@@ -503,7 +527,7 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
     // What to keep: the refresh token that came with the access token the server took, and nothing
     // a login hasn't used. A password never (ORD-362).
     struct buf kept;
-    buf_init(&kept, alloc_heap());
+    buf_init(&kept, platform_secret_heap());
     bool have = false;
     if (tmail_credentials_signs_in(c)) {
         platform_mutex_lock(&c->tokens_lock);
@@ -516,7 +540,7 @@ enum status tmail_credentials_remember(struct tmail_credentials *c, str used, st
     enum status st = status_ok;
     if (have) {
         struct buf there;
-        buf_init(&there, alloc_heap());
+        buf_init(&there, platform_secret_heap());
         bool found = false;
         struct tmail_err ignored;
         bool same = tmail_kept_token_get(buf_str(&c->id), &there, &found, &ignored) == status_ok && found &&

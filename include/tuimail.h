@@ -1,6 +1,6 @@
 // tuimail: email in your terminal. This header is its engine, as the Rust's lib.rs made it public:
 // text from other people made safe (text.c), the log (logfile.c), and, as the port goes on
-// (ORD-362), accounts, secrets, sign-in, the workers, IMAP, TLS and HTTP, reading and writing mail
+// (ORD-362), accounts, secrets, sign-in, IMAP, TLS and HTTP, reading and writing mail
 // and the store. The app's own parts are src/tmail.h's; the app, as ix/ix's table runs it in the
 // world's one process (kb c-world-is-one-process), is tmail_world_run below.
 #ifndef TMAIL_ENGINE_H
@@ -413,10 +413,15 @@ STATUS enum status tmail_kept_token_remove(str id, struct tmail_err *err);
 // holding made-up entries in memory for the tests, so a test never touches the PC's credential store.
 typedef enum status tmail_credential_read_fn(str target, struct buf *secret, bool *found, struct error *err);
 STATUS enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool *carried, struct tmail_err *err);
+// The name in ix/secrets of the sign-in of the account id, appended.
+void tmail_sign_in_name(str id, struct buf *out);
 // Whether tuimail's declared secrets hold to ix/secrets' list (secrets_check): for its tests.
 STATUS enum status tmail_secrets_check(struct error *err);
 // The accounts' secret's name in ix/secrets ("home/tuimail/accounts").
 str tmail_accounts_secret_name(void);
+// told, for ix's life, on the thread that made the change: the accounts were changed, or a sign-in came from another
+// PC. Once asked for, tuimail's secrets are kept on this PC, though no window of it was ever open here.
+void tmail_secrets_watch(void (*told)(void *ctx), void *ctx);
 // Whether this PC has the accounts. Asking is their use here (ix/secrets' secrets_used), upon which home sends them.
 bool tmail_accounts_here(void);
 // came is told each time the accounts are changed or come from another PC, on the thread that took them in: it only hands
@@ -525,12 +530,15 @@ struct tmail_conn;
 // Where to connect and how to check the server. trust is the caller's (tmail_tls_trust).
 struct tmail_endpoint {
     str host;
+    str at; // the address to dial, looked up before; empty: host's
     uint16_t port;
     enum tmail_security security;
     const struct netclient_tls_trust *trust;
     // Told of a connection to it as it is up, before TLS, and as it is about to close: whoever ends it from another
     // thread (tmail_conn_shutdown) can from its first moment. nullptr: nobody is.
     void (*using)(void *ctx, struct tmail_conn *conn, bool up);
+    // Told how many bytes each read from it brought, on whatever thread reads. nullptr: nobody is.
+    void (*came)(void *ctx, size_t bytes);
     void *ctx;
 };
 // host:port as shown in messages, appended.

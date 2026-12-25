@@ -319,7 +319,7 @@ static struct tmail_saved_composer *saved_composer_new(struct tmail_app *app, st
     out->replying = saved_kept_new(app, a, &c->replying);
     out->draft_of = saved_kept_new(app, a, &c->draft_of);
     out->start = c->start;
-    out->sending = c->sending;
+    out->sending = c->sending || c->tried.len > 0;
     return out;
 }
 
@@ -495,6 +495,8 @@ static void saved_reader_restore(struct tmail_app *app, const struct tmail_saved
     app->selected = selected;
     struct tmail_app_reader *r = app->reader;
     if (r == nullptr) return;
+    // A start shows it, not he: one he left unread stays so until he opens it.
+    r->marked_read = true;
     r->scroll = saved->scroll;
     if (saved->chosen) {
         r->has_plain = true;
@@ -550,8 +552,8 @@ static void saved_composer_restore(struct tmail_app *app, const struct tmail_sav
     // Whether it changed since it opened, as before: closing it still asks.
     c->start = saved->start;
     if (saved->sending) {
-        tmail_app_error(app, STR("This message was being sent when tuimail stopped: look in Sent before sending it "
-                                 "again"));
+        tmail_app_error(app, STR("This message was being sent, or may have been, when tuimail stopped: look in Sent, and "
+                                 "at what E lists, before sending it again"));
     }
 }
 
@@ -568,7 +570,7 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
         buf_clear(&app->search);
         buf_put(&app->search, s->search);
         tmail_app_reload(app);
-        tmail_app_search_servers(app);
+        tmail_app_search_server(app);
     }
     size_t at = 0;
     app->selected = saved_listed(app, s->selected, &at) ? at : 0;
@@ -633,8 +635,6 @@ static void saved_settings_into(const struct tmail_saved_settings *s, struct tma
     out->threads = s->threads;
     out->confirm_delete = s->confirm_delete;
     out->confirm_send = s->confirm_send;
-    out->check_minutes = s->check_minutes;
-    out->fetch_count = s->fetch_count;
     out->sidebar_width = (uint16_t)(s->sidebar_width > UINT16_MAX ? UINT16_MAX : s->sidebar_width);
     if (s->downloads.len > 0) {
         out->downloads.some = true;

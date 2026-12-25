@@ -21,6 +21,7 @@
 #include <platform/core.h>
 #include <platform/hand.h>
 #include <platform/ipc.h>
+#include <platform/secret.h>
 #include <platform/thread.h>
 
 str tmail_provider_name(enum tmail_provider provider) {
@@ -684,7 +685,12 @@ static bool oauth_usable(str t) {
 enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t status, str body, struct tmail_tokens *out,
                                     struct tmail_err *err) {
     str name = tmail_provider_name(provider);
-    yyjson_doc *doc = yyjson_read(body.ptr, body.len, 0);
+    const size_t room = yyjson_read_max_memory_usage(body.len, 0);
+    char *pool = ALLOC(platform_secret_heap(), char, room);
+    yyjson_alc alc;
+    yyjson_doc *doc = yyjson_alc_pool_init(&alc, pool, room)
+                          ? yyjson_read_opts((char *)body.ptr, body.len, 0, &alc, nullptr) // read only without INSITU
+                          : nullptr;
     yyjson_val *root = doc != nullptr ? yyjson_doc_get_root(doc) : nullptr;
     str access = STR("");
     str refresh = STR("");
@@ -715,7 +721,7 @@ enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t statu
     if (!read) {
         tmail_fail(err, tmail_class_number(tmail_class_http, status), "%.*s's answer didn't read (HTTP %u)",
                    (int)name.len, name.ptr, (unsigned)status);
-    } else if (has_error) {
+    } else if (has_error && status < 500 && status != 429) { // else the server's own trouble: asked again
         struct buf said;
         buf_init(&said, alloc_heap());
         tmail_one_line(has_description ? description : error, 200, &said);
@@ -745,6 +751,7 @@ enum status tmail_oauth_tokens_from(enum tmail_provider provider, uint16_t statu
         st = status_ok;
     }
     yyjson_doc_free(doc);
+    ALLOC_DROP(platform_secret_heap(), pool, room);
     return st;
 }
 
@@ -764,10 +771,10 @@ STATUS static enum status oauth_token_request(enum tmail_provider provider, cons
         return status_failed;
     }
     struct buf form;
-    buf_init(&form, alloc_heap());
+    buf_init(&form, platform_secret_heap());
     tmail_oauth_form(params, n, &form);
     struct buf body;
-    buf_init(&body, alloc_heap());
+    buf_init(&body, platform_secret_heap());
     uint16_t status = 0;
     enum status st = tmail_http_post_form(tmail_conn_io(conn), host, oauth_token_path(provider), STR("application/json"),
                                           buf_str(&form), TMAIL_OAUTH_HTTP_MS, &status, &body, err);
@@ -800,7 +807,7 @@ enum status tmail_oauth_refresh(const struct tmail_oauth_client *client, str ref
 
 enum status tmail_sign_in_finish(struct tmail_sign_in *s, struct tmail_tokens *out, struct tmail_err *err) {
     struct buf code;
-    buf_init(&code, alloc_heap());
+    buf_init(&code, platform_secret_heap());
     if (tmail_sign_in_code(s, s->wait_ms, &code, err) != status_ok) {
         tmail_secret_drop(&code);
         return status_failed;

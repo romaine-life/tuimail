@@ -20,7 +20,7 @@ This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tu
 ## Why tuimail
 
 - **IMAP and SMTP.** Mail stays on the server, in its folders, and is sent through SMTP with TLS or STARTTLS.
-- **New mail at once.** Where the server can (IMAP IDLE), new mail shows the moment it arrives, with a notification through your terminal. Elsewhere tuimail checks every few minutes, and `R` checks now.
+- **New mail at once.** Where the server can (IMAP IDLE), new mail shows the moment it arrives, with a notification through your terminal. Elsewhere, and in the other folders, it's looked for every few minutes, and `R` looks now.
 - **Several accounts.** Each in the sidebar with its folders, and **All inboxes** together at the top. Write from any of them (`←` `→` on From).
 - **Every command a search away.** `/` opens the command palette: type part of what you want ("archive", "reply to all", "check for mail") and `Enter` runs it. Every key has a command there, and one that can't run where you are says why.
 - **Arrows or vim, your choice.** `←↓↑→` and `h j k l` both move, `Enter` opens, `gg` / `G`, `Ctrl-d` / `Ctrl-u`. `?` lists every key, and `O` opens the settings.
@@ -29,10 +29,10 @@ This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tu
 - **Quick to tidy.** `d` deletes (to Trash), `e` archives, `!` marks junk, `m` moves anywhere, `s` stars, `u` marks read or unread, `t` tags. `Space` marks several messages for any of these at once, and `z` undoes the last of them (`Z` lists them, to undo any). `U` unsubscribes from a mailing list.
 - **Conversations.** Replies sit under what they answer, the conversation with the newest message first, so a thread reads top to bottom. They're worked out from the messages themselves, the same for every server; turn them off in the settings (`O`) for a plain newest-first list.
 - **Tags.** Put `work`, `receipts` or any word on a message with `t`. They're kept on the server as keywords, spelled the way Thunderbird spells its tags, so the two show each other's. (Gmail keeps them too, but its website shows only its labels.)
-- **Search.** `/`, then `search` and `Enter`, finds mail by sender, recipients, subject or text: at once in what's on your computer, then on the server, which searches whole messages: the folder's, or in all inboxes each account's inbox. `tag:work` finds what's tagged.
+- **Search.** `/`, then `search` and `Enter`, finds mail by sender, recipients, subject or the start of its text at once, without a connection; then the server looks through whole messages, bulk mail too, the folder's or in all inboxes each account's inbox, and what it finds joins the list. `tag:work` finds what's tagged, and **search the archive** looks in every message kept.
 - **AI agents, on your terms.** Claude Code, where ix runs it, can read and sort your mail: mark, star, tag, move, mark spam, move to Trash, save an attachment to your downloads folder, and unsubscribe you from mailing lists when you ask. Each change asks you first (unless you say not to), shows on the screen and undoes with `z`. Agents can't delete anything for good, write mail, or open links or files.
 - **Says why.** When the mail can't be read (no PC that keeps it can be reached), what is listed stays, an empty list says why, and it comes by itself; tuimail opened then waits for it, and is where you left it once it's there. An account that goes offline says the reason once, at once when the connection is cut and within about two and a half minutes when the net is gone without a word.
-- **Works offline.** Headers and the messages you've opened are kept in a local cache, so the list and what you've read are there without a connection.
+- **Works offline.** The mail is in ix's database, on two of your PCs, so it is there without a connection (a bulk message's text once it's been opened). What you do meanwhile waits, and is made on the server once a PC reaches it.
 - **Make it yours.** Catppuccin, Tokyo Night, Dracula, Gruvbox, Nord and Rosé Pine themes (picked in the settings, `O`), and Nerd Font icons if your font has them.
 - **Private by design.** No account with anyone but your mail provider, no telemetry, no servers in between. Your mail, accounts and settings stay in one folder on your computer, readable only by you.
 
@@ -89,6 +89,7 @@ The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, s
 | `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save, `S` save all) |
 | `H` | Reading: HTML or plain text |
 | `U` | Unsubscribe from a mailing list |
+| `E` | What waits to be sent, and what a server refused, and why: `Enter` opens a message's text, `d` takes it back, or off the list |
 | `R` | Check for mail now |
 | `P` | On an account's row: sign in again, in the browser |
 | `?` / `O` | Every key / the settings and themes |
@@ -157,8 +158,6 @@ mark_read = true         # mark a message read once it's shown
 threads = true           # group the list in conversations
 confirm_delete = false   # ask before moving mail to Trash
 confirm_send = true      # ask before sending (a message without a subject always asks)
-check_minutes = 5        # how often to check where the server can't say at once, and folders other than the inbox (1 to 1440)
-fetch_count = 300        # how many of a folder's newest messages to fetch at first (20 to 5000); older ones as you scroll
 sidebar_width = 28       # in columns (16 to 50)
 
 agents = true            # let AI agents read and sort your mail, while tuimail is open
@@ -185,7 +184,7 @@ tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session
 
 **Unsubscribing** does only what the list's own message offers, and can't be undone:
 
-- Where the message offers one-click unsubscribing (RFC 8058), tuimail sends the list's site that one request, `List-Unsubscribe=One-Click`, and nothing else: no page is opened, nothing on it is loaded, no redirect is followed, and only an https site on the internet is asked.
+- Where the message offers one-click unsubscribing (RFC 8058), tuimail sends the list's site that one request, `List-Unsubscribe=One-Click`, and nothing else: no page is opened, nothing on it is loaded, no redirect is followed, and only an https site on the internet is asked, never an address of the house or a PC. The PC that fetches the mail sends it, once: cut off before the site answered, it's kept as one that may have been done (`E` lists it) and isn't sent again.
 - Otherwise, where it gives an address, tuimail sends "unsubscribe" to that one address, from the account the message came to, and keeps a copy in Sent.
 - A list that unsubscribes only on its web page is left to you: tuimail asks whether to open it, as `U` does, and the agent is told it's yours.
 - The agent hears, for each message, which of these it was, the site or the address's domain, and how it went. At most 200 messages an hour.
@@ -205,7 +204,11 @@ What an agent reads goes to its AI provider, as anything else you show it. tuima
 
 ## Archive
 
-The archive is every message tuimail's old session kept for good, of every account's folders, those deleted or moved since too, but bulk mail (a message with a `List-Unsubscribe` header, or `Precedence: bulk` or `list`). ix's start takes it in by itself from a copy of the session's store, laid on one PC as `~/.local/share/ix/house/mail-session/session.db`, with its `session.db-wal` when it has one, the folder in place by one rename (`src/session.c`). The copy is opened with the session's key (ix's secret `services/tuimail/key`) and only read; what is here already stays as it is. `session.db-taken` beside it keeps how far it is in, so what a release or a restart cuts off goes on from there. While a file named `rest` lies beside it nothing more comes in, for whoever feels the loading at a PC; it goes on within a minute of the file's end. `ix.log` says how far it is and how many came. All in, the copy stays, as the session's sign-ins are in it too, and its archive isn't read again; one that isn't whole, or is sealed with another key, is moved to `mail-session-refused` and said. It is in tuimail's own database: each message in each account it was in, in that account's folder `Archive · kept`, which no server has, so syncing never touches it and forgetting an account keeps it. The job below is what adds to it, once it is on; until then it's the mail the session kept, and only read.
+The archive is every message tuimail's old session kept for good, of every account's folders, those deleted or moved since too, but bulk mail (a message with a `List-Unsubscribe` header, or `Precedence: bulk` or `list`). ix's start takes it in by itself from a copy of the session's store, laid on one PC as `~/.local/share/ix/house/mail-session/session.db`, with its `session.db-wal` when it has one, the folder in place by one rename (`src/session.c`). The copy is opened with the session's key (ix's secret `services/tuimail/key`) and only read; what is here already stays as it is. `session.db-taken` beside it keeps how far it is in, so what a release or a restart cuts off goes on from there. While a file named `rest` lies beside it nothing more comes in, for whoever feels the loading at a PC; it goes on within a minute of the file's end. `ix.log` says how far it is and how many came. One that isn't whole, or is sealed with another key, is moved to `mail-session-refused` and said.
+
+The store has the accounts' sign-ins too. Until the job below is on, they are of no use here: the copy stays, and its archive isn't read again. With the job on they are taken first, each into ix's secrets as `tuimail/refresh-token/<id>` where ix has none of its own, so no account signs in again; then what is left of the archive, and then the copy goes. An empty file `over` laid beside the copy puts them in place of ix's own too, once: for when those are dead. They are never in the open on a disk: the store's pages are opened, and the sign-ins held, in memory that is wiped.
+
+The archive is in tuimail's own database: each message in each account it was in, in that account's folder `Archive · kept`, which no server has, so syncing never touches it and forgetting an account keeps it. The job below adds to it.
 
 Each message keeps when the session kept it, and where it was in each account, as the session saw it: each folder (Gmail's labels), when it was first seen there, and when it was seen gone. Its words, as the session's index held them (subject, sender, recipients and all of its text, however long), are made from the message as it comes in, once for all PCs. From the same reading it gets what the session didn't keep apart, as mail synced has it: the message it answers (so replies thread), its To and Cc apart, whether it has attachments, and its preview.
 
@@ -213,19 +216,30 @@ Search it with **search the archive** in the command palette (`/`): every word m
 
 ## Fetched once for the house
 
-**It is off**: `src/here.c` gives it no servers, so it signs in nowhere, and each window fetches for itself as it always did. That one line is the switch.
+One PC at a time fetches the mail for all of them, a job of ix's backend's (ix/house, `HOUSE_BACKEND_JOB_MAIL`; `src/fetch.h`). It puts the folders, headers, flags and counts in tuimail's database as it finds them, is told of new mail at once (IDLE), looks at the newest messages again every five minutes and at all of them every hour, and keeps each message for good in the archive, once an account however many folders it is in. Bulk mail is left out of the archive (`TMAIL_ARCHIVE_BULK`, one line). When the job moves to another PC, or ix is updated, it goes on from what is in the database, also what the last look at each folder saw: a folder of which the server says the same is not compared again, so a start costs a few KB, not the flags of every message.
 
-One PC at a time fetches the mail for all of them, a job of ix's backend's (ix/house, `HOUSE_BACKEND_JOB_MAIL`; `src/fetch.h`). It puts the folders, headers, flags and counts in tuimail's database as it finds them, is told of new mail at once (IDLE), looks at the newest messages again every five minutes and at all of them every hour, and keeps each message for good in the archive, once an account however many folders it is in, at most 2 GB a day. Bulk mail is left out of the archive (`TMAIL_ARCHIVE_BULK`, one line). When the job moves to another PC, that one goes on from what is in the database.
+- **What you do is a record first** (`tuimail.asked`; deletes for good, `tuimail.pending-delete`), shown on every PC at once and made on the server by the PC that fetches, in the order it was asked. With no PC fetching it waits, and quitting tuimail or switching the PC off loses none of it. No window signs in to a mail server; `src/here.c`'s one line gives the job its servers.
+- **What the server refuses** is kept with its reason, and so is what a lost connection cut off three times. Every open tuimail says so, and `E` lists them until you deal with each.
+- **A message goes out once,** also when the PC that sends it is updated or switched off in that second. Only its last line makes a server send it. Cut off before that, it was given to nobody, and the next job sends it. Cut off after it, it is never sent again by itself: it's looked for in Sent, and when it isn't there within a minute, it's kept as one that may have been sent, with its text: `E`, then `Enter`, opens it to send again yourself. One that the server hasn't been given yet waits, listed with why, while the server can't be reached or says not now, and goes once it does.
+- **What a server sends is counted,** an account and a UTC day, in the database: so the count goes on after an update and on the next PC. Google shuts an account that was sent 2,500 MB in a day, for an hour or for up to a day. So after 500 MB what can wait does, until the next day: older headers, and what the archive still has to download (a message you open comes at once all the same). After 1,000 MB everything waits but what you ask, new mail too, and the account says so: `(offline)`, and why, with the hour when new mail comes again.
+- **Nothing is marked read but by you.** The message under a resting cursor opens beside the list and is marked read a moment later, as is one you open; one that a start of ix shows again, or that comes under the cursor because Claude moved others, isn't.
+- **A search on the server and a list's one-click unsubscribe** are asked the same way, but made aside, on a connection of their own, so new mail and your other changes don't wait for them (`src/fetch_aside.c`). While no PC fetches, or the server can't be reached, the search says that it waits and why.
+- **The archive's numbers** are the session's for what the session kept, and from 1,000,000,000 up for what the job keeps, so either may come first. A message the session kept already, by its Message-ID and size, gets no second number, and one the job kept first isn't put again as the session's: only where the session saw it is added. The database sees to both as it writes, so the two may run at once.
 
-- **What you do is a record first** (`tuimail.asked`; deletes for good, `tuimail.pending-delete`), shown on every PC at once and made on the server by the PC that fetches, in the order it was asked. With no PC fetching it waits.
-- **What the server refuses** is kept with its reason, and so is what a lost connection cut off three times.
-- **A message being sent when its connection is lost is never sent again by itself.** It's looked for in Sent; when it isn't there within a minute, it's kept as one that may have been sent, with its text.
-- **The archive's numbers** are the session's for what the session kept, and from 1,000,000,000 up for what the job keeps, so either may come first. A message the session kept already, by its Message-ID and size, gets no second number.
+### On, and off again
+
+It is on: `src/here.c`'s one line gives the job the house's servers. ix took both accounts' sign-ins from a copy of the old session's store as it started with that (`src/session.c`), and the job signs in with them, whichever PC has it. One PC's `ix.log` says `this PC runs a job of the backend's job=mail`; when something fails, that log says what (`fetching the mail`), and the account's row and `E` say why. The old session may run on beside it: they share nothing but the mailboxes, which it only reads.
+
+**Off again** is a release with that line `nullptr`. Then no mail comes or goes, and tuimail says so:
+
+- Each account is `(offline)`: `this version of ix fetches no mail and sends none`. What is in ix stays, and can be read and searched.
+- What still waited is listed as not done (`E`), a letter with its text, and nothing more is taken. So nothing asked then is made by itself when a later release fetches again, days or weeks on.
+- What was done at the server until then stays there: what you sent, marked, moved or deleted. By itself ix changes nothing there.
 
 ## Privacy and security
 
 - **Nothing fetched to read.** HTML is turned into text on your computer; pictures are shown by their description, never downloaded, so senders can't tell when you read their mail.
-- **Signing in keeps no password.** With Microsoft or Google, you sign in on their page in your browser; tuimail keeps only the sign-in's token, in ix's secrets (sealed by the PC's chip, never in a file of tuimail's), and gets short-lived ones with it as needed. The browser comes back to tuimail on this computer only, and a sign-in is good only to the tuimail that asked for it (PKCE).
+- **Signing in keeps no password.** With Microsoft or Google, you sign in on their page in your browser; tuimail keeps only the sign-in's token, in ix's secrets (sealed by the PC's chip, never in a file of tuimail's), and gets short-lived ones with it as needed, both in memory that no crash dump has. The browser comes back to tuimail on this computer only, and a sign-in is good only to the tuimail that asked for it (PKCE).
 - **TLS, checked.** Connections use TLS (or STARTTLS, which must succeed before anything is sent) and your system's trusted certificates. An unencrypted connection is allowed only to a server on your own computer, at its loopback address.
 - **Nothing about your computer in what you send.** Messages go out with a random Message-ID and a UTC date, and tuimail greets SMTP servers as `[127.0.0.1]`, so your computer's name never ends up in mail headers.
 - **Text from senders can't take over your terminal.** Control characters, escape sequences and direction-changing characters are taken out of everything shown, copied or notified.
@@ -245,7 +259,7 @@ Everything is in one folder on your machine (`tuimail --help` prints its path):
 | Windows | `%LOCALAPPDATA%\tuimail` |
 | Linux | `$XDG_DATA_HOME/tuimail`, else `~/.local/share/tuimail` |
 
-The cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists are in tuimail's database, which ix's backend keeps, a copy on each of two PCs (`gen/tuimail/records.proto`, asked by the calls in `gen/tuimail/calls.proto`), beside the archive. The PC in front of you asks for a page at a time, and either PC answers with the other off. What an ix before it kept on the house's log is brought in once. A `tuimail.db` from before is read in at the next start and kept as `tuimail.db.imported`. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. The accounts and sign-ins aren't in it: they're ix's secrets.
+The cache of your folders, headers and the messages you've opened, the addresses used for completing To, Cc and Bcc, and the changes `Z` lists are in tuimail's database, which ix's backend keeps, a copy on each of two PCs (`gen/tuimail/records.proto`, asked by the calls in `gen/tuimail/calls.proto`), beside the archive. The PC in front of you asks for a page at a time, and either PC answers with the other off. What an ix before it kept on the house's log is brought in once. A `tuimail.db` from before is read in at the next start and kept as `tuimail.db.imported`; deletes for good that still waited in it are left there, never made by themselves. Attachments you open go to its `opened/` folder. `tuimail.log` records starts, stops, crashes and what failed, kept to about 1 MB, safe to share: an account appears only as its number, which `tuimail --check` shows. The accounts and sign-ins aren't in it: they're ix's secrets.
 
 ### Where you were
 
@@ -269,7 +283,7 @@ Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`
 The Rust tuimail did these, and the C doesn't. A usage review on 2026-12-09 (ORD-362) found that over 30 days, all 285 changes to mail were made by AI agents, none with a key. Both accounts were Gmail over IMAP, signed in with OAuth2. `accounts.toml` hadn't changed in 7 weeks, and `tuimail.db` showed no POP3 use. On 2026-12-10, c-drop-audit checked each drop below against Nelson's designs: every one predates his fork, and none has a design of his behind it. So the drops stand. The settings popup, the info panel, the command palette and the archive search were dropped at first and then restored, because Nelson designed them.
 
 - **The add-account form (`+`) and removing an account (`x`).** Accounts come from ix's secrets. To add or remove one, change ix's secret `home/tuimail/accounts` (`secrets replace`, or OpenBao before a birth).
-- **The session.** The Rust could send every account through tuimail's session (romaine-life/tuimail-session, on the home cluster), which signed in for the house and kept an archive of every message. ix reaches no system outside it while it runs (kb absorbed-systems-during-genesis), so each PC's tuimail signs in to each account itself, its sign-in in ix's secrets, and the archive is in tuimail's own database ([Archive](#archive)), which the session no longer adds to.
+- **The session.** The Rust could send every account through tuimail's session (romaine-life/tuimail-session, on the home cluster), which signed in for the house and kept an archive of every message. ix reaches no system outside it while it runs (kb absorbed-systems-during-genesis), so the PC that fetches for the house signs in to each account, its sign-in in ix's secrets, and the archive is in tuimail's own database ([Archive](#archive)), which the session no longer adds to.
 - **POP3.** Every account is IMAP.
 - **Password sign-in:** app passwords, `password = "keychain"` or `"ask"`, and `password_command` (with OAuth2 too). Accounts sign in with Microsoft or Google only. With them goes Proton Mail Bridge, which takes a password. IMAP `LOGIN` and SMTP `AUTH PLAIN` are kept only so the tests can log in to GreenMail and the stand-in servers.
 - **`--demo`,** the made-up accounts and mail run as the app. `demo.c` stays as the tests' mail.

@@ -1,7 +1,10 @@
 // The mail archive as it is brought in, with its words: a birth's or a release's files (<house>\born\, ix/wad's
 // wad_born.h) and the bodies on the house's log from before (brought.c). A message's words, and what its record lacks,
 // are made here from its body on its way in, so what is in the database is searched from then on; the parts of a big one
-// are in before it. A load cut off anywhere is run again from the start, and makes and puts what is missing alone.
+// are in before it. A load cut off anywhere is run again from the start, and makes and puts what is missing alone. What
+// the job that fetches the mail (fetch.h) has archived by itself by then isn't put a second time under another number:
+// where the session saw it goes to ix's own.
+#include <platform/core.h>
 #include <platform/file.h>
 #include <wad_born.h>
 
@@ -10,6 +13,8 @@
 
 // What one call puts at most, about: well inside one change.
 enum : size_t { BORN_RECORDS = 256, BORN_PUTS = 64, BORN_BYTES = (size_t)256 * 1024 };
+// What a part's key has past its body's (tmail_key_part).
+enum : size_t { BORN_PART_SUFFIX = 5 };
 
 // ---- records put
 
@@ -251,16 +256,44 @@ struct born_file {
     size_t put;
 };
 
+// Of an archive's bodies in keyed, or their parts, those whose message was left out are left out too.
+STATUS static enum status born_with_message(const struct lang_line *line, struct tmail_rec_keyed *keyed, size_t n,
+                                            bool parts, size_t *left, struct error *err) {
+    const size_t suffix = parts ? BORN_PART_SUFFIX : 0;
+    struct tmail_rec_keyed *of = ALLOC_ZEROED(alloc_heap(), struct tmail_rec_keyed, n + 1);
+    bool *there = ALLOC_ZEROED(alloc_heap(), bool, n + 1);
+    for (size_t i = 0; i < n; i++) {
+        of[i].key = str_slice(keyed[i].key, 0, keyed[i].key.len > suffix ? keyed[i].key.len - suffix : 0);
+    }
+    *left = 0;
+    enum status st = tmail_bring_there(line, STR("tuimail.message"), of, n, there, err);
+    for (size_t i = 0; st == status_ok && i < n; i++) {
+        if (there[i] || !born_archived(of[i].key)) {
+            keyed[(*left)++] = keyed[i];
+        }
+    }
+    ALLOC_DROP(alloc_heap(), there, n + 1);
+    ALLOC_DROP(alloc_heap(), of, n + 1);
+    return st;
+}
+
 enum status tmail_bring_archived(const struct lang_line *line, str type, struct tmail_rec_keyed *keyed, size_t count,
                                  size_t *put, struct error *err) {
-    if (str_eq(type, STR(WAD_BORN_TUIMAIL_BODY)) || count == 0) {
-        return tmail_bring_bodies(line, keyed, count, put, err);
+    if (count == 0) {
+        return status_ok;
+    }
+    const bool bodies = str_eq(type, STR(WAD_BORN_TUIMAIL_BODY));
+    const bool messages = str_eq(type, STR(WAD_BORN_TUIMAIL_MESSAGE));
+    size_t left = count;
+    enum status st = messages ? status_ok : born_with_message(line, keyed, count, !bodies, &left, err);
+    if (bodies) {
+        return st == status_ok ? tmail_bring_bodies(line, keyed, left, put, err) : st;
     }
     // Those that are in aren't sent again: a load run again goes past them fast.
     bool *there = ALLOC_ZEROED(alloc_heap(), bool, count);
     size_t missing = 0;
-    enum status st = tmail_bring_there(line, type, keyed, count, there, err);
-    for (size_t i = 0; st == status_ok && i < count; i++) {
+    st = st == status_ok ? tmail_bring_there(line, type, keyed, left, there, err) : st;
+    for (size_t i = 0; st == status_ok && i < left; i++) {
         if (!there[i]) {
             keyed[missing++] = keyed[i];
         }
@@ -282,8 +315,9 @@ STATUS static enum status born_put(void *ctx, const struct wad_born_record *reco
 }
 
 enum status tmail_born_over(const struct lang_line *line, str born, size_t *brought, struct error *err) {
-    // A body last: it is put with what is made of it, from its parts, into its message's record.
-    static const char *const types[] = {WAD_BORN_TUIMAIL_BODY_PART, WAD_BORN_TUIMAIL_MESSAGE, WAD_BORN_TUIMAIL_BODY};
+    // The messages first, which say what the rest is of. A body last: it is put with what is made of it, from its parts,
+    // into its message's record.
+    static const char *const types[] = {WAD_BORN_TUIMAIL_MESSAGE, WAD_BORN_TUIMAIL_BODY_PART, WAD_BORN_TUIMAIL_BODY};
     *brought = 0;
     enum status st = status_ok;
     for (size_t t = 0; t < sizeof types / sizeof types[0] && st == status_ok; t++) {
@@ -304,7 +338,9 @@ enum status tmail_born(str born, size_t *brought, struct error *err) {
     buf_init(&laid, alloc_heap());
     platform_path_join(&laid, platform_path_parent(born), STR(TMAIL_SESSION_LAID));
     enum status st = tmail_born_over(&line, born, brought, err);
-    st = st == status_ok ? tmail_session_laid(&line, buf_str(&laid), nullptr, err) : st;
+    st = st == status_ok ? tmail_session_laid(&line, buf_str(&laid), nullptr,
+                                                    tmail_job_fetches() ? secrets_bring : nullptr, err)
+                               : st;
     buf_drop(&laid);
     return st;
 }

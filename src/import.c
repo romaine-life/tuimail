@@ -179,18 +179,6 @@ static bool import_body(void *ctx, int64_t rowid, const struct tmail_old_value *
     return im->result == status_ok;
 }
 
-// pending_deletes: account, folder, uidvalidity, uid.
-static bool import_delete(void *ctx, int64_t rowid, const struct tmail_old_value *c, size_t n) {
-    (void)rowid;
-    struct import *im = ctx;
-    const struct tmail_rec_pending_delete r = {.account = old_text(c, n, 0),
-                                               .folder = old_text(c, n, 1),
-                                               .uidvalidity = old_u32(c, n, 2),
-                                               .uid = old_u32(c, n, 3)};
-    return import_put(im, "tuimail.pending-delete", import_key(im, r.account, r.folder, &r.uid),
-                      &tmail_rec_pending_delete_desc, &r);
-}
-
 // local_uids: account, folder, last.
 static bool import_local(void *ctx, int64_t rowid, const struct tmail_old_value *c, size_t n) {
     (void)rowid;
@@ -293,13 +281,13 @@ STATUS enum status tmail_store_import(struct tmail_store *s, str path, struct tm
     im->err = err;
     im->oldest = platform_unix_ms() / 1000 - TMAIL_KEEP_CHANGES_FOR;
     alloc_arena_init(&im->arena, alloc_heap());
+    // Not its pending_deletes: a delete for good that waited in it isn't made at the server by itself, however long after.
     static const struct {
         const char *table;
         tmail_old_row_fn *row;
     } tables[] = {
-        {"folders", import_folder},     {"messages", import_message}, {"bodies", import_body},
-        {"pending_deletes", import_delete}, {"local_uids", import_local}, {"addresses", import_address},
-        {"changes", import_change},     {"changed", import_changed},
+        {"folders", import_folder},   {"messages", import_message}, {"bodies", import_body},   {"local_uids", import_local},
+        {"addresses", import_address}, {"changes", import_change},   {"changed", import_changed},
     };
     for (size_t t = 0; im->result == status_ok && t < sizeof tables / sizeof tables[0]; t++) {
         bool found = false;

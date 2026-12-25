@@ -33,7 +33,7 @@ service Mail {
   // account's were last found.
   rpc Asks(AsksAsk) returns (AsksAnswer);
   rpc Accounts(AccountsAsk) returns (AccountsAnswer);
-  // A folder's messages as a check compares them with the server's (uid, flags, tags), or those the archive hasn't.
+  // A folder's messages as a check compares them with the server's, or those the archive hasn't.
   rpc Checked(CheckedAsk) returns (CheckedAnswer);
   // Messages looked for in the archive.
   rpc InArchive(InArchiveAsk) returns (InArchiveAnswer);
@@ -47,6 +47,11 @@ service Mail {
   }
   // A folder's counts, or what is kept of it. A folder that isn't there stays so.
   rpc SetFolder(SetFolderAsk) returns (SetFolderAnswer) {
+    option (changes) = true;
+  }
+  // What a look at a folder saw (its record's looked and whole_at), with its counts there. One that isn't there, or was made
+  // again on the server since, stays as it is.
+  rpc SetLooked(SetLookedAsk) returns (SetLookedAnswer) {
     option (changes) = true;
   }
   // Mail forgotten, a page a call (more): a folder's, whose state is then as new; or an account's, with its folders and
@@ -111,15 +116,19 @@ service Mail {
   rpc PutFetched(PutFetchedAsk) returns (PutFetchedAnswer) {
     option (changes) = true;
   }
-  // A message kept for good in the archive, whose parts are in already, and where it was; or, when it is there, where alone.
+  // A message kept for good in the archive, whose parts are in already, and where it was.
   rpc KeepArchived(KeepArchivedAsk) returns (KeepArchivedAnswer) {
+    option (changes) = true;
+  }
+  // Messages of a folder that the archive has: where each was seen noted there, and its number with its headers.
+  rpc PlaceArchived(PlaceArchivedAsk) returns (PlaceArchivedAnswer) {
     option (changes) = true;
   }
   // Messages the archive leaves out, and why.
   rpc PassArchive(PassArchiveAsk) returns (PassArchiveAnswer) {
     option (changes) = true;
   }
-  // Bytes about to be downloaded for the archive, added to the account's of that day.
+  // Bytes its servers sent, or are about to, added to the account's of that day.
   rpc Spend(SpendAsk) returns (SpendAnswer) {
     option (changes) = true;
   }
@@ -287,6 +296,20 @@ message SetFolderAsk {
 
 message SetFolderAnswer {}
 
+message SetLookedAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 uidvalidity = 3;
+  uint32 unread = 4;
+  uint32 total = 5;
+  uint64 looked = 6;
+  uint32 looked_exists = 7;
+  uint32 looked_next = 8;
+  int64 whole_at = 9;
+}
+
+message SetLookedAnswer {}
+
 message ForgetAsk {
   string account = 1;
   bool in_folder = 2;
@@ -440,7 +463,7 @@ message BringAnswer {
 
 message AsksAsk {
   string account = 1; // empty: every one's
-  bool to_make = 2;   // but those that failed
+  bool to_make = 2;   // but those that failed or were found
 }
 
 message AsksAnswer {
@@ -466,8 +489,19 @@ message CheckedAsk {
 }
 
 message CheckedAnswer {
-  repeated Message messages = 1;
+  repeated Message messages = 1; // to archive
   uint32 next = 2; // low, or to_archive_below, to go on from; 0: that was all
+  repeated CheckedFlags flags = 3; // from low
+}
+
+// A message as a check compares it: a folder has them by the ten thousand, so no more than that.
+message CheckedFlags {
+  uint32 uid = 1;
+  bool seen = 2;
+  bool flagged = 3;
+  bool answered = 4;
+  bool draft = 5;
+  string tags = 6;
 }
 
 // A message as the archive knows it again: its Message-ID (without brackets) and size.
@@ -492,10 +526,20 @@ message Archive {
 
 message AskAsk {
   Asked asked = 1; // with an id when its message is in already, under one NextUid gave; else it is given one
+  // A message asked for before with no answer, each time he did, the last one last: this one stands for them, put in the
+  // place of what still waits in one change, or refused.
+  repeated AskedBefore before = 2;
+}
+
+message AskedBefore {
+  string account = 1;
+  uint32 id = 2;
+  bool draft = 3; // to be put in Drafts, not sent
 }
 
 message AskAnswer {
   uint32 id = 1;
+  string refused = 2; // why it isn't asked for: a server has, has had or may have had the one before
 }
 
 message SetAskedAsk {
@@ -506,9 +550,20 @@ message SetAskedAsk {
   bool given_up = 5; // nothing follows from it
   bool copied = 6;   // send: its copy is there already
   int64 at = 7;      // Unix seconds: now
+  // "found": the messages, under this uidvalidity
+  repeated uint32 uids = 8;
+  uint32 uidvalidity = 9;
+  bool taken_back = 10; // a message still to be sent or put in Drafts, by him: it fails with why, its text kept; refused
+                        // once a server may have it
+  reserved 11;
+  bool unsure = 12;     // "failed": a server may have taken it all the same
 }
 
-message SetAskedAnswer {}
+message SetAskedAnswer {
+  // A state set of one that is made, taken back or given up, or a send begun that another has begun: nothing is to be done
+  // about it.
+  bool gone = 1;
+}
 
 message SetAccountAsk {
   Account account = 1;
@@ -530,15 +585,27 @@ message PutFetchedAsk {
 message PutFetchedAnswer {}
 
 message KeepArchivedAsk {
+  reserved 7;
   string account = 1;
   uint32 number = 2;
   Message message = 3; // as it is in its folder
   uint32 uidvalidity = 4;
-  int64 at = 5;          // Unix seconds: now
-  Archived archived = 6; // none: the archive has it
+  int64 at = 5; // Unix seconds: now
+  Archived archived = 6;
 }
 
 message KeepArchivedAnswer {}
+
+message PlaceArchivedAsk {
+  string account = 1;
+  string folder = 2;
+  uint32 uidvalidity = 3;
+  int64 at = 4;                // Unix seconds: now
+  repeated uint32 uids = 5;
+  repeated uint32 numbers = 6; // the archive's, one for each
+}
+
+message PlaceArchivedAnswer {}
 
 message PassArchiveAsk {
   string account = 1;

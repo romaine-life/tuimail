@@ -1,7 +1,9 @@
 // The mail tuimail's old session kept comes in whole from a copy of its sealed store, laid for ix's start, and what can't
 // be opened is refused, never read wrong. test/session_store is a made-up store, copied while it was open, sealed as SQLCipher 4
 // does with the key 01 02 .. 20: 70 letters (session_letter); 2 is bulk mail, 3 is in no account, 1 in two accounts, and
-// 6 and that 1 left INBOX are in its log alone.
+// 6 and that 1 left INBOX are in its log alone. sign-ins.db beside it is another, without mail: the made-up sign-ins of two
+// accounts, the second's longer than a page, and one that was signed out. refused.db has two, one under a name too long
+// for ix's secrets.
 #include <platform/file.h>
 #include <test_harness.h>
 
@@ -13,6 +15,13 @@ static const unsigned char session_db[] = {
 };
 static const unsigned char session_log[] = {
 #embed "session_store/session.db-wal"
+};
+
+static const unsigned char sign_ins_db[] = {
+#embed "session_store/sign-ins.db"
+};
+static const unsigned char refused_db[] = {
+#embed "session_store/refused.db"
 };
 
 enum : uint32_t { SESSION_LETTERS = 70 };
@@ -33,15 +42,22 @@ static void put_file(str path, const unsigned char *bytes, size_t len) {
     CHECK(platform_file_write(path, (str){(const char *)bytes, len}, &err) == status_ok);
 }
 
-// The copy laid at dir for ix's start, its log beside it.
-static void lay(str dir, const unsigned char *db, size_t len) {
+// A copy laid at dir for ix's start; and the one with mail, its log beside it.
+static void lay_alone(str dir, const unsigned char *db, size_t len) {
     struct error err;
     struct buf path;
     buf_init(&path, alloc_heap());
     CHECK(platform_dir_create_all(dir, &err) == status_ok);
     platform_path_join(&path, dir, STR("session.db"));
     put_file(buf_str(&path), db, len);
-    buf_put(&path, STR("-wal"));
+    buf_drop(&path);
+}
+
+static void lay(str dir, const unsigned char *db, size_t len) {
+    lay_alone(dir, db, len);
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    platform_path_join(&path, dir, STR("session.db-wal"));
     put_file(buf_str(&path), session_log, sizeof session_log);
     buf_drop(&path);
 }
@@ -75,10 +91,10 @@ static void laid_for_a_start(const uint8_t key[static 32], const unsigned char *
     struct lang_told told = LANG_TOLD_INIT;
     const struct lang_line line = lang_line_to((struct lang_carrier){.carry = asks_carry, .told = &told});
     struct error err;
-    CHECK(tmail_session_laid(&line, buf_str(&dir), key, &err) == status_ok); // none is laid
+    CHECK(tmail_session_laid(&line, buf_str(&dir), key, nullptr, &err) == status_ok); // none is laid
     lay(buf_str(&dir), session_db, sizeof session_db);
     size_t tries = 0;
-    for (asks_left = 0; tmail_session_laid(&line, buf_str(&dir), key, &err) != status_ok; asks_left = ++tries) {
+    for (asks_left = 0; tmail_session_laid(&line, buf_str(&dir), key, nullptr, &err) != status_ok; asks_left = ++tries) {
         CHECK(tries < 100 && platform_is_file(buf_str(&path)));
     }
     struct tmail_session_brought got;
@@ -87,11 +103,74 @@ static void laid_for_a_start(const uint8_t key[static 32], const unsigned char *
     CHECK(platform_dir_remove_all(buf_str(&dir), &err) == status_ok);
     lay(buf_str(&dir), torn, sizeof session_db);
     asks_left = 100;
-    CHECK(tmail_session_laid(&line, buf_str(&dir), key, &err) == status_ok);
+    CHECK(tmail_session_laid(&line, buf_str(&dir), key, nullptr, &err) == status_ok);
     CHECK(!platform_is_dir(buf_str(&dir)) && platform_is_dir(buf_str(&aside)));
     buf_drop(&path);
     buf_drop(&aside);
     buf_drop(&dir);
+}
+
+// Home, as the sign-ins are put: it can't be asked the first time.
+static size_t asked;
+
+STATUS static enum status takes(struct secrets_brought *all, size_t count, str version, struct error *err) {
+    (void)version;
+    if (asked++ == 0) {
+        error_set(err, "home can't be asked");
+        return status_failed;
+    }
+    struct buf second;
+    buf_init(&second, alloc_heap());
+    for (int i = 0; i < 230; i++) {
+        buf_format(&second, "made-up-refresh-token-%04d.", i);
+    }
+    EXPECT(count == 2);
+    for (size_t i = 0; i < count; i++) {
+        const bool me = str_eq(all[i].name, STR("tuimail/refresh-token/you@example.org"));
+        EXPECT(me || str_eq(all[i].name, STR("tuimail/refresh-token/work@example.com")));
+        EXPECT(str_eq(all[i].value, me ? STR("made-up-refresh-token-one") : buf_str(&second)) && all[i].over);
+        all[i].came = secrets_came_taken;
+    }
+    buf_drop(&second);
+    return status_ok;
+}
+
+STATUS static enum status takes_one(struct secrets_brought *all, size_t count, str version, struct error *err) {
+    (void)version, (void)err;
+    EXPECT(count == 1 && str_eq(all[0].name, STR("tuimail/refresh-token/you@example.org")));
+    all[0].came = secrets_came_taken;
+    return status_ok;
+}
+
+// A store's sign-ins become ix's, whole; until they are its copy stays, and what says that they go over ix's own. One that
+// ix can't keep is nowhere else: its copy is put aside, never removed.
+TEST(the_sessions_sign_ins_come_in_before_its_copy_goes) {
+    struct tmail_store s;
+    alone_store(&s);
+    struct error err;
+    struct buf dir, over;
+    buf_init(&dir, alloc_heap());
+    platform_path_join(&dir, buf_str(&alone.own), STR(TMAIL_SESSION_LAID));
+    lay_alone(buf_str(&dir), sign_ins_db, sizeof sign_ins_db);
+    buf_init(&over, alloc_heap());
+    platform_path_join(&over, buf_str(&dir), STR("over"));
+    put_file(buf_str(&over), sign_ins_db, 0);
+    uint8_t key[32];
+    for (size_t i = 0; i < sizeof key; i++) {
+        key[i] = (uint8_t)(i + 1);
+    }
+    CHECK(tmail_session_laid(&s.line, buf_str(&dir), key, takes, &err) == status_failed);
+    CHECK(platform_is_file(buf_str(&over)));
+    CHECK(tmail_session_laid(&s.line, buf_str(&dir), key, takes, &err) == status_ok && asked == 2);
+    CHECK(!platform_is_dir(buf_str(&dir)));
+    lay_alone(buf_str(&dir), refused_db, sizeof refused_db);
+    CHECK(tmail_session_laid(&s.line, buf_str(&dir), key, takes_one, &err) == status_ok);
+    buf_clear(&over);
+    buf_format(&over, "%.*s-refused/session.db", (int)dir.len, dir.ptr);
+    CHECK(!platform_is_dir(buf_str(&dir)) && platform_is_file(buf_str(&over)));
+    buf_drop(&over);
+    buf_drop(&dir);
+    alone_end();
 }
 
 TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
@@ -157,8 +236,12 @@ TEST(the_sessions_archive_comes_in_whole_or_is_refused) {
           str_eq(buf_str(&m.summary.from.addr), STR("ann@example.org")));
     tmail_message_drop(&m);
 
-    // A copy with one byte changed is refused where it is.
+    // Two copies of one store may differ in the log alone: the other isn't taken for the one that is in.
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_ok && got.before);
     CHECK(platform_file_remove(buf_str(&log), &err) == status_ok);
+    CHECK(tmail_session_bring(&s.line, buf_str(&path), key, &got, &err) == status_ok && !got.before && !got.logged);
+
+    // A copy with one byte changed is refused where it is.
     buf_clear(&log);
     buf_format(&log, "%.*s-taken", (int)path.len, path.ptr); // what says it is in
     CHECK(platform_file_remove(buf_str(&log), &err) == status_ok);

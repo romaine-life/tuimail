@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "platform/file.h"
+#include "platform/secret.h"
 
 // The most a table's B-tree is deep, and the most one row holds: past them the file is damaged.
 #define OLD_DB_MAX_DEPTH 40U
@@ -25,6 +26,7 @@ enum : size_t { OLD_SEALED_PAGE = 4096, OLD_SALT = 16, OLD_IV = 16, OLD_MAC = 64
 
 struct tmail_old_db {
     struct platform_file file;
+    struct allocator *a; // what its pages are opened into, and its rows given from
     uint32_t page_size;
     uint32_t usable; // the page size less the bytes each page reserves
     uint32_t pages;
@@ -241,12 +243,14 @@ STATUS static enum status old_unseal(const struct tmail_old_db *db, uint32_t n, 
         return old_damaged(err, "a page that can't be opened");
     }
     memcpy(&page->ptr[from], plain, len);
+    mbedtls_platform_zeroize(plain, sizeof plain);
     return status_ok;
 }
 
 STATUS enum status tmail_old_db_open(str path, const uint8_t *key, struct tmail_old_db **out, struct tmail_err *err) {
     *out = nullptr;
     struct tmail_old_db *db = ALLOC_ZEROED(alloc_heap(), struct tmail_old_db, 1);
+    db->a = alloc_heap();
     buf_init(&db->wal, alloc_heap());
     struct error e;
     if (platform_file_open(path, platform_open_read, &db->file, &e) != status_ok) {
@@ -331,6 +335,10 @@ void tmail_old_db_close(struct tmail_old_db *db) {
     buf_drop(&db->wal);
     ALLOC_DROP(alloc_heap(), db->wal_at, db->wal_pages);
     ALLOC_DROP(alloc_heap(), db, 1);
+}
+
+void tmail_old_db_secret(struct tmail_old_db *db) {
+    db->a = platform_secret_heap();
 }
 
 bool tmail_old_db_logged(const struct tmail_old_db *db) {
@@ -510,7 +518,7 @@ STATUS static enum status old_walk_page(struct old_walk *w, uint32_t n, uint32_t
         return old_damaged(err, "a table's tree");
     }
     struct buf page;
-    buf_init(&page, alloc_heap());
+    buf_init(&page, w->db->a);
     enum status s = old_page(w->db, n, &page, err);
     str p = str_slice(buf_str(&page), 0, s == status_ok ? w->db->usable : 0);
     size_t head = n == 1 ? 100 : 0;
@@ -542,8 +550,8 @@ STATUS static enum status old_walk_page(struct old_walk *w, uint32_t n, uint32_t
 STATUS static enum status old_walk_tree(struct tmail_old_db *db, uint32_t root, int64_t after, tmail_old_row_fn *row,
                                         void *ctx, struct tmail_err *err) {
     struct old_walk w = {.db = db, .row = row, .ctx = ctx, .after = after};
-    buf_init(&w.payload, alloc_heap());
-    buf_init(&w.overflow, alloc_heap());
+    buf_init(&w.payload, db->a);
+    buf_init(&w.overflow, db->a);
     enum status s = old_walk_page(&w, root, 0, err);
     buf_drop(&w.payload);
     buf_drop(&w.overflow);

@@ -32,6 +32,7 @@ const struct tmail_command tmail_commands[] = {
     {.group = STR("mail"), .name = STR("undo"), .keys = STR("z"), .what = STR("undo the last change"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('z')}, .n = 1},
     {.group = STR("mail"), .name = STR("changes"), .keys = STR("Z"), .what = STR("the changes made, to undo one"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('Z')}, .n = 1},
     {.group = STR("mail"), .name = STR("check for mail"), .keys = STR("R"), .what = STR("check every account now"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('R')}, .n = 1},
+    {.group = STR("mail"), .name = STR("not done"), .keys = STR("E"), .what = STR("what waits to be sent, and what a server refused"), .at = tmail_where_main, .run = tmail_command_keys, .presses = {CMD_KEY('E')}, .n = 1},
     {.group = STR("reading"), .name = STR("next message"), .keys = STR("J  n"), .what = STR("the next message in the list"), .at = tmail_where_reader, .run = tmail_command_keys, .presses = {CMD_KEY('J')}, .n = 1},
     {.group = STR("reading"), .name = STR("previous message"), .keys = STR("K  p"), .what = STR("the previous message in the list"), .at = tmail_where_reader, .run = tmail_command_keys, .presses = {CMD_KEY('K')}, .n = 1},
     {.group = STR("reading"), .name = STR("links"), .keys = STR("o"), .what = STR("the message's links: open, or y copy"), .at = tmail_where_reader, .run = tmail_command_keys, .presses = {CMD_KEY('o')}, .n = 1},

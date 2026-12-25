@@ -458,24 +458,7 @@ static void on_reader_key(struct tmail_app *app, struct tui_key_event key) {
 void tmail_app_search_end(struct tmail_app *app) {
     app->has_search = false;
     buf_clear(&app->search);
-    tmail_keys_clear(&app->searched);
-}
-
-void tmail_app_search_servers(struct tmail_app *app) {
-    if (!app->has_search || app->demo) {
-        return;
-    }
-    for (size_t i = 0; i < app->accounts.len; i++) {
-        if (!app->place.all_inboxes && i != app->place.account) {
-            continue;
-        }
-        struct tmail_request r;
-        tmail_request_init(&r, tmail_request_search, app->a);
-        buf_put(&r.folder, app->place.all_inboxes ? tmail_app_inbox(&app->accounts.items[i])
-                                                  : buf_str(&app->place.folder));
-        buf_put(&r.query, buf_str(&app->search));
-        tmail_app_send(app, i, &r);
-    }
+    tmail_app_search_server_end(app);
 }
 
 void tmail_app_run_search(struct tmail_app *app, str query) {
@@ -490,7 +473,7 @@ void tmail_app_run_search(struct tmail_app *app, str query) {
     app->list_scroll = 0;
     tmail_app_reload(app);
     app->focus = tmail_focus_list;
-    tmail_app_search_servers(app);
+    tmail_app_search_server(app);
 }
 
 static void prompt_enter(struct tmail_app *app) {
@@ -631,6 +614,9 @@ static void picker_enter(struct tmail_app *app, struct tmail_picker *p) {
     case tmail_picker_links:
     case tmail_picker_attachments:
         break; // tmail_app_picked
+    case tmail_picker_not_done:
+        tmail_app_not_done_open(app, p, false);
+        break;
     case tmail_picker_archive:
         if (n < p->ids.len && n < p->targets.len) {
             tmail_app_read_archived(app, buf_str(&p->targets.items[n]), p->ids.items[n]);
@@ -670,6 +656,11 @@ static void on_picker_key(struct tmail_app *app, struct tui_key_event key) {
         p->selected = 0;
     } else if (is_char(key, 'G') || k == tui_key_end) {
         p->selected = last;
+    } else if (p->kind == tmail_picker_not_done && is_char(key, 'd')) {
+        app->picker = nullptr;
+        tmail_app_not_done_open(app, p, true);
+        tmail_picker_drop(p);
+        ALLOC_DROP(app->a, p, 1);
     } else if (k == tui_key_enter || is_char(key, 's') || is_char(key, 'y') ||
                (is_char(key, 'S') && p->kind == tmail_picker_attachments)) {
         app->picker = nullptr; // taken: what it does may open another
@@ -716,9 +707,6 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
                     tmail_app_error(app, STR("Not deleted: the account has no Trash folder now"));
                 }
             }
-            break;
-        case tmail_confirm_quit:
-            app->quit = true;
             break;
         case tmail_confirm_agent:
             tmail_app_agent_answer(app, c->ask, true);
@@ -827,7 +815,7 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
     }
     bool ctrl = ctrl_of(key);
     if (ctrl && is_char(key, 'c') && app->composer == nullptr && app->confirm == nullptr) {
-        tmail_app_ask_quit(app);
+        app->quit = true;
         return;
     }
     if (app->confirm != nullptr) {
@@ -868,15 +856,12 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
     }
     if (!ctrl) {
         if (is_char(key, 'q') && (app->focus != tmail_focus_reader || app->wide)) {
-            tmail_app_ask_quit(app);
+            app->quit = true;
             return;
         }
         if (is_char(key, 'R')) {
             for (size_t i = 0; i < app->accounts.len; i++) {
-                if (app->accounts.items[i].worker != nullptr) {
-                    tmail_worker_retry(app->accounts.items[i].worker);
-                }
-                tmail_app_check(app, i, true);
+                tmail_app_check(app, i, STR(""));
             }
             if (!app->demo) {
                 tmail_app_info(app, STR("Checking for mail…"));
@@ -889,6 +874,10 @@ static void handle_key(struct tmail_app *app, struct tui_key_event key) {
         }
         if (is_char(key, 'Z')) {
             tmail_app_pick_change(app);
+            return;
+        }
+        if (is_char(key, 'E')) {
+            tmail_app_pick_not_done(app);
             return;
         }
         if (is_char(key, 'c')) {

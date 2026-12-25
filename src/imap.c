@@ -5,6 +5,7 @@
 #include "tmail.h"
 
 #include <platform/core.h>
+#include <platform/secret.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -642,8 +643,10 @@ bool tmail_imap_wrong_password(str words) {
     for (size_t i = 0; i < words.len; i++) {
         buf_put_byte(&upper, imap_upper(words.ptr[i]));
     }
-    static const str busy[] = {STR("[UNAVAILABLE]"), STR("[INUSE]"), STR("[SERVERBUG]"), STR("[LIMIT]"),
-                               STR("SIMULTANEOUS CONNECTIONS")};
+    // The last two are Google's: so many connections, and as much as it lets an account do in a day.
+    static const str busy[] = {STR("[UNAVAILABLE]"), STR("[INUSE]"),           STR("[SERVERBUG]"),
+                               STR("[LIMIT]"),       STR("[THROTTLED]"),       STR("[OVERQUOTA]"),
+                               STR("SIMULTANEOUS CONNECTIONS"), STR("BANDWIDTH LIMITS")};
     bool wrong = true;
     for (size_t i = 0; i < sizeof busy / sizeof busy[0]; i++) {
         if (str_find(buf_str(&upper), busy[i]) < upper.len) {
@@ -664,7 +667,7 @@ STATUS static enum status imap_xoauth2(struct tmail_imap *im, struct imap_cmd *c
     struct buf raw;
     buf_init(&raw, alloc_heap());
     struct buf line;
-    buf_init(&line, alloc_heap());
+    buf_init(&line, platform_secret_heap());
     bool sent = false;
     enum status result = status_ok;
     for (bool done = false; !done && result == status_ok;) {
@@ -691,7 +694,7 @@ STATUS static enum status imap_xoauth2(struct tmail_imap *im, struct imap_cmd *c
         buf_clear(&line);
         if (!sent) {
             struct buf plain;
-            buf_init(&plain, alloc_heap());
+            buf_init(&plain, platform_secret_heap());
             buf_format(&plain, "user=%.*s\x01" "auth=Bearer %.*s\x01\x01", (int)user.len, user.ptr, (int)token.len,
                        token.ptr);
             base64_encode(&line, base64_standard, buf_str(&plain));
@@ -1110,8 +1113,6 @@ enum status tmail_imap_folders(struct tmail_imap *im, const struct tmail_account
 // --- STATUS and SELECT ----------------------------------------------------------------------------
 
 struct imap_status {
-    uint32_t messages;
-    uint32_t unseen;
     uint32_t uidvalidity;
     uint32_t uidnext;
 };
@@ -1156,11 +1157,7 @@ STATUS static enum status imap_status(struct tmail_imap *im, str folder, str ite
         str item;
         uint32_t n = 0;
         while (imap_lex_word(&lx, &item) && imap_lex_u32(&lx, &n)) {
-            if (imap_eq_nocase(item, STR("MESSAGES"))) {
-                out->messages = n;
-            } else if (imap_eq_nocase(item, STR("UNSEEN"))) {
-                out->unseen = n;
-            } else if (imap_eq_nocase(item, STR("UIDVALIDITY"))) {
+            if (imap_eq_nocase(item, STR("UIDVALIDITY"))) {
                 out->uidvalidity = n;
             } else if (imap_eq_nocase(item, STR("UIDNEXT"))) {
                 out->uidnext = n;
@@ -1169,17 +1166,6 @@ STATUS static enum status imap_status(struct tmail_imap *im, str folder, str ite
     }
     buf_drop(&raw);
     return result;
-}
-
-enum status tmail_imap_status(struct tmail_imap *im, str folder, uint32_t *unread, uint32_t *total,
-                              struct tmail_err *err) {
-    struct imap_status s;
-    if (imap_status(im, folder, STR("(MESSAGES UNSEEN)"), &s, err) != status_ok) {
-        return status_failed;
-    }
-    *unread = s.unseen;
-    *total = s.messages;
-    return status_ok;
 }
 
 enum status tmail_imap_uid_next(struct tmail_imap *im, str folder, uint32_t *uidvalidity, uint32_t *uidnext,
@@ -1272,12 +1258,16 @@ STATUS static enum status imap_select_as(struct tmail_imap *im, const char *what
         // A code's number is a word that runs to the bracket: "3857529045]".
         str number;
         uint64_t value = 0;
-        if (imap_eq_nocase(code, STR("UIDVALIDITY")) && imap_lex_word(&lx, &number)) {
+        const bool validity = imap_eq_nocase(code, STR("UIDVALIDITY")), next = imap_eq_nocase(code, STR("UIDNEXT"));
+        const bool modseq = imap_eq_nocase(code, STR("HIGHESTMODSEQ"));
+        if ((validity || next || modseq) && imap_lex_word(&lx, &number)) {
             if (number.len > 0 && number.ptr[number.len - 1] == ']') {
                 number.len--;
             }
-            if (imap_number(number, UINT32_MAX, &value)) {
-                out->uidvalidity = (uint32_t)value;
+            if (imap_number(number, modseq ? (uint64_t)INT64_MAX : UINT32_MAX, &value)) {
+                out->uidvalidity = validity ? (uint32_t)value : out->uidvalidity;
+                out->uidnext = next ? (uint32_t)value : out->uidnext;
+                out->modseq = modseq ? value : out->modseq;
             }
         } else if (imap_eq_nocase(code, STR("PERMANENTFLAGS"))) {
             struct tmail_strs flags = {0};
@@ -1799,7 +1789,9 @@ enum status tmail_imap_headers(struct tmail_imap *im, const uint32_t *uids, size
         for (size_t i = 0; i < fetched.len && result == status_ok; i++) {
             // Only what was asked for: a FETCH the server adds unasked isn't a header to keep.
             const struct imap_fetch *f = &fetched.items[i];
-            if (!f->has_uid || imap_deleted(f) || !imap_has_uid(&asked, f->uid)) {
+            const bool asked_for = f->has_uid && imap_has_uid(&asked, f->uid);
+            out->told += asked_for ? 1 : 0;
+            if (!asked_for || imap_deleted(f)) {
                 continue;
             }
             struct tmail_header *h = DECL_PUSH(*out, alloc_heap());

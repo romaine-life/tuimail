@@ -24,7 +24,7 @@ ix/netclient
 # One tuimail at a time (FP-17): the per-user lock its interactive run claims.
 ix/one-copy
 ix/platform
-# Trying again and waiting: the inbox watch connects again after a failure, and waits for its workers (src/worker.c),
+# Trying again and waiting: the PC that fetches connects again after a failure (src/fetch.c),
 # the agent's answer (src/agent.c).
 ix/retry
 # The sign-in's return from the browser, on the loopback (ORD-557).

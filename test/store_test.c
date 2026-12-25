@@ -235,11 +235,10 @@ static void old_cache_is_there(struct tmail_store *s) {
     CHECK(found && str_eq(buf_str(&body), STR("Subject: Work one\r\n\r\nwork\r\n")));
     buf_drop(&want);
     buf_drop(&body);
-    // The deletes for good still to make.
+    // The deletes for good that waited there are nobody's wish of today.
     struct tmail_pending_deletes deletes = {0};
     CHECK(ok(tmail_store_pending_deletes(s, STR(OLD_A), &deletes, alloc_heap(), &err), &err));
-    CHECK(deletes.len == 1 && deletes.items[0].uidvalidity == 7 && deletes.items[0].uids.len == 2 &&
-          deletes.items[0].uids.items[0] == 299 && deletes.items[0].uids.items[1] == 300);
+    CHECK(deletes.len == 0);
     tmail_pending_deletes_drop(&deletes);
     // The addresses, as written to and seen.
     CHECK(first_is(s, "riv", false, "Alice Rivera"));

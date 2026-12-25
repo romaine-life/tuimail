@@ -15,6 +15,8 @@
 // Why the archive leaves a message out (tuimail.message's passed).
 #define TMAIL_PASSED_BULK 1U
 #define TMAIL_PASSED_REFUSED 2U
+// An account's state (tuimail.account's) while the version of ix that runs fetches no mail: it takes nothing asked.
+#define TMAIL_ACCOUNT_OFF "off"
 // Changes are kept this long (seconds), and at most TMAIL_MAX_CHANGES.
 #define TMAIL_KEEP_CHANGES_FOR ((int64_t)30 * 24 * 3600)
 #define TMAIL_MAX_CHANGES 1000

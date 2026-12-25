@@ -3,6 +3,7 @@
 #include "tmail.h"
 
 #include <platform/core.h>
+#include <platform/secret.h>
 
 // A value that can go on a request's line: not empty, and only ASCII's visible characters.
 static bool http_line_safe(str s) {
@@ -50,7 +51,7 @@ static size_t http_head_end(str answer) {
 STATUS static enum status http_read(struct tmail_io io, str host, size_t max, bool head_only, uint64_t ms, struct buf *answer,
                              struct tmail_err *err) {
     uint64_t deadline = ms == 0 ? 0 : platform_timer_ms() + ms;
-    char chunk[8192];
+    const size_t some = 8192;
     while (!(head_only && http_head_end(buf_str(answer)) < answer->len)) {
         uint64_t left = 0;
         if (deadline != 0) {
@@ -61,8 +62,10 @@ STATUS static enum status http_read(struct tmail_io io, str host, size_t max, bo
             }
             left = deadline - now;
         }
+        // Into answer itself: a token is in it, and a copy on the stack would stay there.
         size_t n = 0;
-        if (io.read(io.self, chunk, sizeof chunk, left, &n, err) != status_ok) {
+        buf_reserve(answer, some);
+        if (io.read(io.self, &answer->ptr[answer->len], some, left, &n, err) != status_ok) {
             // A TLS connection closed without its close_notify is the end, as rustls's UnexpectedEof.
             if (tmail_class_eq(err->class, tmail_class_word(tmail_class_io, STR("UnexpectedEof")))) {
                 break;
@@ -72,7 +75,7 @@ STATUS static enum status http_read(struct tmail_io io, str host, size_t max, bo
         if (n == 0) {
             break;
         }
-        buf_put(answer, (str){chunk, n});
+        answer->len += n;
         if (answer->len > max) {
             tmail_fail(err, TMAIL_CLASS(other), "%.*s's answer is too long", HTTP_PIECE(host));
             return status_failed;
@@ -230,7 +233,7 @@ STATUS static enum status http_exchange(struct tmail_io io, str host, str reques
         return status_failed;
     }
     struct buf answer;
-    buf_init(&answer, alloc_heap());
+    buf_init(&answer, platform_secret_heap());
     enum status result = http_read(io, host, TMAIL_HTTP_MAX_RESPONSE, false, ms == 0 ? 0 : ms - spent, &answer, err);
     if (result == status_ok) {
         result = tmail_http_parse_response(buf_str(&answer), status, body, err);
@@ -242,7 +245,7 @@ STATUS static enum status http_exchange(struct tmail_io io, str host, str reques
 enum status tmail_http_post_form(struct tmail_io io, str host, str path, str accept, str form, uint64_t ms,
                                  uint16_t *status, struct buf *body, struct tmail_err *err) {
     struct buf request;
-    buf_init(&request, alloc_heap());
+    buf_init(&request, platform_secret_heap());
     enum status result = tmail_http_request(host, path, accept, form, &request, err);
     if (result == status_ok) {
         result = http_exchange(io, host, buf_str(&request), ms, status, body, err);

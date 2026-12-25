@@ -2,6 +2,8 @@
 // with a time limit and capped.
 #include "tmail.h"
 
+#include <platform/secret.h>
+
 // How long the server may take to answer a command.
 #define SMTP_TIMEOUT_MS 60'000u
 // How long sending the message and its answer may take.
@@ -92,7 +94,7 @@ STATUS static enum status smtp_send(struct tmail_smtp *s, str line, struct tmail
         return status_failed;
     }
     struct buf out;
-    buf_init(&out, alloc_heap());
+    buf_init(&out, platform_secret_heap()); // it may sign in
     buf_put(&out, line);
     buf_put(&out, STR("\r\n"));
     enum status result = tmail_reader_write(&s->reader, buf_str(&out), SMTP_TIMEOUT_MS, err);
@@ -287,9 +289,9 @@ enum status tmail_smtp_login(struct tmail_smtp *s, str user, str secret, enum tm
         return status_failed;
     }
     struct buf plain;
-    buf_init(&plain, alloc_heap());
+    buf_init(&plain, platform_secret_heap());
     struct buf line;
-    buf_init(&line, alloc_heap());
+    buf_init(&line, platform_secret_heap());
     enum status result = status_ok;
     if (auth == tmail_auth_oauth2) {
         buf_format(&plain, "user=%.*s\x01" "auth=Bearer %.*s\x01\x01", (int)user.len, user.ptr, (int)secret.len,
@@ -441,8 +443,17 @@ enum status tmail_smtp_send_mail(struct tmail_smtp *s, str from, const str *to, 
     if (result == status_ok) {
         buf_clear(&line);
         tmail_smtp_dot_stuffed(message, &line);
-        s->given = true;
-        result = tmail_reader_write(&s->reader, buf_str(&line), SMTP_DATA_TIMEOUT_MS, err);
+        const str all = buf_str(&line);
+        const size_t end = all.len - STR(".\r\n").len;
+        result = tmail_reader_write(&s->reader, str_slice(all, 0, end), SMTP_DATA_TIMEOUT_MS, err);
+        if (result == status_ok && s->ends != nullptr && !s->ends(s->ends_ctx)) {
+            tmail_fail(err, TMAIL_CLASS(connection_lost), "it wasn't sent");
+            result = status_failed;
+        }
+        if (result == status_ok) {
+            s->given = true;
+            result = tmail_reader_write(&s->reader, str_slice(all, end, all.len - end), SMTP_DATA_TIMEOUT_MS, err);
+        }
         if (result != status_ok && err->class.kind == tmail_class_timeout) {
             tmail_fail(err, TMAIL_CLASS(timeout), "sending took too long");
         }

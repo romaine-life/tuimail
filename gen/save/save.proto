@@ -149,8 +149,7 @@ message Settings {
   bool threads = 7 [(default) = true];
   bool confirm_delete = 8 [(default) = false];
   bool confirm_send = 9 [(default) = true];
-  uint32 check_minutes = 10 [(default) = 5];   // 1 to a day
-  uint32 fetch_count = 11 [(default) = 300];   // 20 to 5000
+  reserved 10, 11; // how often the window asked the mail servers, and for how much at first
   uint32 sidebar_width = 12 [(default) = 28];  // 16 to 50
   string downloads = 13 [(default) = ""];      // a full path; else the Downloads folder
   bool agents = 14 [(default) = true];

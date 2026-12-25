@@ -174,6 +174,8 @@ void tmail_composer_drop(struct tmail_composer *c) {
     buf_drop(&c->references);
     tmail_kept_drop(&c->replying);
     tmail_kept_drop(&c->draft_of);
+    tmail_kept_drop(&c->again);
+    tmail_tries_drop(&c->tried);
     tmail_addrs_drop(&c->suggestions);
     *c = (struct tmail_composer){0};
 }
@@ -292,8 +294,12 @@ static void composer_suggest(struct tmail_composer *c, struct tmail_store *store
             tmail_addrs_drop(&found);
         }
     }
-    // An address typed out in full needs no suggestion.
-    if (c->suggestions.len == 1 && ascii_same_fold(buf_str(&c->suggestions.items[0].addr), word)) {
+    // An address typed out in full needs no suggestion, and Tab must not take a longer one for it.
+    bool whole = false;
+    for (size_t i = 0; i < c->suggestions.len; i++) {
+        whole = whole || ascii_same_fold(buf_str(&c->suggestions.items[i].addr), word);
+    }
+    if (whole) {
         composer_clear_suggestions(c);
     }
     buf_drop(&text);
@@ -329,7 +335,7 @@ static void composer_accept(struct tmail_composer *c) {
     buf_drop(&text);
 }
 
-void tmail_composer_paste(struct tmail_composer *c, str pasted) {
+void tmail_composer_paste(struct tmail_composer *c, str pasted, struct tmail_store *store) {
     bool is_body = c->field == tmail_field_body;
     struct tui_textarea *input = tmail_composer_input(c);
     if (input == nullptr) {
@@ -362,6 +368,10 @@ void tmail_composer_paste(struct tmail_composer *c, str pasted) {
     }
     (void)tui_textarea_insert_str(input, buf_str(&cleaned));
     buf_drop(&cleaned);
+    // Keys typed fast come this way too: what was offered for the letters before them isn't for this word.
+    if (composer_is_address(c)) {
+        composer_suggest(c, store);
+    }
 }
 
 static bool composer_is_char(struct tui_key_event key, uint32_t ch) {

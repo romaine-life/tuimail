@@ -11,16 +11,21 @@
 
 #include "tuimail/calls.h"
 
-// IDLE is renewed this often (servers drop it after 30 minutes).
-#define FETCH_IDLE_MS ((uint64_t)25 * 60 * 1000)
+// IDLE is renewed this often: a net that is gone without a word is found out by it.
+#define FETCH_IDLE_MS 60'000u
 // How long a stopped job waits for its threads, inside HOUSE_BACKEND_JOB_END_MS.
 #define FETCH_END_MS 600U
 // The accounts are read again this often though nobody said so, and at most this often when somebody does.
 #define FETCH_ACCOUNTS_MS ((uint64_t)60 * 60 * 1000)
 #define FETCH_ACCOUNTS_SOON_MS 5000U
+// What a server sent is put to the day's count each time it is so much.
+#define FETCH_COUNTED ((uint64_t)1 << 20U)
+#define FETCH_DAY_S 86400
 
 struct tmail_fetch {
     struct tmail_fetch_options o;
+    struct platform_mutex lock;
+    struct tmail_fetch_run *run; // under lock: the one that reads the accounts, while there is one
 };
 
 // A run of it, from when this PC has the job until it hasn't: counted by its accounts, whose threads may outlast it.
@@ -73,10 +78,7 @@ static void account_unref(struct tmail_fetch_account *a) {
     if (atomic_fetch_sub(&a->refs, 1) != 1) {
         return;
     }
-    if (a->has_got) {
-        tmail_event_drop(&a->got);
-    }
-    tmail_gate_unref(a->gate);
+    tmail_made_drop(&a->got);
     tmail_credentials_unref(a->creds);
     netclient_tls_trust_free(a->trust);
     decl_drop(&tmail_account_decl, &a->account);
@@ -159,6 +161,8 @@ bool tmail_fetch_may(struct tmail_fetch_account *a) {
 
 const struct tmail_fetch_paces *tmail_fetch_paces_of(const struct tmail_fetch_account *a) { return &a->run->o.paces; }
 
+const struct tmail_endpoint *tmail_fetch_lists(const struct tmail_fetch_account *a) { return a->run->o.lists; }
+
 str tmail_fetch_pc(const struct tmail_fetch_account *a) { return buf_str(&a->run->pc); }
 
 void tmail_fetch_accounts_again(struct tmail_fetch_account *a) {
@@ -204,10 +208,42 @@ enum tmail_fetch_end tmail_fetch_failed(const struct tmail_err *err) {
     return tmail_imap_said(err) ? tmail_fetch_more : tmail_fetch_lost;
 }
 
+// ---- the day's count
+
+uint64_t tmail_fetch_day_over(void) {
+    return platform_timer_ms() + ((uint64_t)(FETCH_DAY_S - (tmail_fetch_now() % FETCH_DAY_S)) * 1000);
+}
+
+enum tmail_fetch_end tmail_fetch_count(struct tmail_fetch_account *a, uint64_t ahead) {
+    const uint32_t day = (uint32_t)(tmail_fetch_now() / FETCH_DAY_S);
+    uint64_t came = atomic_load(&a->came);
+    const uint64_t known = came < a->paid ? came : a->paid;
+    atomic_fetch_sub(&a->came, known);
+    a->paid -= known;
+    came -= known;
+    if (day == a->day && ahead == 0 && came < FETCH_COUNTED) {
+        return tmail_fetch_more;
+    }
+    const struct tmail_rec_spend_ask ask = {.account = buf_str(&a->id), .day = day, .bytes = came + ahead};
+    struct tmail_rec_spend_answer got = {};
+    if (tmail_fetch_ask(a, &tmail_rec_spend_call, alloc_heap(), &ask, &got) != status_ok) {
+        return tmail_fetch_home;
+    }
+    atomic_fetch_sub(&a->came, came);
+    a->paid += ahead;
+    a->day = day;
+    a->spent = got.spent;
+    return tmail_fetch_more;
+}
+
+// tmail_endpoint's, ctx the account, on any thread of it.
+static void account_came(void *ctx, size_t bytes) {
+    atomic_fetch_add(&((struct tmail_fetch_account *)ctx)->came, bytes);
+}
+
 // ---- an account
 
-// tmail_endpoint's: each connection is known from its first moment to its last, so the account's end shuts it.
-static void account_using(void *ctx, struct tmail_conn *conn, bool up) {
+void tmail_fetch_using(void *ctx, struct tmail_conn *conn, bool up) {
     struct tmail_fetch_account *a = ctx;
     platform_mutex_lock(&a->lock);
     for (size_t i = 0; i < TMAIL_FETCH_CONNS; i++) {
@@ -220,16 +256,6 @@ static void account_using(void *ctx, struct tmail_conn *conn, bool up) {
         tmail_conn_shutdown(conn);
     }
     platform_mutex_unlock(&a->lock);
-}
-
-static void account_event(void *self, struct tmail_event *e) {
-    struct tmail_fetch_account *a = self;
-    if (a->has_got) {
-        tmail_event_drop(e); // the first says what was done
-        return;
-    }
-    a->got = *e;
-    a->has_got = true;
 }
 
 static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const struct tmail_account *account,
@@ -246,7 +272,6 @@ static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const 
     tmail_account_copy(&a->account, account, alloc_heap());
     a->creds = r->servers.credentials(r->servers.ctx, account);
     tmail_credentials_numbered(a->creds, number);
-    a->gate = tmail_gate_new((struct tmail_sink){.self = a, .event = account_event});
     a->store = (struct tmail_store){.line = r->line, .stop = a->stop};
     a->pace = (struct retry_pace){.first_ms = r->o.paces.again_ms, .max_ms = r->o.paces.again_most_ms};
     str certificate = a->account.certificate.some ? buf_str(&a->account.certificate.value) : STR("");
@@ -258,13 +283,14 @@ static struct tmail_fetch_account *account_new(struct tmail_fetch_run *r, const 
                                           .port = tmail_account_port(&a->account),
                                           .security = a->account.security,
                                           .trust = a->trust,
-                                          .using = account_using,
+                                          .using = tmail_fetch_using,
+                                          .came = account_came,
                                           .ctx = a};
     a->smtp = (struct tmail_endpoint){.host = tmail_trim(buf_str(&a->account.smtp_host)),
                                       .port = tmail_account_smtp_port(&a->account),
                                       .security = a->account.smtp_security,
                                       .trust = a->trust,
-                                      .using = account_using,
+                                      .using = tmail_fetch_using,
                                       .ctx = a};
     return a;
 }
@@ -286,9 +312,18 @@ static void account_end(struct tmail_fetch_account *a) {
 static void account_tell(struct tmail_fetch_account *a, bool asked, bool changed) {
     platform_mutex_lock(&a->lock);
     a->asked = a->asked || asked;
+    a->aside = a->aside || asked;
     a->changed = a->changed || changed;
     platform_mutex_unlock(&a->lock);
     retry_ready_tell(a->told);
+}
+
+// The server answers, so an account that waits to try again needn't.
+static void account_reached(struct tmail_fetch_account *a) {
+    platform_mutex_lock(&a->lock);
+    a->now = true;
+    platform_mutex_unlock(&a->lock);
+    account_tell(a, false, true);
 }
 
 // Waits on the inbox with IDLE, on a connection of its own, saying each change.
@@ -304,17 +339,27 @@ static void account_inbox(void *arg) {
             enum status s = tmail_imap_examine(&im, STR("INBOX"), &selected, &err);
             if (s == status_ok) {
                 tmail_imap_selected_drop(&selected);
-                retry_pace_worked(&pace);
                 account_tell(a, false, true); // what came while nobody waited
             }
+            bool waited = s == status_ok;
+            // It worked once a wait has: a server that takes the login and then drops it isn't logged in to for ever at
+            // the first pause, for which a provider may lock the account.
+            bool held = false;
             while (s == status_ok && !tmail_fetch_ended(a)) {
                 bool changed = false;
-                s = tmail_imap_idle(&im, FETCH_IDLE_MS, &changed, &err);
-                if (s == status_ok && changed) {
+                s = tmail_imap_idle(&im, held ? FETCH_IDLE_MS : paces->again_ms, &changed, &err);
+                if (s == status_ok && !held && !changed) {
+                    held = true;
+                    retry_pace_worked(&pace);
+                    account_reached(a);
+                } else if (s == status_ok && changed) {
                     account_tell(a, false, true);
                 }
             }
             tmail_imap_drop(&im);
+            if (waited) {
+                account_tell(a, false, true); // looked at now, which finds out whether the account can still be reached
+            }
         }
         retry_pace_failed(&pace);
         uint64_t now = platform_timer_ms();
@@ -322,6 +367,12 @@ static void account_inbox(void *arg) {
             (void)retry_pause(a->stop, pace.at_ms - now);
         }
     }
+    thread_end(a);
+}
+
+static void account_aside(void *arg) {
+    struct tmail_fetch_account *a = arg;
+    tmail_fetch_aside(a);
     thread_end(a);
 }
 
@@ -365,6 +416,7 @@ STATUS static enum status account_up(struct tmail_fetch_account *a) {
         platform_log(logline_level_info, STR("fetching the mail again"));
     }
     account_state(a, STR("online"), STR(""));
+    a->full = false; // said again, if it is
     // It may have been a long while: the folders are read again, and what is asked.
     a->folders_at = 0;
     a->asked_at = 0;
@@ -405,12 +457,50 @@ static void account_heard(struct tmail_fetch_account *a) {
     platform_mutex_unlock(&a->lock);
 }
 
+// Whether so much came today that all but what he asks waits for the next day. It is said, or no mail would look like no
+// news.
+static bool account_full(struct tmail_fetch_account *a) {
+    const bool full = a->spent >= a->run->o.paces.day_most;
+    if (full && !a->full) {
+        const int64_t over = (tmail_fetch_now() / FETCH_DAY_S + 1) * FETCH_DAY_S;
+        const int64_t local = over + platform_utc_offset(over);
+        struct buf why;
+        buf_init(&why, alloc_heap());
+        buf_format(&why, "ix has fetched as much today as the server gives in a day. New mail comes again at %02d:%02d",
+                   (int)(local % FETCH_DAY_S / 3600), (int)(local % 3600 / 60));
+        tmail_fetch_log(a, STR("fetching any more today, as so much came"), TMAIL_CLASS(other));
+        account_state(a, STR("offline"), buf_str(&why));
+        buf_drop(&why);
+    } else if (!full && a->full) {
+        account_state(a, STR("online"), STR(""));
+    }
+    a->full = full;
+    return full;
+}
+
+static enum tmail_fetch_end account_folders(struct tmail_fetch_account *a) {
+    enum tmail_fetch_end end = tmail_fetch_folders(a);
+    a->folders_at = end == tmail_fetch_lost || end == tmail_fetch_home
+                        ? 0
+                        : platform_timer_ms() + a->run->o.paces.full_ms;
+    return end;
+}
+
 // What the account does next, one thing: what was asked, then what may have changed, then what is still to come. With
 // nothing to do, *until is when there is.
 static enum tmail_fetch_end account_step(struct tmail_fetch_account *a, uint64_t *until) {
     const struct tmail_fetch_paces *paces = &a->run->o.paces;
+    const enum tmail_fetch_end counted = tmail_fetch_count(a, 0);
+    if (counted != tmail_fetch_more) {
+        return counted;
+    }
     account_heard(a);
     uint64_t now = platform_timer_ms();
+    // The folders there are come before all else, on a full day too: without them a message he opens would seem gone, and
+    // one that may have been sent couldn't be looked for among those sent.
+    if (a->folders.len == 0 && a->folders_at <= now) {
+        return account_folders(a);
+    }
     if (a->asked_at <= now) {
         a->asked_at = UINT64_MAX;
         enum tmail_fetch_end end = tmail_fetch_asked(a);
@@ -421,10 +511,12 @@ static enum tmail_fetch_end account_step(struct tmail_fetch_account *a, uint64_t
             return end;
         }
     }
+    if (account_full(a)) {
+        *until = sooner(a->asked_at, tmail_fetch_day_over());
+        return tmail_fetch_idle;
+    }
     if (a->folders_at <= now) {
-        enum tmail_fetch_end end = tmail_fetch_folders(a);
-        a->folders_at = end == tmail_fetch_lost || end == tmail_fetch_home ? 0 : now + paces->full_ms;
-        return end;
+        return account_folders(a);
     }
     *until = sooner(a->folders_at, a->asked_at);
     for (size_t i = 0; i < a->folders.len; i++) {
@@ -439,6 +531,10 @@ static enum tmail_fetch_end account_step(struct tmail_fetch_account *a, uint64_t
             return end;
         }
         *until = sooner(*until, sooner(f->quick_at, f->full_at));
+    }
+    if (a->spent >= paces->day_bytes) {
+        *until = sooner(*until, tmail_fetch_day_over());
+        return tmail_fetch_idle;
     }
     enum tmail_fetch_end end = tmail_fetch_older(a);
     if (end == tmail_fetch_idle && a->archive_at <= now) {
@@ -523,6 +619,7 @@ static void accounts_read(struct tmail_fetch_run *r, struct run_accounts *list) 
         tmail_credentials_retry(a->creds);
         platform_mutex_lock(&a->lock);
         a->now = true;
+        a->aside = true;
         platform_mutex_unlock(&a->lock);
         retry_ready_tell(a->told);
     }
@@ -531,7 +628,11 @@ static void accounts_read(struct tmail_fetch_run *r, struct run_accounts *list) 
             continue;
         }
         struct tmail_fetch_account *a = account_new(r, &now.items[k], k + 1);
+        a->aside = true;
         if (thread_start(account_run, a, "mail account")) {
+            if (!thread_start(account_aside, a, "mail aside")) {
+                platform_log(logline_level_error, STR("fetching the mail: searches and unsubscribes couldn't be started"));
+            }
             *DECL_PUSH(*list, alloc_heap()) = a;
         } else {
             account_unref(a);
@@ -547,6 +648,25 @@ static bool run_told(void *ctx) {
     bool told = r->accounts_due || r->asked;
     platform_mutex_unlock(&r->lock);
     return told;
+}
+
+void tmail_fetch_accounts_changed(void *fetch) {
+    struct tmail_fetch *f = fetch;
+    platform_mutex_lock(&f->lock);
+    struct tmail_fetch_run *r = f->run;
+    if (r != nullptr) {
+        platform_mutex_lock(&r->lock);
+        r->accounts_due = true;
+        platform_mutex_unlock(&r->lock);
+        retry_ready_tell(r->told);
+    }
+    platform_mutex_unlock(&f->lock);
+}
+
+static void run_is(struct tmail_fetch *f, struct tmail_fetch_run *r) {
+    platform_mutex_lock(&f->lock);
+    f->run = r;
+    platform_mutex_unlock(&f->lock);
 }
 
 static bool run_over(void *ctx) {
@@ -616,11 +736,98 @@ static void run_accounts(struct tmail_fetch_run *r, struct lang_follow *follow, 
     }
 }
 
+// ---- off
+
+#define OFF_WHY STR("this version of ix fetches no mail and sends none")
+
+// Every account the job has met is off, so nothing more is asked of its servers.
+STATUS static enum status off_accounts(const struct lang_line *line, struct retry_stop *stop, struct allocator *a,
+                                       struct error *err) {
+    struct tmail_rec_accounts_answer got = {};
+    enum status st = tmail_line_ask_until(line, stop, &tmail_rec_accounts_call, a, &(struct tmail_rec_accounts_ask){},
+                                          &got, err);
+    for (size_t i = 0; st == status_ok && i < got.accounts.len; i++) {
+        struct tmail_rec_account off = got.accounts.items[i];
+        off.state = STR(TMAIL_ACCOUNT_OFF);
+        off.why = OFF_WHY;
+        off.since = tmail_fetch_now();
+        st = tmail_line_ask_until(line, stop, &tmail_rec_set_account_call, a,
+                                  &(struct tmail_rec_set_account_ask){.account = &off},
+                                  &(struct tmail_rec_set_account_answer){}, err);
+    }
+    return st;
+}
+
+// What waits, whichever account's, is said not to be done, and the deletes for good are given up, each said too; one that a
+// server may have been given stays, for a later job to look for.
+STATUS static enum status off_asked(const struct lang_line *line, struct retry_stop *stop, struct allocator *a,
+                                    struct error *err) {
+    struct tmail_rec_asks_answer got = {};
+    enum status st = status_ok;
+    for (bool more = true; st == status_ok && more;) {
+        got = (struct tmail_rec_asks_answer){};
+        st = tmail_line_ask_until(line, stop, &tmail_rec_asks_call, a, &(struct tmail_rec_asks_ask){.to_make = true},
+                                  &got, err);
+        more = false;
+        for (size_t i = 0; st == status_ok && i < got.asked.len; i++) {
+            const struct tmail_rec_asked *r = &got.asked.items[i];
+            if (str_eq(r->state, STR("begun"))) {
+                continue;
+            }
+            const struct tmail_rec_set_asked_ask not_done = {
+                .account = r->account, .id = r->id, .state = STR("failed"), .why = OFF_WHY, .at = tmail_fetch_now()};
+            st = tmail_line_ask_until(line, stop, &tmail_rec_set_asked_call, a, &not_done,
+                                      &(struct tmail_rec_set_asked_answer){}, err);
+            more = got.more;
+        }
+    }
+    struct buf pc;
+    buf_init(&pc, a);
+    platform_hostname(&pc);
+    for (size_t i = 0; st == status_ok && i < got.deletes.len; i++) {
+        const struct tmail_rec_pending_delete *d = &got.deletes.items[i];
+        uint32_t uid = d->uid;
+        struct tmail_rec_asked not_done = {.account = d->account,
+                                           .at = tmail_fetch_now(),
+                                           .pc = buf_str(&pc),
+                                           .kind = STR("delete"),
+                                           .folder = d->folder,
+                                           .uidvalidity = d->uidvalidity,
+                                           .uids = {&uid, 1},
+                                           .state = STR("failed"),
+                                           .why = OFF_WHY};
+        const struct tmail_rec_set_deletes_ask gone = {
+            .account = d->account, .folder = d->folder, .uids = {&uid, 1}, .done = true};
+        st = tmail_line_ask_until(line, stop, &tmail_rec_ask_call, a, &(struct tmail_rec_ask_ask){.asked = &not_done},
+                                  &(struct tmail_rec_ask_answer){}, err);
+        st = st == status_ok ? tmail_line_ask_until(line, stop, &tmail_rec_set_deletes_call, a, &gone,
+                                                    &(struct tmail_rec_set_deletes_answer){}, err)
+                             : st;
+    }
+    return st;
+}
+
+// All that an ix which fetched left, once, also what one that is off already did: the job before may have been cut off
+// midway. Then it waits to be stopped.
+static void off_run(const struct tmail_fetch *f, struct retry_stop *stop) {
+    const struct lang_line line = f->o.line != nullptr ? *f->o.line : tmail_line();
+    for (bool said = false; !said;) {
+        struct alloc_arena arena;
+        alloc_arena_init(&arena, alloc_heap());
+        struct error err;
+        said = (off_accounts(&line, stop, &arena.allocator, &err) == status_ok &&
+                off_asked(&line, stop, &arena.allocator, &err) == status_ok) ||
+               !retry_pause(stop, f->o.paces.again_ms);
+        alloc_arena_finish(&arena);
+    }
+    while (retry_pause(stop, FETCH_ACCOUNTS_MS)) {
+    }
+}
+
 void tmail_fetch_run(void *fetch, struct retry_stop *stop) {
     struct tmail_fetch *f = fetch;
     if (f->o.servers == nullptr) {
-        while (retry_pause(stop, FETCH_ACCOUNTS_MS)) {
-        }
+        off_run(f, stop);
         return;
     }
     struct tmail_fetch_run *r = ALLOC_ZEROED(alloc_heap(), struct tmail_fetch_run, 1);
@@ -641,7 +848,9 @@ void tmail_fetch_run(void *fetch, struct retry_stop *stop) {
                                               .ctx = r};
     struct error err;
     if (lang_follow_start(&config, &follow, &err) == status_ok) {
+        run_is(f, r);
         run_accounts(r, follow, &list, stop);
+        run_is(f, nullptr);
     } else {
         platform_log(logline_level_error, STR("fetching the mail: it couldn't be started"));
         while (retry_pause(stop, FETCH_ACCOUNTS_MS)) {
@@ -664,14 +873,20 @@ void tmail_fetch_run(void *fetch, struct retry_stop *stop) {
 struct tmail_fetch *tmail_fetch_new(const struct tmail_fetch_options *options) {
     struct tmail_fetch *f = ALLOC(alloc_heap(), struct tmail_fetch, 1);
     *f = (struct tmail_fetch){.o = *options};
+    platform_mutex_init(&f->lock);
     struct tmail_fetch_paces *p = &f->o.paces;
     p->quick_ms = p->quick_ms != 0 ? p->quick_ms : 300'000;
     p->full_ms = p->full_ms != 0 ? p->full_ms : 3'600'000;
     p->again_ms = p->again_ms != 0 ? p->again_ms : 5000;
+    p->look_s = p->look_s != 0 ? p->look_s : 60;
     p->again_most_ms = p->again_most_ms != 0 ? p->again_most_ms : 300'000;
-    p->day_bytes = p->day_bytes != 0 ? p->day_bytes : 2'000'000'000;
+    p->day_bytes = p->day_bytes != 0 ? p->day_bytes : 500'000'000;
+    p->day_most = p->day_most != 0 ? p->day_most : 1'000'000'000;
     p->first = p->first != 0 ? p->first : 200;
     return f;
 }
 
-void tmail_fetch_free(struct tmail_fetch *f) { ALLOC_DROP(alloc_heap(), f, 1); }
+void tmail_fetch_free(struct tmail_fetch *f) {
+    platform_mutex_finish(&f->lock);
+    ALLOC_DROP(alloc_heap(), f, 1);
+}

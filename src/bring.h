@@ -5,6 +5,7 @@
 
 #include <base.h>
 #include <language/line.h>
+#include <secrets.h>
 
 #include "tuimail/types.h"
 
@@ -45,12 +46,19 @@ struct tmail_session_brought {
 };
 STATUS enum status tmail_session_bring(const struct lang_line *line, str path, const uint8_t *key,
                                        struct tmail_session_brought *out, struct error *err);
+// How a store's sign-ins become ix's: secrets_bring, or a test's.
+typedef enum status tmail_bring_secrets_fn(struct secrets_brought *all, size_t count, str version, struct error *err);
 // The same from a copy laid for ix's start: dir, beside a birth's born, has session.db, and its session.db-wal when it
-// has one, put there both at once. ix.log says what came of it. The copy stays, as the sign-ins are in it too; one that
-// is refused is moved to <dir>-refused. ok when none is laid; else it is to be run again: a file named rest in dir halts
-// it so between two batches, for as long as it lies there.
+// has one, put there both at once. ix.log says what came of it; one that is refused is moved to <dir>-refused.
+// With bring the sign-ins in it are taken first, where ix has none of its own (a file "over" beside the copy: in place of
+// ix's too), and once all is in the copy goes. With nullptr, as long as no job fetches the mail here, they stay in the
+// copy and it stays. ok when none is laid; else it is to be run again: a file named rest in dir halts the archive so
+// between two batches, for as long as it lies there.
 #define TMAIL_SESSION_LAID "mail-session"
-STATUS enum status tmail_session_laid(const struct lang_line *line, str dir, const uint8_t *key, struct error *err);
+STATUS enum status tmail_session_laid(const struct lang_line *line, str dir, const uint8_t *key,
+                                      tmail_bring_secrets_fn *bring, struct error *err);
+// Whether the job that fetches the mail reaches the servers in this build (here.c's switch).
+bool tmail_job_fetches(void);
 // Whether what lay on the house's log is in (brought.c), and that it is, once all of it was put: kept in the database.
 STATUS enum status tmail_brought_done(const struct lang_line *line, bool *done, struct error *err);
 STATUS enum status tmail_brought_say(const struct lang_line *line, struct error *err);

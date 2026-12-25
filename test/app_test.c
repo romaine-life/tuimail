@@ -12,11 +12,11 @@
 #include "platform/core.h"
 #include "platform/file.h"
 
-// What the app last sent a worker (the Rust's test_sent's last).
+// What the app last asked of a server (the Rust's test_sent's last).
 struct sent {
     bool any;
     size_t account;
-    enum tmail_request_kind kind;
+    char kind[16];
     char folder[64];
     char to[64];
     char tag[64];
@@ -30,20 +30,21 @@ struct sent {
     size_t n_moved;
 };
 
-static void copy_text(char *dst, size_t cap, const struct buf *src) {
-    size_t n = src->len < cap - 1 ? src->len : cap - 1;
-    if (n > 0) { // an empty buf may own nothing
-        memcpy(dst, src->ptr, n);
+static void copy_text(char *dst, size_t cap, str src) {
+    size_t n = src.len < cap - 1 ? src.len : cap - 1;
+    if (n > 0) { // an empty one may have nothing
+        memcpy(dst, src.ptr, n);
     }
     dst[n] = 0;
 }
 
-static void on_sent(void *self, size_t account, const struct tmail_request *r) {
+static void on_sent(void *self, size_t account, const struct tmail_rec_asked *r) {
     struct sent *s = self;
-    *s = (struct sent){.any = true, .account = account, .kind = r->kind, .on = r->on};
-    copy_text(s->folder, sizeof s->folder, &r->folder);
-    copy_text(s->to, sizeof s->to, &r->to);
-    copy_text(s->tag, sizeof s->tag, &r->tag);
+    *s = (struct sent){.any = true, .account = account, .on = r->on};
+    copy_text(s->kind, sizeof s->kind, r->kind);
+    copy_text(s->folder, sizeof s->folder, r->folder);
+    copy_text(s->to, sizeof s->to, r->to);
+    copy_text(s->tag, sizeof s->tag, r->tag);
     s->uidvalidity = r->uidvalidity;
     s->floor = r->floor;
     for (size_t i = 0; i < r->uids.len && i < 8; i++) {
@@ -51,7 +52,7 @@ static void on_sent(void *self, size_t account, const struct tmail_request *r) {
     }
     s->n_moved = r->moved.len;
     if (r->moved.len > 0) {
-        copy_text(s->moved_id, sizeof s->moved_id, &r->moved.items[0].id);
+        copy_text(s->moved_id, sizeof s->moved_id, r->moved.items[0].message_id);
         s->moved_size = r->moved.items[0].size;
     }
 }
@@ -180,23 +181,6 @@ static void delete_moves_to_trash_and_from_trash_asks_first(void) {
     tmail_app_drop(&app);
 }
 
-static void quitting_with_changes_on_their_way_asks_first(void) {
-    struct tmail_app app;
-    app_new(&app);
-    with_mail(&app);
-    app.accounts.items[0].waiting = 2;
-    press(&app, 'q');
-    CHECK(!app.quit);
-    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_quit && app.confirm->waiting == 2);
-    past_grace(&app);
-    press(&app, 'n');
-    CHECK(!app.quit); // stays
-    app.accounts.items[0].waiting = 0;
-    press(&app, 'q');
-    CHECK(app.quit); // nothing waiting: quits at once
-    tmail_app_drop(&app);
-}
-
 static void deleting_from_several_folders_asks_about_each_that_needs_it(void) {
     struct tmail_app app;
     app_new(&app);
@@ -205,7 +189,7 @@ static void deleting_from_several_folders_asks_about_each_that_needs_it(void) {
     uint32_t a = app.items.items[0].message.uid;
     uint32_t b = app.items.items[1].message.uid;
     char b_subject[128];
-    copy_text(b_subject, sizeof b_subject, &app.items.items[1].message.summary.subject);
+    copy_text(b_subject, sizeof b_subject, buf_str(&app.items.items[1].message.summary.subject));
     tmail_app_move_messages(&app, 0, STR("INBOX"), &a, 1, STR("Trash"));
     tmail_app_move_messages(&app, 0, STR("INBOX"), &b, 1, STR("Website"));
     struct tmail_keys marked = {0};
@@ -249,13 +233,7 @@ static void a_delete_for_good_is_kept_until_the_server_has_made_it(void) {
     CHECK(pending.len == 1 && str_eq(buf_str(&pending.items[0].folder), STR("INBOX")) &&
           pending.items[0].uidvalidity == 0 && pending.items[0].uids.len == 1 && pending.items[0].uids.items[0] == uid);
     tmail_pending_deletes_drop(&pending);
-    struct tmail_event *e = ALLOC(app.a, struct tmail_event, 1);
-    tmail_event_init(e, tmail_event_deleted, app.a);
-    buf_put(&e->folder, STR("INBOX"));
-    tmail_u32s_push(&e->uids, uid, app.a);
-    e->all = true;
-    tmail_app_on_worker(&app, 0, e);
-    ALLOC_DROP(app.a, e, 1);
+    CHECK(tmail_store_done_deletes(&app.store, id, STR("INBOX"), &uid, 1, &err) == status_ok); // the job's
     CHECK(tmail_store_pending_deletes(&app.store, id, &pending, app.a, &err) == status_ok);
     CHECK(pending.len == 0);
     tmail_pending_deletes_drop(&pending);
@@ -344,6 +322,33 @@ static void keys_read_together_in_a_letter_are_all_done(void) {
     tmail_app_drop(&app);
 }
 
+// An address whose first letter is typed and the rest so fast that it is read together: Tab goes on, and doesn't put the one
+// offered for that letter in its place, which would send the letter to somebody else.
+static void an_address_typed_fast_is_not_taken_for_another(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app); // written to before: Leo Park <leo@example.com>
+    struct tmail_draft draft;
+    CHECK(tmail_mailto_draft(STR("mailto:?subject=s"), &draft, app.a));
+    tmail_app_compose(&app, 0, tmail_compose_new, &draft);
+    tmail_draft_drop(&draft);
+    app.composer->field = tmail_field_to;
+    press(&app, 'l');
+    CHECK(app.composer->suggestions.len > 0);
+    const char *rest = "ena@c.example";
+    struct tui_event events[13];
+    for (size_t i = 0; i < 13; i++) {
+        events[i] = char_event(rest[i], false);
+    }
+    tmail_app_on_terminal_events(&app, events, 13);
+    tmail_app_on_key(&app, tui_key_new(tui_key_code(tui_key_tab), 0));
+    tmail_composer_draft(app.composer, &draft);
+    CHECK(str_eq(tmail_trim(buf_str(&draft.to)), STR("lena@c.example")));
+    CHECK(app.composer->field == tmail_field_cc);
+    tmail_draft_drop(&draft);
+    tmail_app_drop(&app);
+}
+
 static bool seen_are(const struct tmail_app *app, bool a, bool b, bool c) {
     return app->items.len >= 3 && app->items.items[0].message.flags.seen == a &&
            app->items.items[1].message.flags.seen == b && app->items.items[2].message.flags.seen == c;
@@ -427,39 +432,24 @@ static void on_the_server_a_move_is_undone_by_where_it_put_the_mail(void) {
     app.focus = tmail_focus_list;
     app.selected = 0;
     char message_id[128];
-    copy_text(message_id, sizeof message_id, &app.items.items[0].message.summary.message_id);
+    copy_text(message_id, sizeof message_id, buf_str(&app.items.items[0].message.summary.message_id));
     uint32_t size = app.items.items[0].message.size;
     CHECK(message_id[0] != 0);
     press(&app, 'e');
-    CHECK(last.any && last.kind == tmail_request_move && strcmp(last.to, "Archive") == 0);
+    CHECK(last.any && strcmp(last.kind, "move") == 0 && strcmp(last.to, "Archive") == 0);
     struct sent move = last;
     // Before the server has made it, where it went isn't known.
     press(&app, 'z');
     CHECK(app.has_status && app.status.error);
-    CHECK(last.kind == tmail_request_move);
-    struct tmail_event *e = ALLOC(app.a, struct tmail_event, 1);
-    tmail_event_init(e, tmail_event_moved, app.a);
-    buf_put(&e->folder, str_from(move.folder));
-    e->uidvalidity = move.uidvalidity;
-    for (size_t i = 0; i < move.n_uids; i++) {
-        tmail_u32s_push(&e->uids, move.uids[i], app.a);
-    }
-    buf_put(&e->to, str_from(move.to));
-    e->to_uidvalidity = 77;
-    e->floor = 501;
-    tmail_app_on_worker(&app, 0, e);
+    CHECK(strcmp(last.kind, "move") == 0);
+    // The job has made it: it says where they are.
+    struct tmail_err err;
+    CHECK(tmail_store_set_moved(&app.store, buf_str(&app.accounts.items[0].id), str_from(move.folder), move.uidvalidity,
+                                move.uids, move.n_uids, str_from(move.to), 77, 501, &err) == status_ok);
     press(&app, 'z');
-    CHECK(last.kind == tmail_request_move_back && strcmp(last.folder, "Archive") == 0 && last.uidvalidity == 77 &&
+    CHECK(strcmp(last.kind, "move back") == 0 && strcmp(last.folder, "Archive") == 0 && last.uidvalidity == 77 &&
           last.floor == 501 && strcmp(last.to, "INBOX") == 0 && last.n_moved == 1 &&
           strcmp(last.moved_id, message_id) == 0 && last.moved_size == size);
-    // The server didn't find it there any more.
-    tmail_event_init(e, tmail_event_moved_back, app.a);
-    buf_put(&e->folder, STR("Archive"));
-    buf_put(&e->to, STR("INBOX"));
-    e->count = 1;
-    tmail_app_on_worker(&app, 0, e);
-    ALLOC_DROP(app.a, e, 1);
-    CHECK(app.has_status && app.status.error && status_starts(&app, "1 of them"));
     tmail_app_drop(&app);
 }
 
@@ -556,11 +546,11 @@ static void a_messages_files_are_saved_together(void) {
 
 int main(void) {
     delete_moves_to_trash_and_from_trash_asks_first();
-    quitting_with_changes_on_their_way_asks_first();
     deleting_from_several_folders_asks_about_each_that_needs_it();
     a_delete_for_good_is_kept_until_the_server_has_made_it();
     pasted_keys_are_not_run_as_commands();
     keys_read_together_in_a_letter_are_all_done();
+    an_address_typed_fast_is_not_taken_for_another();
     z_undoes_the_last_change_and_only_what_it_changed();
     undoing_a_move_brings_back_only_what_it_moved();
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();

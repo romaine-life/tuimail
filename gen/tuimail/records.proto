@@ -27,6 +27,12 @@ message Folder {
   uint32 high = 10;
   uint32 unread = 11;
   uint32 total = 12;
+  // What the server said of it as the last look began that saw all there was, so a job begun anew, on any PC, goes on from
+  // there: its HIGHESTMODSEQ, how many it had, its UIDNEXT. looked is 0 when it is to be looked at whatever it says.
+  uint64 looked = 13;
+  uint32 looked_exists = 14;
+  uint32 looked_next = 15;
+  int64 whole_at = 16; // when it was last compared whole (Unix seconds); 0: it is to be
 }
 
 // Where an archived message was on the account's server, as tuimail's session saw it there.
@@ -198,10 +204,12 @@ message Asked {
   string pc = 4; // where he asked it
   string who = 5; // as a change's
   // "seen", "flagged", "answered", "tag", "move", "move back", "append" (a message put in folder), "send", "body" (one
-  // opened before it is here: uids has it), "check" (folder, or, with none, every one and the accounts), or "delete",
-  // which is there to say why it failed.
+  // opened before it is here: uids has it), "check" (folder, or, with none, every one and the accounts), "search"
+  // (folder, for the messages that have query's words anywhere in them), "unsubscribe" (one click at link, which uids'
+  // message gives), or "delete", which is there to say why it failed.
   string kind = 6;
-  // What it is about: the messages under this uidvalidity. A send's is the message it answers.
+  // What it is about: the messages under this uidvalidity. A send's is the message it answers; a search's, once it is
+  // "found", the newest that it found.
   string folder = 7;
   uint32 uidvalidity = 8;
   repeated uint32 uids = 9;
@@ -218,8 +226,15 @@ message Asked {
   string draft_folder = 19;
   uint32 draft_uidvalidity = 20;
   uint32 draft_uid = 21;
-  string state = 22; // "waiting", "begun" (the server may have been asked) or "failed"
-  string why = 23;   // when it failed, for him to read
+  // "waiting", "begun" (the server may have been asked), "failed", or, of a search, "found", until the window that asked
+  // has it
+  string state = 22;
+  string why = 23; // when it failed, or why a send still waits, for him to read
+  string query = 24;
+  string link = 25;
+  // Unix seconds: when it was last said to be "begun"; of one that "failed", only when a server may have taken it
+  int64 begun = 26;
+  string subject = 27; // send, append: so he can tell one that waits from another
 }
 
 // tuimail.account: how an account's mail servers were last found by the PC that fetches, keyed as the account is.
@@ -227,8 +242,8 @@ message Account {
   option (record) = true;
   option (given_key) = true;
   string account = 1;
-  string state = 2; // "online", "offline" or "sign in" (it needs him to)
-  string why = 3;   // offline: the reason, for him to read
+  string state = 2; // "online", "offline", "sign in" (it needs him to) or "off" (this ix fetches none: nothing is asked)
+  string why = 3;   // offline, off: the reason, for him to read
   int64 since = 4;  // Unix seconds
   string pc = 5;    // which fetches
 }

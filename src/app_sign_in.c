@@ -1,7 +1,7 @@
 // Signing in with Microsoft or Google again (app.rs's sign_in, open_sign_in and on_signed_in;
 // oauth.c). P, or Enter on an account that needs signing in, starts the browser's sign-in on a
 // thread of the app's: the link comes back to open (and is copied, for when it doesn't), then the
-// tokens once the browser returns, which go to the account's worker.
+// tokens once the browser returns, whose lasting one is kept in ix/secrets for the PC that fetches.
 //
 // While it waits, the save keeps it (saved.c, ORD-728): its listener's sockets go to the next build
 // across a release, with the state and PKCE verifier the code is traded with, and the next
@@ -293,13 +293,16 @@ void tmail_app_on_signed_in(struct tmail_app *app, struct tmail_app_event *e) {
     tmail_app_account_name(app, i, &name);
     struct tmail_app_account *acc = &app->accounts.items[i];
     if (e->ok) {
-        if (acc->worker != nullptr && e->has_tokens) {
-            tmail_worker_use_tokens(acc->worker, &e->tokens);
-            e->has_tokens = false;
+        struct tmail_err err;
+        if (!app->demo && e->has_tokens &&
+            tmail_kept_token_set(buf_str(&acc->id), buf_str(&e->tokens.refresh), &err) != status_ok) {
+            str why = tmail_err_text(&err);
+            tmail_app_errorf(app, "%.*s: %.*s", (int)name.len, name.ptr, (int)why.len, why.ptr);
+        } else {
+            acc->state.kind = tmail_state_connecting;
+            tmail_app_infof(app, "%.*s: signed in", (int)name.len, name.ptr);
+            tmail_app_check(app, i, STR("")); // it is tried again at once
         }
-        acc->state.kind = tmail_state_connecting;
-        tmail_app_check(app, i, true);
-        tmail_app_infof(app, "%.*s: signed in", (int)name.len, name.ptr);
     } else {
         tmail_app_errorf(app, "%.*s: %.*s", (int)name.len, name.ptr, (int)e->error.len, e->error.ptr);
     }

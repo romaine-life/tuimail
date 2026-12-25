@@ -234,6 +234,11 @@ static void list_titles(const struct tmail_app *app, struct buf *title, struct b
         buf_put(title, buf_str(&app->search));
         buf_put(title, STR("”"));
         tmail_plural(app->items.len, STR("message"), right);
+        size_t before = right->len;
+        tmail_app_searching_said(app, false, right);
+        if (right->len > before) {
+            buf_put(right, STR("…"));
+        }
         return;
     }
     if (app->place.all_inboxes) {
@@ -503,7 +508,12 @@ void tmail_ui_list(struct tmail_ui *u, struct tui_rect area) {
     tui_text_init(&text, u->a);
     if (app->items.len == 0) {
         struct buf empty = pane_buf(u);
-        buf_put(&empty, list_empty_text(app));
+        if (app->has_search && !app->list_failed) {
+            tmail_app_searching_said(app, true, &empty);
+        }
+        if (empty.len == 0) {
+            buf_put(&empty, list_empty_text(app));
+        }
         if (app->list_failed || app->away) {
             buf_put(&empty, buf_str(&app->list_why));
         }

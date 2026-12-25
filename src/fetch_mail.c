@@ -14,9 +14,10 @@
 #define MAIL_OLDER ((size_t)1000)
 // How far below its newest UID a folder is compared with the server's between the whole looks.
 #define MAIL_NEWEST 2000U
-// The messages of one step for the archive, and their bytes, about.
-#define MAIL_ARCHIVE_STEP 50U
+// The messages of one step for the archive, the bytes it downloads, about, and those it has already placed in one change.
+#define MAIL_ARCHIVE_STEP 200U
 #define MAIL_ARCHIVE_BYTES ((uint64_t)8 << 20U)
+#define MAIL_PLACED 50U
 
 struct mail_asking {
     struct alloc_arena arena;
@@ -81,6 +82,10 @@ STATUS static enum status mail_put(struct tmail_fetch_account *a, str folder, co
     return st;
 }
 
+enum status tmail_fetch_put(struct tmail_fetch_account *a, str folder, const struct tmail_header *headers, size_t n) {
+    return mail_put(a, folder, headers, nullptr, n, nullptr);
+}
+
 enum status tmail_fetch_gone(struct tmail_fetch_account *a, str folder, const uint32_t *uids, size_t n) {
     enum status st = status_ok;
     for (size_t i = 0; st == status_ok && i < n;) {
@@ -108,7 +113,16 @@ STATUS static enum status mail_all_gone(struct tmail_fetch_account *a, str folde
 
 // ---- folders
 
-// a->folders as the database has them now, each going on where it was here.
+// When a folder compared whole at that time (Unix seconds) is due again, whichever PC did it: at once when it never was, or
+// a clock put that in the future.
+static uint64_t mail_whole_due(const struct tmail_fetch_account *a, int64_t at) {
+    const uint64_t full_ms = tmail_fetch_paces_of(a)->full_ms;
+    const int64_t since = tmail_fetch_now() - at;
+    const bool due = at == 0 || since < 0 || (uint64_t)since >= full_ms / 1000;
+    return due ? 0 : platform_timer_ms() + full_ms - (uint64_t)since * 1000;
+}
+
+// a->folders as the database has them now, each going on where it was here; one new here, where the last job left it.
 STATUS static enum status mail_folders_read(struct tmail_fetch_account *a, const struct tmail_folders *there) {
     struct mail_asking q;
     mail_begin(&q);
@@ -131,8 +145,14 @@ STATUS static enum status mail_folders_read(struct tmail_fetch_account *a, const
             const struct tmail_rec_folder *r = &got.folders.items[k];
             if (str_eq(r->name, buf_str(&f->name))) {
                 to->known = (struct tmail_known){r->uidvalidity, r->low, r->high};
-                to->unread = r->unread;
-                to->total = r->total;
+                if (was == nullptr) {
+                    to->looked = r->looked;
+                    to->looked_exists = r->looked_exists;
+                    to->looked_next = r->looked_next;
+                    to->whole_at = r->whole_at;
+                    to->full_at = mail_whole_due(a, r->whole_at);
+                }
+                to->full_at = r->whole_at == 0 ? 0 : to->full_at; // what was shown of it wasn't so
             }
         }
     }
@@ -184,6 +204,7 @@ static enum tmail_fetch_end mail_headers(struct tmail_fetch_account *a, struct t
             tmail_headers_drop(&got);
             return tmail_fetch_lost;
         }
+        f->left_out = f->left_out || got.told < some;
         struct tmail_known reach = f->known;
         reach.low = older || reach.low == 0 ? page[0] : reach.low;
         reach.high = older ? reach.high : page[some - 1];
@@ -253,7 +274,7 @@ static int mail_by_uid(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-static bool mail_same_flags(const struct tmail_rec_message *r, const struct tmail_flags *f) {
+static bool mail_same_flags(const struct tmail_rec_checked_flags *r, const struct tmail_flags *f) {
     struct buf tags;
     buf_init(&tags, alloc_heap());
     tmail_tags_to_stored(&f->tags, &tags);
@@ -266,7 +287,7 @@ static bool mail_same_flags(const struct tmail_rec_message *r, const struct tmai
 // The messages kept, rows, beside the server's of the same UIDs, there: the flags that differ put, those gone removed,
 // and those the database lacks fetched.
 static enum tmail_fetch_end mail_compared(struct tmail_fetch_account *a, struct tmail_fetch_folder *f,
-                                          const struct tmail_rec_message_list *rows,
+                                          const struct tmail_rec_checked_flags_list *rows,
                                           struct tmail_uid_flags_list *there) {
     struct tmail_u32s gone = {0}, lacking = {0};
     if (there->len > 0) {
@@ -316,11 +337,11 @@ static enum tmail_fetch_end mail_changed(struct tmail_fetch_account *a, struct t
         } else {
             uint32_t to = got.next != 0 && got.next <= high ? got.next - 1 : high;
             // What came while this looks is above high: the next look's.
-            while (got.messages.len > 0 && got.messages.items[got.messages.len - 1].uid > to) {
-                got.messages.len--;
+            while (got.flags.len > 0 && got.flags.items[got.flags.len - 1].uid > to) {
+                got.flags.len--;
             }
             end = tmail_imap_flags(&a->im, low, to, &there, &err) == status_ok
-                      ? mail_compared(a, f, &got.messages, &there)
+                      ? mail_compared(a, f, &got.flags, &there)
                       : tmail_fetch_lost;
             low = got.next;
         }
@@ -330,37 +351,45 @@ static enum tmail_fetch_end mail_changed(struct tmail_fetch_account *a, struct t
     return end;
 }
 
-// The folder opened, under the UIDVALIDITY it is known by; else what is kept of it goes: its UIDs mean other messages.
-static enum tmail_fetch_end mail_open(struct tmail_fetch_account *a, struct tmail_fetch_folder *f, uint32_t *exists) {
-    struct tmail_imap_selected selected;
+// The folder opened, under the UIDVALIDITY it is known by; else what is kept of it goes: its UIDs mean other messages. at
+// has the numbers the server gave with it.
+static enum tmail_fetch_end mail_open(struct tmail_fetch_account *a, struct tmail_fetch_folder *f,
+                                      struct tmail_imap_selected *at) {
     struct tmail_err err;
-    if (tmail_imap_select(&a->im, buf_str(&f->name), &selected, &err) != status_ok) {
+    if (tmail_imap_select(&a->im, buf_str(&f->name), at, &err) != status_ok) {
+        *at = (struct tmail_imap_selected){0};
         return tmail_fetch_failed(&err) == tmail_fetch_lost ? tmail_fetch_lost : tmail_fetch_idle;
     }
-    uint32_t uidvalidity = selected.uidvalidity;
-    *exists = selected.exists;
-    tmail_imap_selected_drop(&selected);
-    if (f->known.uidvalidity == uidvalidity) {
+    tmail_imap_selected_drop(at); // its keywords, not its numbers
+    if (f->known.uidvalidity == at->uidvalidity) {
         return tmail_fetch_more;
     }
-    const struct tmail_known none = {.uidvalidity = uidvalidity};
+    const struct tmail_known none = {.uidvalidity = at->uidvalidity};
     if ((f->known.uidvalidity != 0 && mail_all_gone(a, buf_str(&f->name)) != status_ok) ||
         mail_put(a, buf_str(&f->name), nullptr, nullptr, 0, &none) != status_ok) {
         return tmail_fetch_home;
     }
     f->known = none;
+    f->looked = 0;
     mail_archive_again(f, true);
     return tmail_fetch_more;
 }
 
 enum tmail_fetch_end tmail_fetch_check(struct tmail_fetch_account *a, struct tmail_fetch_folder *f, bool all) {
-    uint32_t exists = 0;
-    enum tmail_fetch_end end = mail_open(a, f, &exists);
+    struct tmail_imap_selected at;
+    enum tmail_fetch_end end = mail_open(a, f, &at);
     if (end != tmail_fetch_more) {
         return end == tmail_fetch_idle ? tmail_fetch_more
                                        : end; // the server doesn't open it: looked at again at its time
     }
-    uint32_t low = f->known.low, high = f->known.high;
+    // The whole look trusts no such number: were one wrong, what it hid is found within the hour.
+    if (!all && f->looked != 0 && f->looked == at.modseq && f->looked_exists == at.exists && f->looked_next == at.uidnext) {
+        return tmail_fetch_more;
+    }
+    f->looked = 0;
+    f->left_out = false;
+    const int64_t began = tmail_fetch_now();
+    const uint32_t exists = at.exists, low = f->known.low, high = f->known.high;
     end = mail_new(a, f, exists);
     if (end == tmail_fetch_more && high > 0) {
         end = mail_changed(a, f, all || high - low < MAIL_NEWEST ? low : high - MAIL_NEWEST, high);
@@ -369,15 +398,27 @@ enum tmail_fetch_end tmail_fetch_check(struct tmail_fetch_account *a, struct tma
     struct tmail_err err;
     if (end == tmail_fetch_more && tmail_imap_search(&a->im, STR("UNSEEN"), &unseen, &err) != status_ok) {
         end = tmail_fetch_failed(&err);
-        unseen.len = f->unread;
     }
-    if (end == tmail_fetch_more && ((uint32_t)unseen.len != f->unread || exists != f->total)) {
-        f->unread = (uint32_t)unseen.len;
-        f->total = exists;
-        end = tmail_store_set_counts(&a->store, buf_str(&a->id), buf_str(&f->name), f->unread, f->total, &err) ==
-                      status_ok
+    // A look cut short by the account's end has seen nothing.
+    if (end == tmail_fetch_more && !tmail_fetch_ended(a)) {
+        const uint64_t looked = f->left_out ? 0 : at.modseq; // the next look finds the one left out
+        f->whole_at = all ? began : f->whole_at;
+        const struct tmail_rec_set_looked_ask saw = {.account = buf_str(&a->id),
+                                                     .folder = buf_str(&f->name),
+                                                     .uidvalidity = f->known.uidvalidity,
+                                                     .unread = (uint32_t)unseen.len,
+                                                     .total = exists,
+                                                     .looked = looked,
+                                                     .looked_exists = at.exists,
+                                                     .looked_next = at.uidnext,
+                                                     .whole_at = f->whole_at};
+        end = tmail_fetch_ask(a, &tmail_rec_set_looked_call, alloc_heap(), &saw,
+                              &(struct tmail_rec_set_looked_answer){}) == status_ok
                   ? tmail_fetch_more
                   : tmail_fetch_home;
+        f->looked = end == tmail_fetch_more ? looked : 0;
+        f->looked_exists = at.exists;
+        f->looked_next = at.uidnext;
     }
     tmail_u32s_drop(&unseen);
     return end;
@@ -393,8 +434,8 @@ enum tmail_fetch_end tmail_fetch_older(struct tmail_fetch_account *a) {
     if (f == nullptr) {
         return tmail_fetch_idle;
     }
-    uint32_t exists = 0;
-    enum tmail_fetch_end end = mail_open(a, f, &exists);
+    struct tmail_imap_selected at;
+    enum tmail_fetch_end end = mail_open(a, f, &at);
     if (end != tmail_fetch_more || f->known.low <= 1) {
         f->known.low =
             end == tmail_fetch_idle ? 1 : f->known.low; // the server doesn't open it now: asked again another time
@@ -429,9 +470,9 @@ enum tmail_fetch_end tmail_fetch_older(struct tmail_fetch_account *a) {
 
 // ---- the archive
 
-// m, whose body is raw, kept in the archive under number (0: a new one), or, with no raw, where it is alone.
+// m, whose body is raw, kept in the archive under number (0: a new one).
 STATUS static enum status mail_keep(struct tmail_fetch_account *a, struct tmail_rec_message *m, uint32_t uidvalidity,
-                                    const str *raw, uint32_t number) {
+                                    str raw, uint32_t number) {
     str account = buf_str(&a->id), archive = STR(TMAIL_ARCHIVE_FOLDER);
     struct mail_asking q;
     mail_begin(&q);
@@ -441,15 +482,15 @@ STATUS static enum status mail_keep(struct tmail_fetch_account *a, struct tmail_
                                                    &(struct tmail_rec_next_uid_ask){account, archive}, &next);
     struct tmail_rec_archived made_of = {};
     struct tmail_rec_body body = {};
-    if (st == status_ok && raw != nullptr) {
+    if (st == status_ok) {
         struct buf key;
         struct tmail_err err;
         buf_init(&key, q.a);
         tmail_key(&key, account, &archive, &next.uid);
-        st = tmail_store_parts(&a->store, buf_str(&key), *raw, &body, &err);
+        st = tmail_store_parts(&a->store, buf_str(&key), raw, &body, &err);
         struct tmail_archive_made made;
         tmail_archive_made_init(&made, alloc_heap());
-        tmail_archive_make(*raw, &made);
+        tmail_archive_make(raw, &made);
         tmail_archived_of(&made, q.a, &made_of);
         tmail_archive_made_drop(&made);
         made_of.body = &body;
@@ -459,12 +500,25 @@ STATUS static enum status mail_keep(struct tmail_fetch_account *a, struct tmail_
                                                     .message = m,
                                                     .uidvalidity = uidvalidity,
                                                     .at = tmail_fetch_now(),
-                                                    .archived = raw != nullptr ? &made_of : nullptr};
+                                                    .archived = &made_of};
     st = st == status_ok
              ? tmail_fetch_ask(a, &tmail_rec_keep_archived_call, q.a, &ask, &(struct tmail_rec_keep_archived_answer){})
              : st;
     mail_end(&q);
     return st;
+}
+
+// The messages of f under uids, which the archive has under numbers, placed there, in one change.
+STATUS static enum status mail_place(struct tmail_fetch_account *a, const struct tmail_fetch_folder *f,
+                                     struct lang_u32s uids, struct lang_u32s numbers) {
+    const struct tmail_rec_place_archived_ask ask = {.account = buf_str(&a->id),
+                                                     .folder = buf_str(&f->name),
+                                                     .uidvalidity = f->known.uidvalidity,
+                                                     .at = tmail_fetch_now(),
+                                                     .uids = uids,
+                                                     .numbers = numbers};
+    return tmail_fetch_ask(a, &tmail_rec_place_archived_call, alloc_heap(), &ask,
+                           &(struct tmail_rec_place_archived_answer){});
 }
 
 STATUS static enum status mail_pass(struct tmail_fetch_account *a, str folder, const struct tmail_u32s *uids,
@@ -487,21 +541,14 @@ STATUS static enum status mail_known(struct tmail_fetch_account *a, struct alloc
     return tmail_fetch_ask(a, &tmail_rec_in_archive_call, arena, &ask, out);
 }
 
-// Whether bytes more may be downloaded today; no, and the archive waits for tomorrow.
+// Bytes about to be downloaded counted before the first comes, so not even a message that ends ix each time it does is
+// fetched for ever; or, when they are more than may come today, the archive waits for tomorrow.
 static enum tmail_fetch_end mail_spend(struct tmail_fetch_account *a, uint64_t bytes) {
-    int64_t now = tmail_fetch_now();
-    struct tmail_rec_spend_ask ask = {.account = buf_str(&a->id), .day = (uint32_t)(now / 86400)};
-    struct tmail_rec_spend_answer got = {};
-    if (tmail_fetch_ask(a, &tmail_rec_spend_call, alloc_heap(), &ask, &got) != status_ok) {
-        return tmail_fetch_home;
-    }
-    if (got.spent > 0 && got.spent + bytes > tmail_fetch_paces_of(a)->day_bytes) {
-        a->archive_at = platform_timer_ms() + (uint64_t)(86400 - (now % 86400)) * 1000;
+    if (a->spent + bytes > tmail_fetch_paces_of(a)->day_bytes) {
+        a->archive_at = tmail_fetch_day_over();
         return tmail_fetch_idle;
     }
-    ask.bytes = bytes;
-    return tmail_fetch_ask(a, &tmail_rec_spend_call, alloc_heap(), &ask, &got) == status_ok ? tmail_fetch_more
-                                                                                            : tmail_fetch_home;
+    return tmail_fetch_count(a, bytes);
 }
 
 // One message downloaded whole into the archive.
@@ -520,8 +567,8 @@ static enum tmail_fetch_end mail_download(struct tmail_fetch_account *a, struct 
             end = tmail_fetch_home;
         }
     } else if (found) {
-        str whole = buf_str(&raw);
-        end = mail_keep(a, m, f->known.uidvalidity, &whole, number) == status_ok ? tmail_fetch_more : tmail_fetch_home;
+        end = mail_keep(a, m, f->known.uidvalidity, buf_str(&raw), number) == status_ok ? tmail_fetch_more
+                                                                                        : tmail_fetch_home;
     }
     buf_drop(&raw);
     return end;
@@ -536,8 +583,8 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
     if (mail_known(a, arena, got->items, got->len, &known) != status_ok || known.found.len != got->len) {
         return tmail_fetch_home;
     }
-    uint32_t exists = 0;
-    enum tmail_fetch_end end = mail_open(a, f, &exists);
+    struct tmail_imap_selected at;
+    enum tmail_fetch_end end = mail_open(a, f, &at);
     if (end == tmail_fetch_idle) {
         f->archive_below = 0;
         f->archived = true; // the server doesn't open it now: another time
@@ -571,16 +618,27 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
         bytes += down ? got->items[take].size : 0;
     }
     end = end == tmail_fetch_more && bytes > 0 ? mail_spend(a, bytes) : end;
-    for (size_t i = 0; end == tmail_fetch_more && i < take && !tmail_fetch_ended(a); i++) {
-        struct tmail_rec_message *m = &got->items[i];
-        if (known.found.items[i].here) {
-            end = mail_keep(a, m, f->known.uidvalidity, nullptr, known.found.items[i].number) == status_ok
-                      ? tmail_fetch_more
-                      : tmail_fetch_home;
-        } else if (!tmail_u32s_has(&bulk, m->uid)) {
-            end = mail_download(a, f, m, known.found.items[i].number);
+    struct lang_u32s uids = {.items = ALLOC(arena, uint32_t, MAIL_PLACED)};
+    struct lang_u32s numbers = {.items = ALLOC(arena, uint32_t, MAIL_PLACED)};
+    for (size_t i = 0; end == tmail_fetch_more && i < take && !tmail_fetch_ended(a);) {
+        // Those the archive has, up to the next it lacks; or that one.
+        for (uids.len = 0; i < take && uids.len < MAIL_PLACED; i++) {
+            const struct tmail_rec_archive *in = &known.found.items[i];
+            if (in->here) {
+                uids.items[uids.len++] = got->items[i].uid;
+                numbers.items[uids.len - 1] = in->number;
+            } else if (!tmail_u32s_has(&bulk, got->items[i].uid)) {
+                break;
+            }
         }
-        *through = end == tmail_fetch_more ? m->uid : *through;
+        numbers.len = uids.len;
+        if (uids.len > 0) {
+            end = mail_place(a, f, uids, numbers) == status_ok ? tmail_fetch_more : tmail_fetch_home;
+        } else if (i < take) {
+            end = mail_download(a, f, &got->items[i], known.found.items[i].number);
+            i++;
+        }
+        *through = end == tmail_fetch_more ? got->items[i - 1].uid : *through;
         if (mail_called(a)) {
             break;
         }
@@ -646,7 +704,7 @@ enum tmail_fetch_end tmail_fetch_body(struct tmail_fetch_account *a, str folder,
     struct buf raw;
     buf_init(&raw, alloc_heap());
     struct tmail_err err;
-    uint32_t exists = 0;
+    struct tmail_imap_selected at;
     bool found = false;
     enum tmail_fetch_end end = tmail_fetch_more;
     if (tmail_fetch_ask(a, &tmail_rec_header_call, q.a,
@@ -655,7 +713,7 @@ enum tmail_fetch_end tmail_fetch_body(struct tmail_fetch_account *a, str folder,
         end = tmail_fetch_home;
     } else if (f == nullptr || !got.found || got.message == nullptr || got.message->kept_as != 0) {
         // It has gone since, or come.
-    } else if ((end = mail_open(a, f, &exists)) != tmail_fetch_more) {
+    } else if ((end = mail_open(a, f, &at)) != tmail_fetch_more) {
         end = end == tmail_fetch_idle ? tmail_fetch_more : end;
         buf_put(why, end == tmail_fetch_more ? STR("the server doesn't open its folder") : STR(""));
     } else if (uidvalidity != 0 && uidvalidity != f->known.uidvalidity) {
@@ -666,14 +724,17 @@ enum tmail_fetch_end tmail_fetch_body(struct tmail_fetch_account *a, str folder,
             tmail_one_line(tmail_err_text(&err), 300, why);
         }
     } else if (!found) {
+        f->looked = 0;
         end = tmail_fetch_gone(a, folder, &uid, 1) == status_ok ? tmail_fetch_more : tmail_fetch_home;
     } else if (TMAIL_ARCHIVE_BULK || !tmail_bulk(buf_str(&raw))) {
-        str whole = buf_str(&raw);
-        end = mail_known(a, q.a, got.message, 1, &known) == status_ok && known.found.len == 1 &&
-                      mail_keep(a, got.message, f->known.uidvalidity, known.found.items[0].here ? nullptr : &whole,
-                                known.found.items[0].number) == status_ok
-                  ? tmail_fetch_more
-                  : tmail_fetch_home;
+        enum status st = mail_known(a, q.a, got.message, 1, &known);
+        st = known.found.len == 1 ? st : status_failed;
+        if (st == status_ok && known.found.items[0].here) {
+            st = mail_place(a, f, (struct lang_u32s){&uid, 1}, (struct lang_u32s){&known.found.items[0].number, 1});
+        } else if (st == status_ok) {
+            st = mail_keep(a, got.message, f->known.uidvalidity, buf_str(&raw), known.found.items[0].number);
+        }
+        end = st == status_ok ? tmail_fetch_more : tmail_fetch_home;
     } else {
         struct buf preview;
         buf_init(&preview, alloc_heap());

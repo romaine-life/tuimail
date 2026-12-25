@@ -1,8 +1,10 @@
-// The app (app.rs): the accounts and their workers, what the list, the reader and the sidebar show,
-// and what keys do to them. Everything here runs on the UI's thread; workers and the layouts made
-// in the background reach it as events on its queue (tmail_app_events), never by touching it.
+// The app (app.rs): the accounts, what the list, the reader and the sidebar show, and what keys do to them.
+// Everything here runs on the UI's thread; what is told by tuimail's database and the layouts made in the
+// background reach it as events on its queue (tmail_app_events), never by touching it. It asks no mail server: what
+// it shows is the database's, and what he does is put there, for the one PC that fetches for the house to make on
+// the servers (asked.c, fetch.h).
 //
-// Chunk 10a (ORD-362): the state, the workers' events, the list, the reader, the sidebar, flags,
+// Chunk 10a (ORD-362): the state, the list, the reader, the sidebar, flags,
 // tags, moves and undo; 10b, the drawing (ui.c, ui_panes.c); 11a, answering AI agents' reads
 // (app_agents.c). The composer, help, the rest of the agents' calls, signing in, links and
 // attachments, notifications and the ? popup with its settings tab come in the rest of chunk 11.
@@ -35,16 +37,10 @@
 // How long the status line shows a note, and an error (ms).
 #define TMAIL_STATUS_FOR 6000u
 #define TMAIL_ERROR_FOR 12'000u
-// Flags changed here win over a check's for this long (ms).
-#define TMAIL_LOCAL_FLAGS_WIN 30'000u
 // A question takes no answer this soon after it opens (ms): a key meant for what was there.
 #define TMAIL_CONFIRM_GRACE 300u
 // An agent's question comes up on its own, maybe while keys are being pressed: it waits longer (ms).
 #define TMAIL_AGENT_GRACE 1500u
-// An agent's question waits longer (ms).
-#define TMAIL_AGENT_GRACE 1500u
-// Every folder's counts are asked for every this many checks.
-#define TMAIL_FOLDERS_EVERY 4u
 
 // A message in a list: its account, folder and UID (the Rust's (usize, String, u32)).
 struct tmail_key {
@@ -82,8 +78,6 @@ void tmail_keys_at_drop(struct tmail_keys_at *list);
 bool tmail_keys_at_find(const struct tmail_keys_at *list, size_t account, str folder, uint32_t uid, uint64_t *at);
 void tmail_keys_at_put(struct tmail_keys_at *list, size_t account, str folder, uint32_t uid, uint64_t at,
                        struct allocator *a);
-// Keeps only those since cutoff.
-void tmail_keys_at_since(struct tmail_keys_at *list, uint64_t cutoff);
 
 enum tmail_focus : uint8_t {
     tmail_focus_sidebar,
@@ -133,22 +127,34 @@ struct tmail_items {
 void tmail_item_drop(struct tmail_item *it);
 void tmail_items_drop(struct tmail_items *list);
 
-// An account, its worker and what the app knows of it.
+// The server's part of the search, an account's: its folder's whole messages, which the PC that fetches looks through.
+enum tmail_searching_state : uint8_t {
+    tmail_searching_none,
+    tmail_searching_asked,
+    tmail_searching_found, // uids
+    tmail_searching_failed,
+};
+struct tmail_app_searching {
+    enum tmail_searching_state state;
+    uint32_t id;    // what is asked
+    uint64_t at_ms; // since when
+    bool begun;     // a PC has taken it
+    bool told;      // that it waits, and why
+    struct buf folder;
+    struct tmail_u32s uids;
+};
+
+// An account and what the app knows of it.
 struct tmail_app_account {
     struct tmail_account account;
     struct buf id;
-    struct tmail_worker *worker; // nullptr: none (the demo, or it couldn't start)
-    struct tmail_app_sink *sink; // what its worker's events go through
     struct tmail_state state;
     struct tmail_folders folders;
     bool expanded;
-    struct tmail_bufs syncing;     // folders a check is running for
-    struct tmail_bufs older_asked; // older mail was asked for in these
-    uint64_t last_check;           // when has_last_check
-    bool has_last_check;
-    uint32_t checks; // every folder's counts are asked for every TMAIL_FOLDERS_EVERY'th
-    size_t waiting; // changes not yet made on the server
-    bool said_offline; // why it is offline was said, and it has not been back since
+    struct tmail_bufs syncing; // folders whose check, asked for by him, isn't made yet
+    size_t waiting;            // changes not yet made on the server
+    bool said_offline;         // why it is offline was said, and it has not been back since
+    struct tmail_app_searching searching; // the search in effect, on its server
 };
 struct tmail_app_accounts {
     struct allocator *a;
@@ -196,7 +202,6 @@ enum tmail_prompt_kind : uint8_t {
     tmail_prompt_tag,    // a new tag for the app's tagging
     tmail_prompt_attach, // a file for the composer: its full path
 };
-struct tmail_app_sink;
 struct tmail_prompt {
     enum tmail_prompt_kind kind;
     size_t account;
@@ -240,6 +245,21 @@ void tmail_kept_set(struct tmail_kept *k, size_t account, str folder, uint32_t u
                     struct allocator *a);
 void tmail_kept_drop(struct tmail_kept *k);
 
+// A message asked for that nobody answered for, or that was refused for one before it, each time, the last one last.
+struct tmail_try {
+    size_t account;
+    uint32_t id;
+    bool draft;
+};
+struct tmail_tries {
+    struct allocator *a;
+    struct tmail_try *items;
+    size_t len;
+    size_t cap;
+};
+void tmail_tries_add(struct tmail_tries *t, struct tmail_try one, struct allocator *a);
+void tmail_tries_drop(struct tmail_tries *t);
+
 struct tmail_composer {
     struct allocator *a;
     size_t account; // the account it's from
@@ -256,12 +276,12 @@ struct tmail_composer {
     struct buf references;
     struct tmail_kept replying; // the message replied to, marked answered once this is sent
     struct tmail_kept draft_of; // the saved draft this replaces, deleted once this is sent or saved
+    struct tmail_kept again;    // what wasn't done that this was opened from: given up once this is asked for
+    struct tmail_tries tried;   // asked for before with no answer, so maybe on its way: home sees to it that one goes
     struct tmail_addrs suggestions; // for the word being typed in To, Cc or Bcc
     size_t suggestion;
-    bool sending; // sent, waiting for the server to say it took it
-    bool has_saving;
-    uint64_t saving; // saved in Drafts, waiting for the server: the append's id, when has_saving
-    uint64_t start;  // the fields as they started (tmail_draft_print), to tell whether they changed
+    bool sending;   // sent or saved, being put with what is asked of the servers
+    uint64_t start; // the fields as they started (tmail_draft_print), to tell whether they changed
 };
 
 // What a key in the composer asks the app to do.
@@ -287,8 +307,9 @@ bool tmail_composer_changed(const struct tmail_composer *c);
 size_t tmail_composer_fields(const struct tmail_composer *c, enum tmail_field out[static TMAIL_FIELDS]);
 // The field being written in, or nullptr on From and Files.
 struct tui_textarea *tmail_composer_input(struct tmail_composer *c);
-// Adds pasted text where the cursor is: in a one-line field, on one line.
-void tmail_composer_paste(struct tmail_composer *c, str pasted);
+// Adds text that came at once, pasted or typed fast, where the cursor is: in a one-line field, on one line; store completes
+// addresses (nullptr: none are).
+void tmail_composer_paste(struct tmail_composer *c, str pasted, struct tmail_store *store);
 // A key; store completes addresses (nullptr: none are).
 enum tmail_composer_action tmail_composer_on_key(struct tmail_composer *c, struct tui_key_event key,
                                                  struct tmail_store *store);
@@ -315,6 +336,7 @@ enum tmail_picker_kind : uint8_t {
     tmail_picker_tag,     // a tag for groups (tags, in the items' order), or (the last item) a new one
     tmail_picker_links,       // the reader's links, in order: each one's site (hosts) and what it says (saids)
     tmail_picker_attachments, // the reader's message's attachments, in order
+    tmail_picker_not_done,    // what a server refused: ids, each one's, and targets, their accounts, in order
     tmail_picker_archive,     // archived messages: ids, the archive's numbers, and targets, their accounts, in order
 };
 struct tmail_i64s {
@@ -344,7 +366,6 @@ void tmail_picker_drop(struct tmail_picker *p);
 enum tmail_confirm_kind : uint8_t {
     tmail_confirm_delete_forever, // from Trash, or with no Trash
     tmail_confirm_delete,         // to Trash, with confirm_delete on
-    tmail_confirm_quit,           // with waiting changes not yet on the server
     tmail_confirm_agent,          // an agent's change (ask: its tmail_app_question's id)
     tmail_confirm_open_link,      // a list's unsubscribe page (url), U's or an agent's (asked_by)
     tmail_confirm_send,           // the composer's message (print), to every one of recipients, with files
@@ -359,7 +380,6 @@ struct tmail_confirm {
     uint32_t uidvalidity;
     uint32_t index; // an attachment's, among its message's
     struct tmail_u32s uids;
-    size_t waiting;
     struct buf url;
     struct buf name; // an attachment's, as listed
     struct buf asked_by; // the agent that asked, when asked
@@ -433,8 +453,7 @@ struct tmail_app_agent_reads {
     size_t len;
     size_t cap;
 };
-// How long a download for agents counts as on its way (past the worker's time limit for one): a
-// lost connection says nothing about it (ms).
+// How long a download for agents counts as on its way (ms).
 #define TMAIL_AGENT_DOWNLOAD_FOR_MS (6u * 60'000u)
 // How long an agent's read waits for its message to download (ms).
 #define TMAIL_AGENT_READ_WAIT_MS 60'000u
@@ -450,6 +469,7 @@ struct tmail_app_unsub_result {
     struct buf outcome; // when has_outcome
     bool has_outcome;
     bool downloading;
+    bool asked; // its list, with one click or by mail, of the PC that fetches
     struct tmail_key key;
 };
 struct tmail_app_unsub_results {
@@ -483,20 +503,20 @@ struct tmail_status {
 
 // What the app hears on its queue.
 enum tmail_app_event_kind : uint8_t {
-    tmail_app_worker,   // account (by id): event
+    tmail_app_news,     // tuimail's database told what changed there (asked.c)
+    tmail_app_dealt,    // job: what he chose of E's list (deal), or why not (error)
+    tmail_app_put,      // job: something to send or to put in a folder is asked for (ok: put), or why not (error)
     tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
     tmail_app_previews, // account (by id): folders, uids, previews
     tmail_app_failed,   // error
     tmail_app_agent,    // an agent's request, and its reply (the event's reference)
     tmail_app_agent_left, // an agent stopped waiting for its answer (tmail_agent_reply_gone says which)
     tmail_app_job_done, // job: a thread of the app's that's done, to join (an agent's read)
-    tmail_app_unsubscribed, // job, batch, n: an agent's one click or message to a list (mailed), done
-                            // (ok) or why not (error); the message's raw, from account (its id)
     tmail_app_drafted,      // job: a reply, forward or saved draft to write, for account (its id):
                             // draft (has_draft; else it couldn't be read), compose_kind, replying,
                             // draft_of
-    tmail_app_sent,         // job: the composer's message sent from account (its id), or why not
-                            // (error); the copy for Sent (raw), to, replying, draft_of
+    tmail_app_sent,         // the demo's: the composer's message sent from account (its id): the copy for Sent
+                            // (raw), to, replying, draft_of
     tmail_app_extracted,    // job: an attachment saved (ok; its path in raw) or why not (error), to
                             // open (open, confirmed: said yes to)
     tmail_app_agent_saved,  // an agent's attachment saved (ok; its path in raw, its name in name, n
@@ -607,8 +627,6 @@ struct tmail_tui_events {
 struct tmail_app_event {
     enum tmail_app_event_kind kind;
     struct buf account;
-    struct tmail_event event;
-    bool taken; // event was handed on
     uint64_t generation;
     uint64_t job;
     uint16_t width;
@@ -640,6 +658,8 @@ struct tmail_app_event {
     struct tmail_tui_events terminal;
     struct tmail_tokens tokens;
     bool has_tokens;
+    struct tmail_app_putting *put; // when kind is tmail_app_put
+    struct tmail_app_dealing *deal; // when kind is tmail_app_dealt
     struct tmail_home_ask *home; // the event's
 };
 // An event of kind, owning nothing more yet.
@@ -648,10 +668,12 @@ void tmail_app_event_free(struct tmail_app_event *e);
 // Puts e on the app's queue q, or frees it if the queue is closed.
 void tmail_app_post(struct platform_queue *q, struct tmail_app_event *e);
 
-// What was asked of a worker, as tests see it.
+struct tmail_rec_asked; // tuimail/records.h
+
+// What is asked of the servers, as tests see it.
 struct tmail_app_sent {
     void *self;
-    void (*sent)(void *self, size_t account, const struct tmail_request *r);
+    void (*sent)(void *self, size_t account, const struct tmail_rec_asked *r);
 };
 
 // A reply, forward or draft to edit waiting for its message's text to download (app.rs's Pending).
@@ -667,20 +689,6 @@ struct tmail_app_pending {
     size_t account;
     struct buf folder;
     uint32_t uid;
-};
-
-// What an append was for (app.rs's Append): a copy for Sent, or a draft (draft_of: the saved one it
-// replaces, deleted once it's in).
-struct tmail_app_append {
-    uint64_t id;
-    bool draft;
-    struct tmail_kept draft_of;
-};
-struct tmail_app_appends {
-    struct allocator *a;
-    struct tmail_app_append *items;
-    size_t len;
-    size_t cap;
 };
 
 // A thread making something in the background, by its number.
@@ -709,7 +717,6 @@ struct tmail_app {
     struct tmail_prompt *prompt;
     struct tmail_composer *composer;  // the message being written
     struct tmail_app_pending pending; // a reply waiting for its message
-    struct tmail_app_appends appends; // appends waiting for the server, by id
     struct tmail_picker *picker;
     struct tmail_help help; // when has_help: the ? popup
     struct tmail_palette *palette; // the command palette, when it's open
@@ -731,13 +738,13 @@ struct tmail_app {
     struct tmail_app_unsubscribes agent_unsubscribes; // agents' unsubscribes on their way
     uint64_t next_unsubscribe;
     struct tmail_agent_spents agent_unsubscribed; // messages agents unsubscribed from, and when
-    uint64_t next_append;                         // the id of the last append asked for
     struct buf data_dir; // when has_data_dir
     struct tmail_app_accounts accounts;
     struct tmail_items items;
     struct buf listed;      // which place or search items is of
     struct buf list_why;    // when list_failed: why the database couldn't be asked for the list
     uint64_t list_tried;    // when it was asked last
+    struct retry_stop *dealing;    // ends what is being done about one of E's list; nullptr: nothing is
     struct retry_stop *home_asked; // ends the ask for it under way, made again by itself (app_home.c); nullptr: none is
     // Of a start whose database couldn't be asked (away), once it can: what else it reads first, on the asking job, then
     // what it lays over the mail (entry.c), and what a run begins (run.c). Each may be nullptr.
@@ -749,14 +756,11 @@ struct tmail_app {
     struct tmail_keys marked; // picked with Space
     struct tmail_keys meant;  // tmail_app_uidvalidity_saved's, a folder each: uid is the UIDVALIDITY
     struct buf search;        // the search in effect, when has_search
-    struct tmail_keys searched; // what the servers found for it, whose words may be further on in the text
     struct tmail_groups tagging; // what a new tag being typed is for
     struct tmail_confirms deletes_waiting; // d's questions still to ask
     // What the mail stopped answering over, so it may have been kept or not.
     struct tmail_change unkept;           // the last change made: z looks whether it was, and undoes no other in its place
     struct tmail_undoing undoing;         // changes being undone, said as not undone: z undoes them, marked so or not
-    struct tmail_keys_at local_flags;   // flags changed here, and when
-    struct tmail_keys_at local_removed; // moved or deleted here, and when
     struct tmail_jobs jobs; // layouts and previews made in the background
     struct tmail_app_place place;
     struct tmail_status status;
@@ -766,6 +770,8 @@ struct tmail_app {
     uint32_t title_unread;              // what the window's title says, when has_title_unread
     struct tmail_colors colors;
     struct tmail_change change;  // the change being made, kept once its key is done
+    str who;                     // the agent whose change is being made; empty: his
+    struct tmail_app_asks *asks; // what the database tells (asked.c); nullptr: nothing is followed
     struct tmail_settings settings;
     struct tmail_icons icons;
     uint16_t reader_width; // from the last frame
@@ -777,6 +783,7 @@ struct tmail_app {
     bool keychain;
     bool has_search;
     enum tmail_focus focus;
+    bool older_came;       // older mail than the list holds has come to its folder
     bool wide;             // the message shows beside the list
     bool list_failed;      // the list is as it was read last, or empty: the database couldn't be asked
     bool away;             // it couldn't at the start: nothing is read yet, and keys only quit
@@ -805,9 +812,9 @@ struct tmail_app {
 void tmail_app_init(struct tmail_app *app, struct allocator *a, struct tmail_store *store,
                     struct tmail_settings *settings, const struct tmail_account *accounts, size_t n, bool keychain,
                     const str *data_dir, bool demo);
-// Stops the workers, waits for what runs in the background, frees everything.
+// Stops hearing the database, waits for what runs in the background, frees everything.
 void tmail_app_drop(struct tmail_app *app);
-// Starts an account: its folders from the cache, its worker. Its index.
+// Adds an account, its folders as the database has them. Its index.
 size_t tmail_app_add_account(struct tmail_app *app, const struct tmail_account *account);
 
 void tmail_app_info(struct tmail_app *app, str text);
@@ -865,7 +872,7 @@ struct tmail_app_sign_in;
 void tmail_app_sign_in(struct tmail_app *app, size_t i);
 // The browser opens on the provider's sign-in page; the link is copied too, for when it doesn't.
 void tmail_app_on_sign_in_opened(struct tmail_app *app, str url);
-// A sign-in finished: its tokens (taken from e) go to the account's worker, which checks again.
+// A sign-in finished: what it gave is kept in ix/secrets, and the account checked again.
 void tmail_app_on_signed_in(struct tmail_app *app, struct tmail_app_event *e);
 
 // --- The archive (app_archive.c) --------------------------------------------------------------------
@@ -941,22 +948,115 @@ void tmail_help_text(str data_dir, struct buf *out);
 // tuimail --check: where things are and what tuimail found. Appended.
 void tmail_check_text(str data_dir, const struct tmail_account *accounts, size_t n, const struct tmail_bufs *warnings,
                       bool keychain, struct buf *out);
-// What is due: the status line's expiry, the message under a resting cursor, periodic checks, what events left to it.
+// What is due: the status line's expiry, the message under a resting cursor, what events left to it.
 void tmail_app_on_tick(struct tmail_app *app);
 // When on_tick has something to do next though no event comes (platform_timer_ms); UINT64_MAX: never.
 uint64_t tmail_app_due(const struct tmail_app *app);
 uint32_t tmail_app_unread_inboxes(const struct tmail_app *app);
-// Looks for new mail in account i (every folder's counts when all).
-void tmail_app_check(struct tmail_app *app, size_t i, bool all);
-// Asks account i's worker for r (moved in).
-void tmail_app_send(struct tmail_app *app, size_t i, struct tmail_request *r);
+
+// --- What is asked of the servers (asked.c) ---------------------------------------------------------
+//
+// He never waits for a server. What he does is a record of the database's (tuimail.asked, or a pending delete), shown
+// at once, and made by the PC that fetches for the house, whichever that is, when it can: so it is made though this
+// window or this PC is gone. What the servers have, and how what was asked went, the database tells every window.
+
+// Starts hearing the database, on the threads that follow it; the demo has nothing to hear.
+void tmail_app_follow(struct tmail_app *app);
+void tmail_app_follow_end(struct tmail_app *app);
+// The database told something: taken, all of it.
+void tmail_app_on_news(struct tmail_app *app);
+// The place or the list's scroll may be another: the page of it that is followed is this one's.
+void tmail_app_follow_place(struct tmail_app *app);
+// Asks account i's servers for r, its account, time and asker filled in here. How many of its messages (uids, or
+// moved) were asked, from the first: all of them, or fewer with why on the status line. With no messages, 1 or 0.
+size_t tmail_app_send(struct tmail_app *app, size_t i, struct tmail_rec_asked *r);
+// Looks for new mail in folder, or in every folder of the account when it is empty.
+void tmail_app_check(struct tmail_app *app, size_t i, str folder);
+// Asks for a message whose text isn't here yet: tmail_app_body_came follows. False with why on the status line.
+bool tmail_app_want_body(struct tmail_app *app, size_t i, str folder, uint32_t uid);
+// No search is in effect any more, here or on the servers; the list is the caller's to read again.
+void tmail_app_search_end(struct tmail_app *app);
+// Asks for the search in effect on the server, in the folder on screen or in each account's inbox, in place of the last.
+void tmail_app_search_server(struct tmail_app *app);
+// That is over: what is asked of it is given up.
+void tmail_app_search_server_end(struct tmail_app *app);
+// How it is doing, for the list's title ("searching the server"), and with why it waits or what follows; nothing when
+// it isn't, or is done.
+void tmail_app_searching_said(const struct tmail_app *app, bool why, struct buf *out);
+// Says on the status line, once, that it waits and why.
+void tmail_app_searching_look(struct tmail_app *app);
+uint64_t tmail_app_searching_due(const struct tmail_app *app); // as tmail_app_due
+// Asks the list link names, once, to unsubscribe him, for message uid of folder: tmail_app_agent_clicked follows for
+// batch's nth. False with why.
+bool tmail_app_click(struct tmail_app *app, size_t i, str folder, uint32_t uid, str link, uint64_t batch, size_t n,
+                     struct buf *why);
+// It is here (bytes), gone, or can't be had (bytes says why).
+void tmail_app_body_came(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
+                         str bytes);
+
+// A message to send, or to put in a folder, being put on a thread of its own: its text first, then what is asked.
+enum tmail_app_putting_kind : uint8_t {
+    tmail_app_put_send,
+    tmail_app_put_draft,
+    tmail_app_put_unsubscribe, // an agent's, to a list: batch, n
+};
+struct tmail_app_putting {
+    enum tmail_app_putting_kind kind;
+    struct buf account; // its id
+    struct buf from;    // a send's
+    struct tmail_bufs rcpts;
+    struct buf raw;    // with its Bcc, which the server isn't given
+    struct buf folder; // where it is put, or a send's copy; empty: nowhere
+    enum tmail_folder_role find; // none: folder is it; else the account's folder for this, found as it is put
+    struct buf message_id;
+    struct buf who;
+    struct tmail_kept replying;
+    struct tmail_kept draft_of;
+    struct tmail_kept again;
+    struct tmail_tries tried;
+    struct tmail_addrs to; // a send's, as written, to remember
+    uint64_t batch;
+    size_t n;
+    uint32_t id;  // once it is put, or, as that failed, once it may have been
+    bool refused; // it wasn't: one asked for before stands. Its text is there, and goes with the next one put
+};
+struct tmail_app_putting *tmail_app_putting_new(const struct tmail_app *app, enum tmail_app_putting_kind kind, size_t i);
+// Puts it, or a send's copy, in account i's folder for role.
+void tmail_app_putting_in(struct tmail_app_putting *p, const struct tmail_app *app, size_t i,
+                          enum tmail_folder_role role);
+void tmail_app_putting_free(struct tmail_app_putting *p);
+// Puts p, which it takes: a tmail_app_put event follows. False when it couldn't start.
+bool tmail_app_put_start(struct tmail_app *app, struct tmail_app_putting *p);
+void tmail_app_on_put(struct tmail_app *app, struct tmail_app_event *e);
+
+// What of a message sent or saved is another account's of his than it: that one is marked answered, or deleted, by
+// the window; done says what became of the message, and with it when the other can't be reached.
+void tmail_app_put_elsewhere(struct tmail_app *app, size_t i, const struct tmail_kept *replying,
+                             const struct tmail_kept *draft_of, str done);
+// An agent's message to a list, sent or not (why).
+void tmail_app_agent_mailed(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why);
+// A list asked with one click, done or not (why).
+void tmail_app_agent_clicked(struct tmail_app *app, uint64_t batch, size_t n, bool ok, str why);
+
+// How many things a server refused, in every account, that he hasn't dealt with.
+size_t tmail_app_not_done(const struct tmail_app *app);
+// How many of his messages are still to be sent, or put in Drafts, in every account.
+size_t tmail_app_to_go(const struct tmail_app *app);
+// E: what is still to be sent, and what wasn't done and why. Enter opens the text of one that has one, to send or save
+// it again; d takes one off. One still to be sent is taken back by either, its text kept.
+void tmail_app_pick_not_done(struct tmail_app *app);
+void tmail_app_not_done_open(struct tmail_app *app, const struct tmail_picker *p, bool dismiss);
+// How that went: it is asked on a job, one at a time.
+void tmail_app_on_dealt(struct tmail_app *app, struct tmail_app_event *e);
+void tmail_app_dealing_free(struct tmail_app_dealing *d); // nullptr: nothing
+// A message opened from one: what it answered and stood for, and what is given up once it is asked for again.
+void tmail_app_not_done_of(struct tmail_app *app, size_t i, uint32_t id, struct tmail_composer *c);
+
 // The account with this id; false when none.
 bool tmail_app_account_index(const struct tmail_app *app, str id, size_t *out);
 
 // Handles one event (and frees it).
 void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e);
-// What account i's worker said (e is dropped).
-void tmail_app_on_worker(struct tmail_app *app, size_t i, struct tmail_event *e);
 // Handles every event waiting now; and waits up to ms for one, then handles it and what follows: the app's stopping
 // spot for a move (ORD-1037), so what the save holds is written before it.
 void tmail_app_drain(struct tmail_app *app);
@@ -968,6 +1068,8 @@ void tmail_app_account_name(const struct tmail_app *app, size_t i, struct buf *o
 void tmail_app_folder_name(const struct tmail_app *app, size_t i, str folder, struct buf *out);
 // Fills the list for the place, keeping the cursor on the same message.
 void tmail_app_reload(struct tmail_app *app);
+// The list read again when older mail has come and the cursor is near what it ends with.
+void tmail_app_older_shown(struct tmail_app *app);
 // The messages of the folder, or of the search in it or in them all (folder nullptr), from any thread.
 STATUS enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search,
                                        struct tmail_messages *found, struct allocator *a, struct tmail_err *err);
@@ -993,12 +1095,8 @@ const struct tmail_item *tmail_app_selected_item(const struct tmail_app *app);
 // Whether the message under the cursor shows beside the list.
 bool tmail_app_preview_shown(const struct tmail_app *app);
 void tmail_app_run_search(struct tmail_app *app, str query);
-// Asks the servers for the search in effect: the folder's, or in all inboxes each account's for its own.
-void tmail_app_search_servers(struct tmail_app *app);
-// No search is in effect any more; the list is the caller's to read again.
-void tmail_app_search_end(struct tmail_app *app);
-// Sets a flag on messages, here and on the server.
-void tmail_app_set_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
+// Sets a flag on messages, here and on the server; false when none could be asked for.
+bool tmail_app_set_flag(struct tmail_app *app, const struct tmail_key *keys, size_t n, enum tmail_flag_kind flag,
                         bool on);
 // Both false, with why said and nothing changed, when what they need of the mail can't be read or kept now.
 bool tmail_app_move_messages(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n,
@@ -1071,18 +1169,10 @@ void tmail_app_confirm_close(struct tmail_app *app);
 void tmail_app_reader_close(struct tmail_app *app);
 void tmail_app_place_set(struct tmail_app *app, bool all_inboxes, size_t account, str folder);
 
-void tmail_app_sync_folder(struct tmail_app *app, size_t i, str folder);
-// Something changed in folder on the server: checked again if it shows, listed if it's new.
-void tmail_app_folder_changed(struct tmail_app *app, size_t i, str folder);
-void tmail_app_on_synced(struct tmail_app *app, size_t i, const struct tmail_synced *s);
 // Counts a folder kept here again.
 void tmail_app_refresh_counts(struct tmail_app *app, size_t i, str folder);
 // Whether the list shows account i's folder.
 bool tmail_app_shows(const struct tmail_app *app, size_t i, str folder);
-// Deletes for good the server hadn't confirmed when tuimail last quit: asked for again.
-void tmail_app_redo_deletes(struct tmail_app *app, size_t i);
-// q or Ctrl-C: quits, asking first if changes haven't reached the server yet.
-void tmail_app_ask_quit(struct tmail_app *app);
 // What folder's UIDs mean: the UIDVALIDITY the cache knows; 0 for local folders and new ones.
 uint32_t tmail_app_uidvalidity(struct tmail_app *app, size_t account, str folder);
 // The same; false when the mail can't be asked.
@@ -1101,7 +1191,7 @@ void tmail_app_render(struct tmail_app *app);
 void tmail_app_open_selected(struct tmail_app *app, bool enter);
 void tmail_app_mark_reader_read(struct tmail_app *app);
 uint32_t tmail_app_unread_among(struct tmail_app *app, size_t account, str folder, const uint32_t *uids, size_t n);
-// Messages moved or deleted: the folder's counts, and the account's waiting changes.
+// Messages moved or deleted: the folder's counts.
 void tmail_app_note_removed(struct tmail_app *app, size_t account, str folder, size_t n, uint32_t unread);
 void tmail_app_take_off_list(struct tmail_app *app, const struct tmail_key *keys, size_t n);
 
@@ -1175,20 +1265,16 @@ uint64_t tmail_app_agents_due(const struct tmail_app *app); // as tmail_app_due
 void tmail_app_agent_answer(struct tmail_app *app, uint64_t id, bool yes);
 // Nothing is open that a question would cover, or take keys from.
 bool tmail_app_nothing_open(const struct tmail_app *app);
-// A message downloaded (or not) for agents' reads waiting on it: answer and bytes as the worker's
-// body event says.
+// A message downloaded (or not) for agents' reads waiting on it: as tmail_app_body_came.
 void tmail_app_agent_downloaded(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_answer answer,
                                 str bytes);
 // A thread of the app's own: run(arg) on it, which posts a tmail_app_job_done event naming id
 // (tmail_app_job_done_post) when it's done, so it's joined. id from tmail_app_job_id. False when no
 // thread could be started (arg is then still the caller's).
 uint64_t tmail_app_job_id(struct tmail_app *app);
-// An agent's one click or message to a list, done or not (a tmail_app_unsubscribed event).
-void tmail_app_on_unsubscribed(struct tmail_app *app, struct tmail_app_event *e);
 // An agent's attachment saved, or not: said, and answered.
 void tmail_app_on_agent_saved(struct tmail_app *app, const struct tmail_app_event *e);
-// A copy of what was sent, in Sent (raw): kept here in the demo, appended on the server unless the
-// account says not.
+// The demo's copy of what was sent, in Sent (raw).
 void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw);
 // U: the List-Unsubscribe link of the message being read: a web page opens in the browser once the
 // user has seen where it goes.
@@ -1206,6 +1292,9 @@ void tmail_app_composer_close(struct tmail_app *app);
 void tmail_app_compose_new(struct tmail_app *app);
 // r, a, f, and a draft opened: from the message, once its text is here.
 void tmail_app_start_from(struct tmail_app *app, size_t account, str folder, uint32_t uid,
+                          enum tmail_pending_kind kind);
+// The same with its bytes, raw, read already.
+void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t uid, str raw,
                           enum tmail_pending_kind kind);
 void tmail_app_reply(struct tmail_app *app, enum tmail_pending_kind kind);
 void tmail_app_pending_drop(struct tmail_app *app);
@@ -1240,11 +1329,6 @@ void tmail_app_on_extracted(struct tmail_app *app, const struct tmail_app_event 
 void tmail_app_copy(struct tmail_app *app, str text);
 void tmail_app_on_drafted(struct tmail_app *app, struct tmail_app_event *e);
 void tmail_app_on_sent(struct tmail_app *app, struct tmail_app_event *e);
-// The server took (or didn't: error) append id into folder.
-void tmail_app_on_appended(struct tmail_app *app, uint64_t id, bool failed, str error);
-// An append's id, noting what it's for (draft_of taken, when draft).
-uint64_t tmail_app_next_append(struct tmail_app *app, bool draft, struct tmail_kept *draft_of);
-void tmail_app_appends_drop(struct tmail_app_appends *list);
 bool tmail_app_job_start(struct tmail_app *app, uint64_t id, void (*run)(void *arg), void *arg);
 void tmail_app_job_done_post(struct platform_queue *q, uint64_t id);
 // A folder's whole name, `Other Users/bob/Invoices` and not only `Invoices`: for questions, where
@@ -1265,9 +1349,9 @@ bool tmail_app_agent_account(const struct tmail_app *app, str name, size_t *out,
 // The folder of account i an agent names, by its role, server name or name: its server name
 // appended to out; false with why appended.
 bool tmail_app_agent_folder(const struct tmail_app *app, size_t i, str name, struct buf *out, struct buf *why);
-// Asks the server for the older mail of folders (account and folder; uid unused) an agent's
-// search came to the end of, or for the mail of one never opened here; whether any has more.
-bool tmail_app_fetch_older_for_agent(struct tmail_app *app, const struct tmail_keys *folders);
+// Whether folders (account and folder; uid unused), whose end here an agent's search came to, have mail on the
+// server that isn't here yet.
+bool tmail_app_older_coming(struct tmail_app *app, const struct tmail_keys *folders);
 
 // --- The save (saved.c, ORD-707) ----------------------------------------------------------------
 //
