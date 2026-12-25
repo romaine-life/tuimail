@@ -31,6 +31,19 @@ void tmail_percent_decoded(str s, struct buf *out) {
     buf_drop(&bytes);
 }
 
+bool tmail_gmail_page(const struct tmail_account *account, str message_id, struct buf *out) {
+    str id = tmail_trim(message_id);
+    if (id.len == 0 || tmail_oauth_provider_for(account) != tmail_provider_google) {
+        return false;
+    }
+    // In Trash and Junk too, which its search leaves out by itself.
+    buf_put(out, STR("https://mail.google.com/mail/u/?authuser="));
+    tmail_oauth_encode(tmail_account_username(account), out);
+    buf_put(out, STR("#search/in%3Aanywhere+rfc822msgid%3A"));
+    tmail_oauth_encode(id, out);
+    return true;
+}
+
 static bool link_is_ascii(str s) {
     for (size_t i = 0; i < s.len; i++) {
         if ((unsigned char)s.ptr[i] >= 0x80) {

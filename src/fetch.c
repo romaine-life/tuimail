@@ -15,9 +15,8 @@
 #define FETCH_IDLE_MS 60'000u
 // How long a stopped job waits for its threads, inside HOUSE_BACKEND_JOB_END_MS.
 #define FETCH_END_MS 600U
-// The accounts are read again this often though nobody said so, and at most this often when somebody does.
+// The accounts are read again this often though nobody said so.
 #define FETCH_ACCOUNTS_MS ((uint64_t)60 * 60 * 1000)
-#define FETCH_ACCOUNTS_SOON_MS 5000U
 // What a server sent is put to the day's count each time it is so much.
 #define FETCH_COUNTED ((uint64_t)1 << 20U)
 #define FETCH_DAY_S 86400
@@ -723,7 +722,7 @@ static void run_accounts(struct tmail_fetch_run *r, struct lang_follow *follow, 
             break;
         }
         if (asked && asked_of_accounts(follow, list)) {
-            due = sooner(due, read + FETCH_ACCOUNTS_SOON_MS);
+            due = sooner(due, read + r->o.paces.accounts_ms);
         }
         if (again || platform_timer_ms() >= due) {
             accounts_read(r, list);
@@ -878,6 +877,7 @@ struct tmail_fetch *tmail_fetch_new(const struct tmail_fetch_options *options) {
     p->quick_ms = p->quick_ms != 0 ? p->quick_ms : 300'000;
     p->full_ms = p->full_ms != 0 ? p->full_ms : 3'600'000;
     p->again_ms = p->again_ms != 0 ? p->again_ms : 5000;
+    p->accounts_ms = p->accounts_ms != 0 ? p->accounts_ms : 5000;
     p->look_s = p->look_s != 0 ? p->look_s : 60;
     p->again_most_ms = p->again_most_ms != 0 ? p->again_most_ms : 300'000;
     p->day_bytes = p->day_bytes != 0 ? p->day_bytes : 500'000'000;

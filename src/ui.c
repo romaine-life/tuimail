@@ -620,7 +620,7 @@ static str ui_hints(const struct tmail_app *app) {
                    "archive · `s` star · `t` tag · `?` help");
     case tmail_focus_reader:
         return STR("`/` commands · `j k` scroll · `J K` next/previous · `r` reply · `a` all · `f` forward · `o` "
-                   "links · `A` files · `H` html/text · `Esc` back");
+                   "links · `A` files · `B` in Gmail · `H` html/text · `Esc` back");
     }
     return STR("");
 }
@@ -982,8 +982,10 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         hint = STR(" `y` let it · any other key says no ");
         break;
     }
-    case tmail_confirm_open_link: {
-        title = STR(" Unsubscribe? ");
+    case tmail_confirm_open_link:
+    case tmail_confirm_open_gmail: {
+        bool gmail = confirm->kind == tmail_confirm_open_gmail;
+        title = gmail ? STR(" Open in Gmail? ") : STR(" Unsubscribe? ");
         str url = buf_str(&confirm->url);
         if (confirm->asked) {
             tmail_fit(buf_str(&confirm->asked_by), 40, &text);
@@ -993,9 +995,14 @@ static void ui_confirm(struct tmail_ui *u, struct tui_rect area) {
         struct buf host;
         buf_init(&host, u->a);
         tmail_link_host(url, &host);
-        buf_put(&text, STR("Open the list's unsubscribe page on "));
+        buf_put(&text, gmail ? STR("Open this message in the browser, on ") : STR("Open the list's unsubscribe page on "));
         tmail_fit_middle(buf_str(&host), 50, &text);
         buf_put(&text, STR("?\n  "));
+        if (gmail && confirm->account < app->accounts.len) {
+            buf_put(&text, STR("as "));
+            tmail_fit_middle(tmail_account_username(&app->accounts.items[confirm->account].account), 57, &text);
+            buf_put(&text, STR("\n  "));
+        }
         tmail_fit_middle(url, 60, &text);
         buf_drop(&host);
         hint = STR(" `y` open · any other key cancels ");

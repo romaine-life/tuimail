@@ -691,6 +691,37 @@ static struct tui_style reader_role(const struct tmail_colors *c, struct tmail_r
     return tmail_ui_fg(c->text);
 }
 
+// What the text here leaves out, and the key that shows it.
+static void reader_in_gmail(struct tmail_ui *u, const struct tmail_app_reader *reader, struct tui_text *out) {
+    size_t pictures = reader->has_body ? reader->body.pictures : 0;
+    bool event = false;
+    for (size_t i = 0; reader->has_parsed && i < reader->parsed.attachments.len; i++) {
+        str mime = buf_str(&reader->parsed.attachments.items[i].mime);
+        event = event || str_eq(mime, STR("text/calendar")) || str_eq(mime, STR("application/ics"));
+    }
+    const struct tmail_app_accounts *accounts = &u->app->accounts;
+    struct buf page = pane_buf(u);
+    bool there = reader->account < accounts->len && tmail_gmail_page(&accounts->items[reader->account].account,
+                                                                     buf_str(&reader->message.summary.message_id), &page);
+    buf_drop(&page);
+    if (!there || (pictures == 0 && !event)) {
+        return;
+    }
+    struct buf said = pane_buf(u);
+    buf_put(&said, STR("`B` shows "));
+    if (pictures > 0) {
+        tmail_plural(pictures, STR("picture"), &said);
+    }
+    if (event) {
+        buf_put(&said, pictures > 0 ? STR(" and an invitation") : STR("an invitation"));
+    }
+    struct tui_line line;
+    tui_line_init(&line, u->a);
+    tui_line_push(&line, reader_label(u, STR("Gmail")));
+    tmail_hint_spans(tmail_ui_keep_buf(u, &said), &u->app->colors, &line);
+    tui_text_push_line(out, line);
+}
+
 static void reader_headers(struct tmail_ui *u, const struct tmail_app_reader *reader, size_t width,
                            struct tui_text *out) {
     const struct tmail_app *app = u->app;
@@ -765,6 +796,7 @@ static void reader_headers(struct tmail_ui *u, const struct tmail_app_reader *re
         reader_wrapped(u, STR("Files"), buf_str(&files), width, 3, tmail_ui_fg(c->subtext), false, out);
         buf_drop(&files);
     }
+    reader_in_gmail(u, reader, out);
     struct buf rule = pane_buf(u);
     for (size_t i = 0; i < width; i++) {
         buf_put(&rule, STR("─"));

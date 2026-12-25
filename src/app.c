@@ -371,6 +371,7 @@ static void job_run(void *arg) {
         e->width = in->width;
         if (tmail_parse(buf_str(&in->raw), &e->parsed, a)) {
             tmail_render(&e->parsed, in->width, in->prefer_plain, &e->body, a);
+            e->body.pictures = e->parsed.has_html ? tmail_pictures(buf_str(&e->parsed.html)) : 0;
             e->has_body = true;
         } else {
             tmail_parsed_drop(&e->parsed);

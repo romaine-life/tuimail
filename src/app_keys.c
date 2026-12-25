@@ -326,6 +326,8 @@ static bool on_message_key(struct tmail_app *app, struct tui_key_event key) {
         tmail_app_reply(app, tmail_pending_reply_all);
     } else if (is_char(key, 'f')) {
         tmail_app_reply(app, tmail_pending_forward);
+    } else if (is_char(key, 'B')) {
+        tmail_app_open_in_gmail(app);
     } else {
         return false;
     }
@@ -712,6 +714,7 @@ static void on_confirm_key(struct tmail_app *app, struct tui_key_event key) {
             tmail_app_agent_answer(app, c->ask, true);
             break;
         case tmail_confirm_open_link:
+        case tmail_confirm_open_gmail:
             tmail_app_open_link(app, buf_str(&c->url));
             break;
         case tmail_confirm_send:
@@ -772,6 +775,31 @@ void tmail_app_unsubscribe_here(struct tmail_app *app) {
     buf_init(&c.asked_by, app->a);
     buf_put(&c.url, link);
     tmail_app_ask(app, &c);
+}
+
+// Gmail's page with the message at hand (tmail_gmail_page), and whose it is.
+static bool gmail_page_here(const struct tmail_app *app, size_t *account, struct buf *out) {
+    const struct tmail_app_reader *r = app->focus == tmail_focus_reader ? app->reader : nullptr;
+    const struct tmail_item *it = r == nullptr ? tmail_app_selected_item(app) : nullptr;
+    if (r == nullptr && it == nullptr) {
+        return false;
+    }
+    *account = r != nullptr ? r->account : it->account;
+    const struct tmail_message *m = r != nullptr ? &r->message : &it->message;
+    return *account < app->accounts.len &&
+           tmail_gmail_page(&app->accounts.items[*account].account, buf_str(&m->summary.message_id), out);
+}
+
+void tmail_app_open_in_gmail(struct tmail_app *app) {
+    struct tmail_confirm c = {.kind = tmail_confirm_open_gmail};
+    buf_init(&c.folder, app->a);
+    buf_init(&c.url, app->a);
+    if (gmail_page_here(app, &c.account, &c.url)) {
+        tmail_app_ask(app, &c);
+        return;
+    }
+    tmail_confirm_drop(&c);
+    tmail_app_info(app, STR("Gmail can't show it: the account isn't Google's, or the message has no id to find it by"));
 }
 
 void tmail_app_open_link(struct tmail_app *app, str url) {

@@ -1568,6 +1568,40 @@ void tmail_render_html(str html, size_t width, struct tmail_body *out, struct al
     }
 }
 
+// Not to be seen: an edge of at most 3 pixels, or left out of what is shown.
+static bool picture_is_dot(const struct tmail_html_tree *t, size_t node) {
+    static const str edges[] = {STR("width"), STR("height")};
+    for (size_t i = 0; i < 2; i++) {
+        str edge = {0};
+        if (tmail_hnode_attr(t, node, edges[i], &edge) && edge.len > 0 && edge.ptr[0] >= '0' && edge.ptr[0] <= '3' &&
+            (edge.len == 1 || edge.ptr[1] < '0' || edge.ptr[1] > '9')) {
+            return true;
+        }
+    }
+    str style = {0};
+    return tmail_hnode_attr(t, node, STR("style"), &style) &&
+           (tmail_holds_like(style, STR("display:none")) || tmail_holds_like(style, STR("display: none")));
+}
+
+size_t tmail_pictures(str html) {
+    str kept = utf8_prefix(html, TMAIL_MAX_HTML);
+    if (tmail_too_deep(kept)) {
+        return 0;
+    }
+    struct tmail_html_tree tree;
+    tmail_html_parse(kept, &tree, alloc_heap());
+    size_t n = 0;
+    for (size_t i = 0; i < tree.len; i++) {
+        str from = {0};
+        if (tree.items[i].kind == tmail_hkind_element && tmail_hnode_is(&tree, i, STR("img")) &&
+            tmail_hnode_attr(&tree, i, STR("src"), &from) && from.len > 0 && !picture_is_dot(&tree, i)) {
+            n++;
+        }
+    }
+    tmail_html_tree_drop(&tree);
+    return n;
+}
+
 void tmail_render(const struct tmail_parsed *p, size_t width, bool prefer_plain, struct tmail_body *out,
                   struct allocator *a) {
     width = width < 20 ? 20 : width > 400 ? 400 : width;

@@ -361,6 +361,32 @@ static void an_address_typed_fast_is_not_taken_for_another(void) {
     tmail_app_drop(&app);
 }
 
+// Gmail's page is asked about first, only for an account there; and an id, which the sender writes, leads to no other.
+static void a_message_opens_in_gmail_once_asked_and_its_id_leads_nowhere_else(void) {
+    struct tmail_app app;
+    app_new(&app);
+    with_mail(&app);
+    app.focus = tmail_focus_list;
+    press(&app, 'B');
+    CHECK(app.confirm == nullptr); // the account is at example.com
+    struct tmail_account *account = &app.accounts.items[0].account;
+    buf_clear(&account->host);
+    buf_put(&account->host, STR("imap.gmail.com"));
+    struct buf *id = &app.items.items[app.selected].message.summary.message_id;
+    buf_clear(id);
+    buf_put(id, STR("a+b@x.example&authuser=c#inbox/\"%41 d"));
+    press(&app, 'B');
+    CHECK(app.confirm != nullptr && app.confirm->kind == tmail_confirm_open_gmail);
+    struct buf page;
+    buf_init(&page, app.a);
+    buf_put(&page, STR("https://mail.google.com/mail/u/?authuser="));
+    tmail_oauth_encode(tmail_account_username(account), &page);
+    buf_put(&page, STR("#search/in%3Aanywhere+rfc822msgid%3Aa%2Bb%40x.example%26authuser%3Dc%23inbox%2F%22%2541%20d"));
+    CHECK(str_eq(buf_str(&app.confirm->url), buf_str(&page)));
+    buf_drop(&page);
+    tmail_app_drop(&app);
+}
+
 static bool seen_are(const struct tmail_app *app, bool a, bool b, bool c) {
     return app->items.len >= 3 && app->items.items[0].message.flags.seen == a &&
            app->items.items[1].message.flags.seen == b && app->items.items[2].message.flags.seen == c;
@@ -563,6 +589,7 @@ int main(void) {
     pasted_keys_are_not_run_as_commands();
     keys_read_together_in_a_letter_are_all_done();
     an_address_typed_fast_is_not_taken_for_another();
+    a_message_opens_in_gmail_once_asked_and_its_id_leads_nowhere_else();
     z_undoes_the_last_change_and_only_what_it_changed();
     undoing_a_move_brings_back_only_what_it_moved();
     on_the_server_a_move_is_undone_by_where_it_put_the_mail();

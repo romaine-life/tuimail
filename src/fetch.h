@@ -39,6 +39,7 @@ struct tmail_fetch_paces {
     uint64_t full_ms;       // looks at every message kept, and the folders there are: an hour
     uint64_t again_ms;      // after a failure, at first: 5 s
     uint64_t again_most_ms; // and at most: 5 minutes
+    uint64_t accounts_ms;   // the accounts are read again for what is asked no sooner after the last time: 5 s
     // What an account's server sends in a UTC day, by all its connections. Google shuts an account that had 2,500 MB in a
     // day, for an hour or for a day, its web page included; no 24 hours have more than two of these days' in them.
     uint64_t day_bytes; // after so much, what can wait does: older headers, and downloads for the archive: 500 MB

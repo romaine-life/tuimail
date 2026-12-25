@@ -368,6 +368,7 @@ enum tmail_confirm_kind : uint8_t {
     tmail_confirm_delete,         // to Trash, with confirm_delete on
     tmail_confirm_agent,          // an agent's change (ask: its tmail_app_question's id)
     tmail_confirm_open_link,      // a list's unsubscribe page (url), U's or an agent's (asked_by)
+    tmail_confirm_open_gmail,     // the message at hand in Gmail (url), as account
     tmail_confirm_send,           // the composer's message (print), to every one of recipients, with files
     tmail_confirm_close_composer, // something written: y keeps it in Drafts, n throws it away
     tmail_confirm_open_attachment, // a kind of file that asks first: the reader's attachment index, name
@@ -1283,6 +1284,8 @@ void tmail_app_keep_sent_copy(struct tmail_app *app, size_t i, str raw);
 // U: the List-Unsubscribe link of the message being read: a web page opens in the browser once the
 // user has seen where it goes.
 void tmail_app_unsubscribe_here(struct tmail_app *app);
+// Asks whether the message at hand is to be opened in Gmail, in the browser (tmail_gmail_page).
+void tmail_app_open_in_gmail(struct tmail_app *app);
 // Opens url, an http or https link, outside (a mailto: one writes mail, with the composer).
 void tmail_app_open_link(struct tmail_app *app, str url);
 

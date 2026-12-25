@@ -87,6 +87,7 @@ The palette is [fzt](https://forgejo.romaine.life/ix/fzt), built into tuimail, s
 | `J` / `K` (or `n` / `p`) | Reading: the next / previous message |
 | `Space` / `b` | Reading: a page down / up |
 | `o` / `A` | Reading: the links (`Enter` open, `y` copy) / attachments (`Enter` open, `s` save, `S` save all) |
+| `B` | Open the message in Gmail, in the browser (asking first): its pictures, yes or no to an invitation |
 | `H` | Reading: HTML or plain text |
 | `U` | Unsubscribe from a mailing list |
 | `E` | What waits to be sent, and what a server refused, and why: `Enter` opens a message's text, `d` takes it back, or off the list |

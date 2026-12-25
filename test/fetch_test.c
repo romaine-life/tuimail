@@ -95,6 +95,7 @@ static void job_begins(struct job *j, const struct lang_line *line, const struct
         .lists = &job_lists,
         .paces = {.again_ms = job_again_ms,
                   .again_most_ms = 4 * job_again_ms,
+                  .accounts_ms = 100,
                   .look_s = 2,
                   .first = 2,
                   .day_most = job_day_most}});

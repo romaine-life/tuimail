@@ -454,6 +454,7 @@ struct tmail_body {
     struct allocator *a;
     struct tmail_body_lines lines;
     struct tmail_bufs links; // in order, each once: o lists them
+    size_t pictures;         // that the text leaves out (tmail_pictures; the reader's alone has it)
     bool from_html;
 };
 void tmail_body_init(struct tmail_body *b, struct allocator *a);
@@ -472,6 +473,8 @@ void tmail_render(const struct tmail_parsed *p, size_t width, bool prefer_plain,
 void tmail_render_text(str source, size_t width, bool flowed, struct tmail_body *out, struct allocator *a);
 // HTML laid out (tmail_html_rich): links numbered, bold and italics kept, pictures as their alt text.
 void tmail_render_html(str html, size_t width, struct tmail_body *out, struct allocator *a);
+// How many pictures HTML shows, in the message or from outside, but not the dots by which a sender sees it was read.
+size_t tmail_pictures(str html);
 // Where the first http, https or mailto URL in text starts and ends; false when there's none.
 bool tmail_find_url(str text, size_t *start, size_t *end);
 // A link tuimail will offer to open: http, https or mailto, no spaces or control characters.
@@ -1941,6 +1944,10 @@ void tmail_percent_decoded(str s, struct buf *out);
 // %XX decoded, NFKC and lower case as IDNA maps it, labels with letters outside ASCII as punycode,
 // a long host's end kept); appended (app.rs's link_host).
 void tmail_link_host(str url, struct buf *out);
+// Gmail's page with the message of this id (without the brackets) in account's mail, appended; false when there is none:
+// the account isn't Google's, or the message has no id. The id is its sender's to write, so all of it but letters, digits
+// and - . _ ~ is escaped: it can't make the page another one.
+bool tmail_gmail_page(const struct tmail_account *account, str message_id, struct buf *out);
 // A mailto: link as a message to write: its addresses and subject; its body and any other header
 // are left out, the sender wrote them. out is initialized (from a) only when it is one (app.rs's
 // mailto_draft).
