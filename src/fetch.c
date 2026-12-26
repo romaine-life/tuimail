@@ -220,20 +220,32 @@ enum tmail_fetch_end tmail_fetch_count(struct tmail_fetch_account *a, uint64_t a
     atomic_fetch_sub(&a->came, known);
     a->paid -= known;
     came -= known;
-    if (day == a->day && ahead == 0 && came < FETCH_COUNTED) {
+    a->left = day == a->day ? a->left : 0; // it was the other day's
+    const uint64_t left = ahead < a->left ? ahead : a->left;
+    if (day == a->day && ahead == left && came < FETCH_COUNTED) {
+        a->left -= left;
+        a->paid += left;
         return tmail_fetch_more;
     }
-    const struct tmail_rec_spend_ask ask = {.account = buf_str(&a->id), .day = day, .bytes = came + ahead};
+    const struct tmail_rec_spend_ask ask = {.account = buf_str(&a->id), .day = day, .bytes = came + ahead - left};
     struct tmail_rec_spend_answer got = {};
     if (tmail_fetch_ask(a, &tmail_rec_spend_call, alloc_heap(), &ask, &got) != status_ok) {
         return tmail_fetch_home;
     }
     atomic_fetch_sub(&a->came, came);
+    a->left -= left;
     a->paid += ahead;
     a->day = day;
     a->spent = got.spent;
     return tmail_fetch_more;
 }
+
+void tmail_fetch_count_left(struct tmail_fetch_account *a, uint64_t bytes) {
+    a->paid -= bytes;
+    a->left += bytes;
+}
+
+uint64_t tmail_fetch_counted(const struct tmail_fetch_account *a) { return a->spent - a->left; }
 
 // tmail_endpoint's, ctx the account, on any thread of it.
 static void account_came(void *ctx, size_t bytes) {
@@ -459,7 +471,7 @@ static void account_heard(struct tmail_fetch_account *a) {
 // Whether so much came today that all but what he asks waits for the next day. It is said, or no mail would look like no
 // news.
 static bool account_full(struct tmail_fetch_account *a) {
-    const bool full = a->spent >= a->run->o.paces.day_most;
+    const bool full = tmail_fetch_counted(a) >= a->run->o.paces.day_most;
     if (full && !a->full) {
         const int64_t over = (tmail_fetch_now() / FETCH_DAY_S + 1) * FETCH_DAY_S;
         const int64_t local = over + platform_utc_offset(over);
@@ -531,7 +543,7 @@ static enum tmail_fetch_end account_step(struct tmail_fetch_account *a, uint64_t
         }
         *until = sooner(*until, sooner(f->quick_at, f->full_at));
     }
-    if (a->spent >= paces->day_bytes) {
+    if (tmail_fetch_counted(a) >= paces->day_bytes) {
         *until = sooner(*until, tmail_fetch_day_over());
         return tmail_fetch_idle;
     }
