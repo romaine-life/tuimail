@@ -1,3 +1,4 @@
+// THROW-AWAY: that one test, twelve times.
 // The mail fetched once for the house (backend plan 5.7, src/fetch.h): the job on two PCs, one at a time, at made-up
 // mail servers on 127.0.0.1 (servers.h), with the backend of three of pcs.h. Each message comes once, whichever PC runs
 // the job; the archive's numbers hold with what the cluster's session kept loaded before the job and after; what is
@@ -135,7 +136,7 @@ static void a_moment(uint64_t ms) {
 
 // Said before the whole test's time is over, or its log wouldn't tell what never came.
 static void still_waits(int tries, const char *what, int line) {
-    if (tries == 500) {
+    if (tries == 50) {
         (void)fprintf(stderr, "line %d still waits for: %s\n", line, what);
     }
 }
@@ -143,7 +144,7 @@ static void still_waits(int tries, const char *what, int line) {
 // Waits up to 30 s for x.
 #define COMES(x)                                                                                                       \
     do {                                                                                                               \
-        for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+        for (int tries_ = 0; tries_ < 100 && !(x); tries_++) {                                                        \
             still_waits(tries_, #x, __LINE__);                                                                         \
             a_moment(20);                                                                                              \
         }                                                                                                              \
@@ -251,7 +252,8 @@ static void pcs_end(struct lang_trio *t) {
 
 // ---- the mail
 
-TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold) {
+void off_each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold(void);
+void off_each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold(void) {
     struct lang_trio *t = pcs_begin(83);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -387,7 +389,8 @@ static struct archived_letter nameless(uint32_t number, size_t len, int64_t kept
 }
 
 // What the session kept, met on the server in two folders and once more in one of them.
-TEST(letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again) {
+void off_letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again(void);
+void off_letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again(void) {
     enum : uint32_t { MANY = 120, TWICE = 5 };
     struct lang_trio *t = pcs_begin(139);
     struct servers *s = servers_new();
@@ -491,7 +494,8 @@ static struct lang_u32s one_uid(uint32_t uid) {
     return (struct lang_u32s){to, 1};
 }
 
-TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
+void off_what_is_asked_on_one_pc_is_made_by_the_one_that_fetches(void);
+void off_what_is_asked_on_one_pc_is_made_by_the_one_that_fetches(void) {
     struct lang_trio *t = pcs_begin(89);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -647,7 +651,7 @@ static void windows_turn(struct tmail_app w[2]) {
 // Waits up to 30 s for x, the windows w at work.
 #define SHOWS(x)                                                                                                       \
     do {                                                                                                               \
-        for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+        for (int tries_ = 0; tries_ < 100 && !(x); tries_++) {                                                        \
             still_waits(tries_, #x, __LINE__);                                                                         \
             windows_turn(w);                                                                                           \
             a_moment(10);                                                                                              \
@@ -670,7 +674,8 @@ static bool says(const struct tmail_app *w, const char *text) {
 
 static void press(struct tmail_app *w, struct tui_key_code key) { tmail_app_on_key(w, tui_key_new(key, 0)); }
 
-TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) {
+void off_two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other(void);
+void off_two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other(void) {
     struct lang_trio *t = pcs_begin(103);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -783,7 +788,8 @@ static uint32_t to_send(int64_t ago, const char *state, const char *id) {
 // Sent, starred while no PC fetches: both wait in the database, not in the window, so a tuimail that ends keeps them. He
 // sees what is still to be sent and takes it back, its text kept; one a server may have can't be; and a sending server
 // that can't be reached is waited for however long, never given up.
-TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
+void off_what_is_sent_offline_waits_is_seen_and_is_taken_back(void);
+void off_what_is_sent_offline_waits_is_seen_and_is_taken_back(void) {
     struct lang_trio *t = pcs_begin(131);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -876,7 +882,8 @@ TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
 // ---- a file
 
 // UTF-16, as Windows PowerShell writes a list of files; and a form feed in plain words.
-TEST(a_text_file_goes_and_comes_as_it_is) {
+void off_a_text_file_goes_and_comes_as_it_is(void);
+void off_a_text_file_goes_and_comes_as_it_is(void) {
     alloc_arena_init(&kept, alloc_heap());
     static const str files[] = {STR("\xFF\xFEh\0i\0\r\0\n\0"), STR("one page of plain words\fand another\r\n")};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
@@ -912,7 +919,8 @@ static void windows_go_on(struct tmail_app w[2]) {
     tmail_app_on_tick(&w[1]);
 }
 
-TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
+void off_a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up(void);
+void off_a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up(void) {
     struct lang_trio *t = pcs_begin(107);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -980,7 +988,8 @@ static bool clicks(struct tmail_app *w, str link) {
     return tmail_app_click(w, 0, STR("INBOX"), 1, link, 0, 0, &why);
 }
 
-TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
+void off_a_lists_link_is_the_whole_of_what_its_brackets_hold(void);
+void off_a_lists_link_is_the_whole_of_what_its_brackets_hold(void) {
     alloc_arena_init(&kept, alloc_heap());
     struct tmail_unsubscribe u;
     tmail_unsubscribe_of(STR("List-Unsubscribe: (off) <mailto:off@example.org?subject=1,2>,\r\n"
@@ -991,7 +1000,8 @@ TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
     alloc_arena_finish(&kept);
 }
 
-TEST(a_list_is_told_once_to_unsubscribe_him) {
+void off_a_list_is_told_once_to_unsubscribe_him(void);
+void off_a_list_is_told_once_to_unsubscribe_him(void) {
     struct lang_trio *t = pcs_begin(109);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -1062,7 +1072,8 @@ TEST(a_list_is_told_once_to_unsubscribe_him) {
     pcs_end(t);
 }
 
-TEST(a_lists_site_is_asked_at_the_internets_addresses_alone) {
+void off_a_lists_site_is_asked_at_the_internets_addresses_alone(void);
+void off_a_lists_site_is_asked_at_the_internets_addresses_alone(void) {
     static const char *const no[] = {"10.1.2.3",
                                      "172.16.0.1",
                                      "172.31.255.255",
@@ -1108,7 +1119,8 @@ static struct tmail_rec_account account_there(uint32_t pc) {
 
 static str account_state(uint32_t pc) { return account_there(pc).state; }
 
-TEST(an_account_that_needs_him_is_asked_again_once_he_has_signed_in) {
+void off_an_account_that_needs_him_is_asked_again_once_he_has_signed_in(void);
+void off_an_account_that_needs_him_is_asked_again_once_he_has_signed_in(void) {
     struct lang_trio *t = pcs_begin(101);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -1142,7 +1154,13 @@ static str heavy(uint32_t n) {
 }
 
 // Google shuts an account that had too much in a day, everywhere: what came is counted over the PCs, and stops it first.
+void day_once(void);
 TEST(what_came_in_a_day_is_counted_whichever_pc_fetches_and_stops_all_but_what_he_asks) {
+    for (int i = 0; i < 12; i++) {
+        day_once();
+    }
+}
+void day_once(void) {
     struct lang_trio *t = pcs_begin(149);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -1196,7 +1214,8 @@ STATUS static enum status carry_never(void *ctx, str ask, struct retry_stop *sto
     return status_failed;
 }
 
-TEST(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
+void off_the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer(void);
+void off_the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer(void) {
     struct lang_trio *t = pcs_begin(97);
     // A server that takes a connection and never says a word: a listener nobody accepts on.
     struct platform_tcp_listener silent;
@@ -1226,7 +1245,8 @@ TEST(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
 }
 
 // As src/here.c has it in an ix that fetches no mail: what an ix that did left waiting is never made by itself later.
-TEST(without_servers_nothing_waits_for_a_later_job_to_make) {
+void off_without_servers_nothing_waits_for_a_later_job_to_make(void);
+void off_without_servers_nothing_waits_for_a_later_job_to_make(void) {
     struct lang_trio *t = pcs_begin(151);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};

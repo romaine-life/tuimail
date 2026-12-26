@@ -576,7 +576,7 @@ STATUS static enum status mail_known(struct tmail_fetch_account *a, struct alloc
 // Bytes about to be downloaded counted before the first comes, so not even a message that ends ix each time it does is
 // fetched for ever; or, when they are more than may come today, the archive waits for tomorrow.
 static enum tmail_fetch_end mail_spend(struct tmail_fetch_account *a, uint64_t bytes) {
-    if (tmail_fetch_counted(a) + bytes > tmail_fetch_paces_of(a)->day_bytes) {
+    if (a->spent + bytes > tmail_fetch_paces_of(a)->day_bytes) {
         a->archive_at = tmail_fetch_day_over();
         return tmail_fetch_idle;
     }
@@ -672,7 +672,6 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
         bytes += down ? got->items[take].size : 0;
     }
     end = end == tmail_fetch_more && bytes > 0 ? mail_spend(a, bytes) : end;
-    bytes = end == tmail_fetch_more ? bytes : 0; // from here on: paid for, and not begun
     struct lang_u32s uids = {.items = ALLOC(arena, uint32_t, MAIL_PLACED)};
     struct lang_u32s numbers = {.items = ALLOC(arena, uint32_t, MAIL_PLACED)};
     for (size_t i = 0; end == tmail_fetch_more && i < take && !tmail_fetch_ended(a);) {
@@ -690,7 +689,6 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
         if (uids.len > 0) {
             end = mail_place(a, f, uids, numbers) == status_ok ? tmail_fetch_more : tmail_fetch_home;
         } else if (i < take) {
-            bytes -= got->items[i].size;
             end = mail_download(a, f, &got->items[i], known.found.items[i].number);
             i++;
         }
@@ -698,11 +696,6 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
         if (mail_called(a)) {
             break;
         }
-    }
-    // Called away, it gives back what it didn't come to, or that would be paid for again. Not after a failure: a message
-    // that ends the connection each time is tried until the day's bytes are paid, not for ever.
-    if (end == tmail_fetch_more) {
-        tmail_fetch_count_left(a, bytes);
     }
     tmail_u32s_drop(&bulk);
     return end;
