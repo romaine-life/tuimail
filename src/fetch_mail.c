@@ -695,6 +695,13 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
             i++;
         }
         *through = end == tmail_fetch_more ? got->items[i - 1].uid : *through;
+        // THROW-AWAY, never to land: the inbox's wait says a change just after the step's first letter.
+        if (uids.len == 0 && !a->proof_called) {
+            a->proof_called = true;
+            platform_mutex_lock(&a->lock);
+            a->changed = true;
+            platform_mutex_unlock(&a->lock);
+        }
         if (mail_called(a)) {
             break;
         }

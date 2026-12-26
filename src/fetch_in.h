@@ -86,6 +86,7 @@ struct tmail_fetch_account {
     uint64_t paid;
     uint64_t left;
     bool full;
+    bool proof_called; // THROW-AWAY
 };
 
 // Whether the account's threads are to end.
