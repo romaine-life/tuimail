@@ -585,7 +585,7 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
                      .kind = STR("move"), .folder = inbox, .uidvalidity = 100, .uids = one_uid(1), .to = STR("Boat")});
     COMES(str_eq(asked(0, id).state, STR("failed")));
     CHECK(servers_has(asked(0, id).why, "read-only today"));
-    CHECK_EQ(row(0, "INBOX", 1).uid, 1U);
+    COMES(row(0, "INBOX", 1).uid == 1); // as the folder is compared whole, right after
     atomic_store(&s->refuses, false);
 
     // The connection lost as the server took it: it may have gone. It is never sent again, by this PC or the next; he
