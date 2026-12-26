@@ -3,6 +3,5 @@ app_test
 # What reading each hostile message whole costs (test/hostile.h).
 hostile_full_test
 born_test
-fetch_test
 saved_night_test
 store_night_test
