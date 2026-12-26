@@ -79,12 +79,11 @@ struct tmail_fetch_account {
     uint64_t archive_at; // the archive's downloads not before this
     uint32_t tried_id;   // the one asked that lost the connection last, and how often in a row
     uint32_t tried;
-    // The day's count as the database had it last, of that day (since 1970, UTC); what it has of bytes still to come; what
-    // it has of downloads that were never begun; and whether it is full, which is said to every PC.
+    // The day's count as the database had it last, of that day (since 1970, UTC); what it has of bytes still to come; and
+    // whether it is full, which is said to every PC.
     uint64_t spent;
     uint32_t day;
     uint64_t paid;
-    uint64_t left;
     bool full;
 };
 
@@ -115,12 +114,8 @@ STATUS enum status tmail_fetch_ask(struct tmail_fetch_account *a, const struct l
 // tmail_fetch_lost for a failure that leaves the connection out of step, else tmail_fetch_more: the server said no.
 enum tmail_fetch_end tmail_fetch_failed(const struct tmail_err *err);
 // What came put to the day's count, which is the database's, so it goes on after an update and on the next PC; and ahead,
-// what is about to come, counted first, but for what is left of an earlier one. A few bytes alone wait for more.
+// what is about to come, counted first. a->spent is then the day's. A few bytes alone wait for more.
 enum tmail_fetch_end tmail_fetch_count(struct tmail_fetch_account *a, uint64_t ahead);
-// So many of the bytes counted ahead last won't come now, their downloads not begun: they are left for the next.
-void tmail_fetch_count_left(struct tmail_fetch_account *a, uint64_t bytes);
-// The day's count, without what is left.
-uint64_t tmail_fetch_counted(const struct tmail_fetch_account *a);
 // When this day of the count is over (platform_timer_ms).
 uint64_t tmail_fetch_day_over(void);
 
