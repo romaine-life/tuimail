@@ -1,3 +1,4 @@
+// THROW-AWAY: touched, so that genesis part runs it.
 // The mail fetched once for the house (backend plan 5.7, src/fetch.h): the job on two PCs, one at a time, at made-up
 // mail servers on 127.0.0.1 (servers.h), with the backend of three of pcs.h. Each message comes once, whichever PC runs
 // the job; the archive's numbers hold with what the cluster's session kept loaded before the job and after; what is
