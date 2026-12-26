@@ -692,6 +692,7 @@ static enum tmail_fetch_end mail_archive_some(struct tmail_fetch_account *a, str
         } else if (i < take) {
             bytes -= got->items[i].size;
             end = mail_download(a, f, &got->items[i], known.found.items[i].number);
+            (void)retry_pause(a->stop, 300); // THROW-AWAY
             i++;
         }
         *through = end == tmail_fetch_more ? got->items[i - 1].uid : *through;
