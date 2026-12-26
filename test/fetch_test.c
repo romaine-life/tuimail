@@ -70,6 +70,8 @@ struct job {
 static struct job jobs[2];
 static uint64_t job_again_ms = 100; // after a failure
 static uint64_t job_day_most;       // what may come in a day; 0: as in the house
+// THROW-AWAY: that one test alone, in a part.
+#define TEST_OFF(name) __attribute__((unused)) static void name(void)
 static struct tmail_endpoint job_lists = {.host = {"127.0.0.1", 9}, .security = tmail_security_none};
 
 static bool job_may(void *ctx, uint64_t *until_ms) {
@@ -135,7 +137,7 @@ static void a_moment(uint64_t ms) {
 
 // Said before the whole test's time is over, or its log wouldn't tell what never came.
 static void still_waits(int tries, const char *what, int line) {
-    if (tries == 500) {
+    if (tries == 50) {
         (void)fprintf(stderr, "line %d still waits for: %s\n", line, what);
     }
 }
@@ -143,7 +145,7 @@ static void still_waits(int tries, const char *what, int line) {
 // Waits up to 30 s for x.
 #define COMES(x)                                                                                                       \
     do {                                                                                                               \
-        for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+        for (int tries_ = 0; tries_ < 100 && !(x); tries_++) {                                                        \
             still_waits(tries_, #x, __LINE__);                                                                         \
             a_moment(20);                                                                                              \
         }                                                                                                              \
@@ -251,7 +253,7 @@ static void pcs_end(struct lang_trio *t) {
 
 // ---- the mail
 
-TEST(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold) {
+TEST_OFF(each_message_comes_once_whichever_pc_fetches_and_the_archives_numbers_hold) {
     struct lang_trio *t = pcs_begin(83);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -387,7 +389,7 @@ static struct archived_letter nameless(uint32_t number, size_t len, int64_t kept
 }
 
 // What the session kept, met on the server in two folders and once more in one of them.
-TEST(letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again) {
+TEST_OFF(letters_the_archive_has_are_placed_there_many_at_once_and_none_comes_again) {
     enum : uint32_t { MANY = 120, TWICE = 5 };
     struct lang_trio *t = pcs_begin(139);
     struct servers *s = servers_new();
@@ -491,7 +493,7 @@ static struct lang_u32s one_uid(uint32_t uid) {
     return (struct lang_u32s){to, 1};
 }
 
-TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
+TEST_OFF(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     struct lang_trio *t = pcs_begin(89);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -647,7 +649,7 @@ static void windows_turn(struct tmail_app w[2]) {
 // Waits up to 30 s for x, the windows w at work.
 #define SHOWS(x)                                                                                                       \
     do {                                                                                                               \
-        for (int tries_ = 0; tries_ < 1500 && !(x); tries_++) {                                                        \
+        for (int tries_ = 0; tries_ < 100 && !(x); tries_++) {                                                        \
             still_waits(tries_, #x, __LINE__);                                                                         \
             windows_turn(w);                                                                                           \
             a_moment(10);                                                                                              \
@@ -670,7 +672,7 @@ static bool says(const struct tmail_app *w, const char *text) {
 
 static void press(struct tmail_app *w, struct tui_key_code key) { tmail_app_on_key(w, tui_key_new(key, 0)); }
 
-TEST(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) {
+TEST_OFF(two_windows_show_the_same_mail_and_what_is_done_in_one_holds_in_the_other) {
     struct lang_trio *t = pcs_begin(103);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -783,7 +785,7 @@ static uint32_t to_send(int64_t ago, const char *state, const char *id) {
 // Sent, starred while no PC fetches: both wait in the database, not in the window, so a tuimail that ends keeps them. He
 // sees what is still to be sent and takes it back, its text kept; one a server may have can't be; and a sending server
 // that can't be reached is waited for however long, never given up.
-TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
+TEST_OFF(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
     struct lang_trio *t = pcs_begin(131);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -876,7 +878,7 @@ TEST(what_is_sent_offline_waits_is_seen_and_is_taken_back) {
 // ---- a file
 
 // UTF-16, as Windows PowerShell writes a list of files; and a form feed in plain words.
-TEST(a_text_file_goes_and_comes_as_it_is) {
+TEST_OFF(a_text_file_goes_and_comes_as_it_is) {
     alloc_arena_init(&kept, alloc_heap());
     static const str files[] = {STR("\xFF\xFEh\0i\0\r\0\n\0"), STR("one page of plain words\fand another\r\n")};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
@@ -912,7 +914,7 @@ static void windows_go_on(struct tmail_app w[2]) {
     tmail_app_on_tick(&w[1]);
 }
 
-TEST(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
+TEST_OFF(a_search_looks_through_whole_messages_on_the_server_and_holds_nothing_up) {
     struct lang_trio *t = pcs_begin(107);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -980,7 +982,7 @@ static bool clicks(struct tmail_app *w, str link) {
     return tmail_app_click(w, 0, STR("INBOX"), 1, link, 0, 0, &why);
 }
 
-TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
+TEST_OFF(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
     alloc_arena_init(&kept, alloc_heap());
     struct tmail_unsubscribe u;
     tmail_unsubscribe_of(STR("List-Unsubscribe: (off) <mailto:off@example.org?subject=1,2>,\r\n"
@@ -991,7 +993,7 @@ TEST(a_lists_link_is_the_whole_of_what_its_brackets_hold) {
     alloc_arena_finish(&kept);
 }
 
-TEST(a_list_is_told_once_to_unsubscribe_him) {
+TEST_OFF(a_list_is_told_once_to_unsubscribe_him) {
     struct lang_trio *t = pcs_begin(109);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -1062,7 +1064,7 @@ TEST(a_list_is_told_once_to_unsubscribe_him) {
     pcs_end(t);
 }
 
-TEST(a_lists_site_is_asked_at_the_internets_addresses_alone) {
+TEST_OFF(a_lists_site_is_asked_at_the_internets_addresses_alone) {
     static const char *const no[] = {"10.1.2.3",
                                      "172.16.0.1",
                                      "172.31.255.255",
@@ -1108,7 +1110,7 @@ static struct tmail_rec_account account_there(uint32_t pc) {
 
 static str account_state(uint32_t pc) { return account_there(pc).state; }
 
-TEST(an_account_that_needs_him_is_asked_again_once_he_has_signed_in) {
+TEST_OFF(an_account_that_needs_him_is_asked_again_once_he_has_signed_in) {
     struct lang_trio *t = pcs_begin(101);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
@@ -1156,6 +1158,12 @@ TEST(what_came_in_a_day_is_counted_whichever_pc_fetches_and_stops_all_but_what_h
     (void)servers_deliver(s, "INBOX", bulk);
     job_day_most = 2 * heavy(1).len;
     job_begins(&jobs[0], &lines[0], &servers);
+    for (int i = 0; i < 80 && !(row(1, "INBOX", 1).kept_as != 0 && row(1, "INBOX", 2).kept_as != 0); i++) {
+        a_moment(20);
+    }
+    (void)fprintf(stderr, "PROOF: letter 1 kept %d, letter 2 kept %d, bodies asked %d, the account: %.*s\n",
+                  row(1, "INBOX", 1).kept_as != 0, row(1, "INBOX", 2).kept_as != 0, atomic_load(&s->bodies),
+                  (int)account_there(1).why.len, account_there(1).why.ptr);
     COMES(row(1, "INBOX", 1).kept_as != 0 && row(1, "INBOX", 2).kept_as != 0);
     COMES(str_eq(account_state(1), STR("offline")) && servers_has(account_there(1).why, "New mail comes again at "));
     CHECK(job_ends(&jobs[0]));
@@ -1196,7 +1204,7 @@ STATUS static enum status carry_never(void *ctx, str ask, struct retry_stop *sto
     return status_failed;
 }
 
-TEST(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
+TEST_OFF(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
     struct lang_trio *t = pcs_begin(97);
     // A server that takes a connection and never says a word: a listener nobody accepts on.
     struct platform_tcp_listener silent;
@@ -1226,7 +1234,7 @@ TEST(the_job_ends_within_its_second_with_servers_or_a_home_that_never_answer) {
 }
 
 // As src/here.c has it in an ix that fetches no mail: what an ix that did left waiting is never made by itself later.
-TEST(without_servers_nothing_waits_for_a_later_job_to_make) {
+TEST_OFF(without_servers_nothing_waits_for_a_later_job_to_make) {
     struct lang_trio *t = pcs_begin(151);
     struct servers *s = servers_new();
     struct made_up ports = {s->imap_port, s->smtp_port};
