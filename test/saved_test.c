@@ -939,8 +939,8 @@ int main(void) {
     tmail_accounts_drop(&accounts);
     where_you_were_comes_back();
     a_message_half_written_waits_for_accounts_that_come_late();
+    the_kit();
     if (SAVED_NIGHT) {
-        the_kit();
         what_is_gone_falls_back();
         a_setting_changed_is_kept();
         the_mail_away_is_said_and_comes_back();
