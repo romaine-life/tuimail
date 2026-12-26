@@ -1,0 +1,8 @@
+# What isn't text: its SHA-256, its bytes, its place. `repo keep <file>` writes the line, and a build has the file there.
+d1e12c47fe99f976d9d81e60830dacb820051beeba911170995c8d9753630f87 245760 test/old_store/tuimail.db
+085fdbe60519559aacc99db286c90be95c14b6479cc3f3a7de9d46d994adfe95 245760 test/old_store/wal.db
+ca6c7b2629f7d0f254709e1f7a0057867e1a726065033015ac83d6ce82f423bc 90672 test/old_store/wal.db-wal
+a1250ce543087a1d3ccecd851481456b1d7f8e629f6364c8dd1c1006c892d229 28672 test/session_store/refused.db
+95da4c9c2ed213a4166d443b33c7f0af3fcbf9f60f2e917a4f17d3ec121df909 90112 test/session_store/session.db
+2b38539eef45e960d31bbe78c3c2a90891c762eddacbb0f9ea113e0b2fc196e5 41232 test/session_store/session.db-wal
+8f96cf3b11fd7b2f7b7a77a06db116928a84c6f24bfb06feed5863c13117b8a9 32768 test/session_store/sign-ins.db

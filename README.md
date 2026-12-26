@@ -9,10 +9,6 @@ Arrow keys or vim keys. Signing in with Microsoft or Google, never a password. N
 
 **[Get started](#get-started)** · **[Keys](#keys)** · **[Accounts](#accounts)** · **[Settings](#settings)** · **[AI agents](#ai-agents-mcp)** · **[Privacy](#privacy-and-security)** · **[Not ported](#not-ported)**
 
-![tuimail: a sidebar with All inboxes and two accounts' folders, beside the work inbox's messages with stars, replies and attachments marked, and Alice's message 'Lunch tomorrow?' open in the reader: its sender, the attached menu, an underlined link and quotes colored by depth](docs/hero.png)
-
-Made-up mail, from the accounts the tests use.
-
 ---
 
 This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tuimail), with a `terminal` theme that uses the terminal's own background, text and ANSI colors. Its source lives on [Forgejo](https://forgejo.romaine.life/ix/tuimail); GitHub mirrors the source. The fork is C, ported from the Rust in ORD-129: what the port left out is under [Not ported](#not-ported).
@@ -292,7 +288,7 @@ The Rust tuimail did these, and the C doesn't. A usage review on 2026-12-09 (ORD
 - **`TM_DATA_DIR`, `TM_ICONS` and `.env`.** The world has no override variables (kb c-world-strangers-enforced). The data folder is the one above, and icons come from the `icons` setting.
 - **Guessing the terminal** from `TERM_PROGRAM`, `KITTY_WINDOW_ID`, `WT_SESSION` and the like, for icons and notifications. `auto` icons are plain, and `auto` notifications read `TERM` alone.
 - **Copying a link over SSH** (OSC 52). Copying uses the system's clipboard.
-- **The hero picture's export** (`export_hero_screen` and `tools/hero.py`). `docs/hero.png` is the Rust's last.
+- **The hero picture's export** (`export_hero_screen` and `tools/hero.py`), and the picture.
 - **The Rust's tests of what isn't here:** POP3's, the add-account form's, and four that ran a second tuimail process (the world is one process, ORD-546). `live_oauth`, which the Rust ran by hand against Microsoft and Google, isn't ported either: a test here doesn't reach the internet.
 
 Each difference from the Rust, kept or not, is listed on ORD-362.
