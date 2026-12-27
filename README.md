@@ -34,7 +34,7 @@ This is Nelson's fork of [erictran308/tuimail](https://github.com/erictran308/tu
 
 ## Get started
 
-tuimail is part of the world, and ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then, the `tuimail.exe` installed on home PCs (`C:\Program Files\at-home\tuimail\current`) is the last Rust release. [Building and testing](#building-and-testing) builds the C.
+tuimail is a part of ix and ships in it alone. [Building and testing](#building-and-testing) says how a change is tried.
 
 ```sh
 tuimail
@@ -264,16 +264,9 @@ A new release or a crash doesn't lose your place: tuimail keeps it in `tuimail.s
 
 ## Building and testing
 
-C, built by [ix/builder](https://forgejo.romaine.life/ix/builder) with its pinned toolchain,
-from the components listed in `uses` and the outside code they name, from the world's outside list
-(ix/ix `release/outside.pin`, on its `c-ixexe` branch until birth). In an ix/ix checkout (its ix.md,
-§8.1), naming this one's folder:
-
-    bootstrap test ix/tuimail=<this checkout>
-
-That builds the program and the tests under ASan and UBSan, and runs them. [TESTING.md](TESTING.md) has the rest.
-
-Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`): the build and tests under ASan and UBSan on Windows and Linux, LeakSanitizer and ThreadSanitizer on Linux, clang-tidy and the house checker.
+In a session in ix, ix's `build` tool checks this part, builds it and runs its tests from the session's files; outside ix
+`genesis part ix/tuimail:<branch>` does, from a pushed branch. `pull-request land` hands the branch in: nobody merges.
+[TESTING.md](TESTING.md) has the rest.
 
 ## Not ported
 

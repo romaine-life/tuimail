@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 tuimail: a terminal email client for one person's own use: IMAP to read, SMTP to send, several accounts, signing in with Microsoft or Google, vim keys and arrow keys. C, in the world, MIT. Ported from the Rust in ORD-129; every difference from the Rust, kept or not, is on ORD-362, and what isn't ported is README.md's "Not ported". A sibling of tuigram, tuimeta and tuitube: the same themes (`themes/`), safety rules and notifications.
 
-This is a personal fork of erictran308/tuimail (remote `upstream`, push disabled), hosted at <https://forgejo.romaine.life/ix/tuimail>. Work in a branch and merge through a Forgejo PR after the C suite passes. GitHub is a push mirror. Fork additions: the `terminal` theme (`themes/terminal.toml`), whose colors may be `default` or an ANSI color's name as well as `#rrggbb`, so the terminal's own scheme shows through.
+This is a personal fork of erictran308/tuimail (remote `upstream`, push disabled), kept in ix as ix/tuimail. Fork additions: the `terminal` theme (`themes/terminal.toml`), whose colors may be `default` or an ANSI color's name as well as `#rrggbb`, so the terminal's own scheme shows through.
 
 ## Running
 
@@ -14,19 +14,16 @@ The app is one copy (FP-17): its interactive run claims one-copy's lock `tuimail
 
 ## Building
 
-C, built by [ix/builder](https://forgejo.romaine.life/ix/builder) with its pinned toolchain,
-from the components in `uses` and the outside code they name, from the world's outside list (ix/ix
-`release/outside.pin`):
+In a session in ix, ix's `build` tool checks this part, builds it and runs its tests from the session's files; outside ix
+`genesis part ix/tuimail:<branch>` does, from a pushed branch. `pull-request land` hands the branch in: nobody merges.
 
-    bootstrap test ix/tuimail=<this checkout>   # in an ix/ix checkout (ix.md §8.1)
+The names in `src/` take the prefix `tmail_`. `include/tuimail.h` is the engine's public part (what lib.rs made public); `src/tmail.h` is the rest of the engine, `src/app.h` the app. `src/main.c` is tuimail as its own program for this repo's builds; in the world it is the tuimail role (`tmail_main`).
 
-That builds `out/debug/bin/ix.tuimail.exe` and the tests under ASan and UBSan, and runs them. Run clang-tidy and c-checker before pushing. The names in `src/` take the prefix `tmail_`. `include/tuimail.h` is the engine's public part (what lib.rs made public); `src/tmail.h` is the rest of the engine, `src/app.h` the app. `src/main.c` is tuimail as its own program for this repo's builds; in the world it is the tuimail role (`tmail_main`).
-
-Every pull request runs the C suite (pipeline-templates `suites/c`, topic `ci-c`): ASan and UBSan on Windows and Linux, LeakSanitizer and ThreadSanitizer on Linux, clang-tidy and the house checker. Windows CI runs in session 0; the secrets tests use ix/secrets on a folder of their own, and every wait is bounded.
+The secrets tests use ix/secrets on a folder of their own, and every wait is bounded.
 
 ## Releasing
 
-tuimail ships inside `ix.exe` once the world is born (kb c-world-birth-playbook), not as a release of its own. Until then the installed `tuimail.exe` (`C:\Program Files\at-home\tuimail\current`) and the `mail` window run the last Rust release, and nothing merged here reaches them. One PC at a time fetches every account's mail for the house and makes what was asked on any of them: tuimail has no session or relay outside ix (kb absorbed-systems-during-genesis).
+tuimail ships in ix alone: what lands is in ix's next release, which goes onto the PCs by itself. One PC at a time fetches every account's mail for the house and makes what was asked on any of them: tuimail has no session or relay outside ix (kb absorbed-systems-during-genesis).
 
 ## The world's rules
 
