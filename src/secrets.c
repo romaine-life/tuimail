@@ -6,7 +6,7 @@
 // here. A password set in memory (tmail_credentials_set) is for the tests alone, which log in to
 // GreenMail and the stand-in servers with IMAP LOGIN and SMTP AUTH PLAIN.
 // The refresh tokens are ix/secrets' tuimail/refresh-token/<id> (tmail_secret_refresh_token, tmail.h),
-// where Windows' Credential Manager kept them before; ix/secrets keeps them the same on every PC.
+// the same on every PC.
 #include <mbedtls/platform_util.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -200,39 +200,6 @@ enum status tmail_kept_token_remove(str id, struct tmail_err *err) {
     if (st != status_ok) {
         secrets_kept_failed(err, "cannot remove the sign-in kept", &e);
     }
-    return st;
-}
-
-// --- The one carry-over from Windows' Credential Manager ---------------------------------------------
-//
-// Before ix/secrets, a sign-in's refresh token was in Credential Manager as "<id>#refresh-token.tuimail"
-// (the keyring crate's "<user>.<service>" for the user "<id>#refresh-token"). The first start where
-// ix/secrets has none for an account reads that entry once and keeps it in ix/secrets; the save then
-// lists the account as carried (saved.c), so the entry is never read again. The entry is left where
-// it is. The token is never logged or shown.
-enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool *carried, struct tmail_err *err) {
-    *carried = false;
-    struct secrets_version version;
-    if (secrets_has_each(tmail_secret_refresh_token, id, &version)) {
-        return status_ok;
-    }
-    struct buf target;
-    buf_init(&target, alloc_heap());
-    buf_put(&target, id);
-    buf_put(&target, STR("#refresh-token.tuimail"));
-    struct buf token;
-    buf_init(&token, platform_secret_heap());
-    bool found = false;
-    struct error e;
-    enum status st = read(buf_str(&target), &token, &found, &e);
-    buf_drop(&target);
-    if (st != status_ok) {
-        secrets_kept_failed(err, "cannot read the sign-in Credential Manager kept", &e);
-    } else if (found && token.len > 0) {
-        st = tmail_kept_token_set(id, buf_str(&token), err);
-        *carried = st == status_ok;
-    }
-    tmail_secret_drop(&token);
     return st;
 }
 
