@@ -406,13 +406,6 @@ STATUS enum status tmail_kept_token_get(str id, struct buf *secret, bool *found,
 STATUS enum status tmail_kept_token_set(str id, str secret, struct tmail_err *err);
 // Removing what isn't there is no failure.
 STATUS enum status tmail_kept_token_remove(str id, struct tmail_err *err);
-// Once for each account, the first start ix/secrets keeps no sign-in for it: the one Windows' Credential
-// Manager kept before ix/secrets ("<id>#refresh-token.tuimail"), read and kept in ix/secrets (*carried), the
-// entry left as it is. Nothing where there is no such entry. read is how the entry is read: ix/platform's
-// platform_credential_read for the app (where platform_credential_store says there is a store), a stand-in
-// holding made-up entries in memory for the tests, so a test never touches the PC's credential store.
-typedef enum status tmail_credential_read_fn(str target, struct buf *secret, bool *found, struct error *err);
-STATUS enum status tmail_kept_token_carry(str id, tmail_credential_read_fn *read, bool *carried, struct tmail_err *err);
 // The name in ix/secrets of the sign-in of the account id, appended.
 void tmail_sign_in_name(str id, struct buf *out);
 // Whether tuimail's declared secrets hold to ix/secrets' list (secrets_check): for its tests.
