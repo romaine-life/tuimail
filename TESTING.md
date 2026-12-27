@@ -6,12 +6,7 @@ PowerShell below is development tooling only.
 
 ## Build and automated checks
 
-Build and test from the feature worktree as README.md's "Building and testing" says: ix/builder
-builds the program and the tests under ASan and UBSan and runs them, each test's output in
-`out/test-address/logs/<test>.log`. The C suite also runs LeakSanitizer and ThreadSanitizer on
-Linux, clang-tidy and c-checker; run clang-tidy and c-checker too before pushing. Check each
-command's exit code, and keep local builds and tests to four cores (`-j 4`: nelsonpc is a gaming
-PC). Never install a local build.
+As README.md's "Building and testing" says.
 
 Each Rust module's tests were carried over into `test/<module>_test.c`, and each file's first lines
 say which, and which weren't. The screen is tested by drawing into a buffer in memory
