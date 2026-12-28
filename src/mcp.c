@@ -21,7 +21,7 @@
 
 static const str known_protocols[] = {STR("2024-11-05"), STR("2025-03-26"), STR("2025-06-18"), STR("2025-11-25")};
 
-// tools/list's result, by name; it goes as it is. Each
+// tools/list's result, by name; it goes as it is, and each
 // session pays for all of it.
 static const char mcp_tools_json[] = {
 #embed "mcp/tools.json"
