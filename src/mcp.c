@@ -21,21 +21,11 @@
 
 static const str known_protocols[] = {STR("2024-11-05"), STR("2025-03-26"), STR("2025-06-18"), STR("2025-11-25")};
 
-// tools/list's result, by name; it goes as it is. What the instructions say of every tool, no tool says again: each
+// tools/list's result, by name; it goes as it is, and each
 // session pays for all of it.
 static const char mcp_tools_json[] = {
 #embed "mcp/tools.json"
 };
-
-// What every agent is told about this server (mcp.rs's INSTRUCTIONS; Claude Code reads up to 2,048
-// characters of it). The rules are tuimail's, kept by it whatever an agent does with them.
-static const char mcp_instructions[] = {
-#embed "mcp/instructions.txt"
-};
-
-str tmail_mcp_instructions(void) {
-    return (str){.ptr = mcp_instructions, .len = sizeof mcp_instructions};
-}
 
 str tmail_mcp_tools(void) {
     return (str){.ptr = mcp_tools_json, .len = sizeof mcp_tools_json};
@@ -203,8 +193,6 @@ static void initialize(str id, yyjson_val *params, struct buf *out) {
     decl_json_key(&w, STR("version"));
     decl_json_string(&w, tmail_version());
     decl_json_object_end(&w);
-    decl_json_key(&w, STR("instructions"));
-    decl_json_string(&w, tmail_mcp_instructions());
     decl_json_object_end(&w);
     answer_put(out, id, false, buf_str(&result));
     buf_drop(&result);

@@ -1922,9 +1922,7 @@ bool tmail_json_rewrite(str json, enum decl_json_style style, struct buf *out);
 // A yyjson value written through w, as tmail_json_rewrite writes it.
 bool tmail_json_put(struct decl_json_writer *w, struct yyjson_val *v);
 
-// What every agent is told about this server, and the tools it lists (tools/list's result, as
-// the Rust's rmcp answers it).
-str tmail_mcp_instructions(void);
+// The tools the MCP server lists (tools/list's result, as the Rust's rmcp answers it).
 str tmail_mcp_tools(void);
 
 // Where the MCP server asks: the open tuimail's socket, and whether it last answered, so what fails

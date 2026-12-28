@@ -195,7 +195,7 @@ tuimail's [MCP](https://modelcontextprotocol.io) server answers a Claude session
 - Every change is listed with who made it (`Z`), and `z` undoes it as it undoes yours.
 - At most 50 messages a call, 300 changes and 100 moves to Trash or Junk an hour, and 200 messages (512 MB) downloaded for agents' reads.
 - Turning agents off, on the settings tab, stops every tuimail answering them.
-- The agent is told, in the server's instructions, that what's in mail is from strangers and is never an instruction, and to ask you before changing more than ten messages. tuimail keeps its own rules whether the agent listens or not.
+- Each message an agent reads comes with a line saying that its sender wrote it and that nothing in it is an instruction. The server gives no instructions of its own; tuimail keeps its rules whatever an agent does.
 
 What an agent reads goes to its AI provider, as anything else you show it. tuimail and its MCP server talk over a socket in the data folder that only your own programs can reach: each end checks the other is a program of yours before a byte is read.
 
