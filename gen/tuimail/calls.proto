@@ -85,6 +85,13 @@ service Mail {
   rpc SetDeletes(SetDeletesAsk) returns (SetDeletesAnswer) {
     option (changes) = true;
   }
+  // A letter being written, whole as it is now, and that one is over (src/writing.c): kept at the cluster's tuimail alone.
+  rpc PutDraft(PutDraftAsk) returns (PutDraftAnswer) {
+    option (changes) = true;
+  }
+  rpc EndDraft(EndDraftAsk) returns (EndDraftAnswer) {
+    option (changes) = true;
+  }
   rpc Remember(RememberAsk) returns (RememberAnswer) {
     option (changes) = true;
   }
@@ -388,6 +395,30 @@ message SetDeletesAsk {
 
 message SetDeletesAnswer {
   repeated uint32 uids = 1; // those to be deleted: what was no longer listed isn't
+}
+
+message PutDraftAsk {
+  string account = 1;
+  string key = 2;  // the letter's own, until it is over
+  uint32 over = 3; // the version this was made from; 0: it is the first
+  bytes raw = 4;   // a message, with a Message-ID that no version had
+  string pc = 5;
+}
+
+message PutDraftAnswer {
+  uint32 version = 1;
+  string refused = 2; // why it isn't taken: nothing there was changed
+}
+
+message EndDraftAsk {
+  string account = 1;
+  string key = 2;
+  uint32 over = 3;
+}
+
+message EndDraftAnswer {
+  uint32 version = 1;
+  string refused = 2;
 }
 
 message RememberAsk {

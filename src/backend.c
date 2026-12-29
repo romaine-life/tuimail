@@ -482,6 +482,22 @@ enum status tmail_rec_changes_on(struct house_node *node, struct allocator *a, c
     return status_ok;
 }
 
+enum status tmail_rec_put_draft_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                   const struct tmail_rec_put_draft_ask *in, struct tmail_rec_put_draft_answer *out,
+                                   struct error *err) {
+    (void)node, (void)w, (void)a, (void)in, (void)out;
+    error_set(err, "a letter being written is kept at the cluster's tuimail alone");
+    return status_failed;
+}
+
+enum status tmail_rec_end_draft_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
+                                   const struct tmail_rec_end_draft_ask *in, struct tmail_rec_end_draft_answer *out,
+                                   struct error *err) {
+    (void)node, (void)w, (void)a, (void)in, (void)out;
+    error_set(err, "a letter being written is kept at the cluster's tuimail alone");
+    return status_failed;
+}
+
 enum status tmail_rec_add_change_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                     const struct tmail_rec_add_change_ask *in,
                                     struct tmail_rec_add_change_answer *out, struct error *err) {

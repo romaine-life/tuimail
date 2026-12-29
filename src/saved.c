@@ -376,6 +376,14 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
         }
     }
     out->composer = saved_composer_new(app, a);
+    for (size_t i = 0; i < app->writing.len; i++) {
+        const struct tmail_app_letter *l = &app->writing.letters[i];
+        struct tmail_saved_letter *saved = lang_list_push(a, &tmail_saved_letter_desc, &out->letters);
+        saved->account = lang_str_copy(a, buf_str(&l->account));
+        saved->key = lang_str_copy(a, str_from(l->key));
+        saved->version = l->version;
+        saved->over = l->over || app->composer == nullptr || app->composer->letter != l->id;
+    }
     saved_handles_fill(app, a, out);
     if (app->settings_kept != nullptr) {
         out->settings = lang_copy(a, &tmail_saved_settings_desc, app->settings_kept);
@@ -594,6 +602,13 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
         break;
     }
     saved_composer_restore(app, s->composer);
+    for (size_t i = 0; i < s->letters.len; i++) {
+        const struct tmail_saved_letter *l = &s->letters.items[i];
+        const uint32_t id = tmail_app_writing_add(app, l->account, l->key, l->version, l->over);
+        if (!l->over && app->composer != nullptr && app->composer->letter == 0) {
+            app->composer->letter = id;
+        }
+    }
 }
 
 // --- The settings (Settings in the save) ------------------------------------------------------------

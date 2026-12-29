@@ -284,6 +284,7 @@ static struct tmail_app_event *app_event_new(enum tmail_app_event_kind kind) {
 void tmail_app_event_free(struct tmail_app_event *e) {
     tmail_app_putting_free(e->put);
     tmail_app_dealing_free(e->deal);
+    tmail_app_give_free(e->give);
     if (e->kind == tmail_app_rendered && e->has_body) {
         tmail_parsed_drop(&e->parsed);
         tmail_body_drop(&e->body);
@@ -695,6 +696,7 @@ void tmail_app_drop(struct tmail_app *app) {
         ALLOC_DROP(app->agent_unsubscribed.a, app->agent_unsubscribed.items, app->agent_unsubscribed.cap);
     }
     tmail_app_composer_close(app);
+    tmail_app_writing_drop(app);
     tmail_app_pending_drop(app);
     tmail_app_sign_in_stop(app);
     if (app->home_asked != nullptr) {
@@ -842,6 +844,7 @@ static uint64_t due_first(uint64_t a, uint64_t b) {
 uint64_t tmail_app_due(const struct tmail_app *app) {
     uint64_t due = due_first(tmail_app_home_due(app), tmail_app_agents_due(app));
     due = due_first(due, tmail_app_searching_due(app));
+    due = due_first(due, tmail_app_writing_due(app));
     if (app->has_status) {
         due = due_first(due, app->status.at + status_for(app));
     }
@@ -999,6 +1002,10 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_dealt:
         job_join(app, e->job);
         tmail_app_on_dealt(app, e);
+        break;
+    case tmail_app_given:
+        job_join(app, e->job);
+        tmail_app_on_given(app, e);
         break;
     case tmail_app_put:
         job_join(app, e->job);

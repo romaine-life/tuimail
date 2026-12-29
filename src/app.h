@@ -281,6 +281,7 @@ struct tmail_composer {
     struct tmail_addrs suggestions; // for the word being typed in To, Cc or Bcc
     size_t suggestion;
     bool sending;   // sent or saved, being put with what is asked of the servers
+    uint32_t letter; // the one the cluster's tuimail has of it (writing.c), by its id here; 0: none
     uint64_t start; // the fields as they started (tmail_draft_print), to tell whether they changed
 };
 
@@ -430,6 +431,26 @@ struct tmail_agent_spent {
     size_t count;
     size_t trash;
 };
+// The letters the cluster's tuimail has as they are written, in a window whose mail is there (writing.c).
+enum : size_t { TMAIL_LETTERS = 8 };
+struct tmail_app_letter {
+    uint32_t id; // here: a composer's letter
+    char key[33];
+    struct buf account; // its id
+    uint32_t version;   // the last it has; 0: none yet
+    uint64_t print;     // of that one (tmail_draft_print); 0: not known here
+    bool over;          // sent, put in Drafts or given up, and it isn't told yet
+};
+struct tmail_app_writing {
+    struct tmail_app_letter letters[TMAIL_LETTERS];
+    size_t len;
+    uint32_t last; // id given
+    bool busy;     // a job asks
+    uint64_t at;   // platform_timer_ms: nothing is asked before
+    bool due;      // something waits for that
+};
+struct tmail_app_give;
+void tmail_app_give_free(struct tmail_app_give *g); // nullptr: nothing
 struct tmail_agent_spents {
     struct allocator *a;
     struct tmail_agent_spent *items;
@@ -506,6 +527,7 @@ struct tmail_status {
 enum tmail_app_event_kind : uint8_t {
     tmail_app_news,     // tuimail's database told what changed there (asked.c)
     tmail_app_dealt,    // job: what he chose of E's list (deal), or why not (error)
+    tmail_app_given,    // job: the letter being written was given to the cluster's tuimail (give), or it was told that one is over
     tmail_app_put,      // job: something to send or to put in a folder is asked for (ok: put), or why not (error)
     tmail_app_rendered, // generation, width: parsed and body (has_body: laid out)
     tmail_app_previews, // account (by id): folders, uids, previews
@@ -663,6 +685,7 @@ struct tmail_app_event {
     bool has_tokens;
     struct tmail_app_putting *put; // when kind is tmail_app_put
     struct tmail_app_dealing *deal; // when kind is tmail_app_dealt
+    struct tmail_app_give *give; // when kind is tmail_app_given
     struct tmail_home_ask *home; // the event's
     struct tmail_app_reading *reading; // when kind is tmail_app_body_read; the event's
 };
@@ -743,6 +766,7 @@ struct tmail_app {
     struct tmail_app_questions agent_asks;  // agents' changes waiting for y, the oldest first
     uint64_t next_ask;
     struct tmail_agent_spents agent_spent;
+    struct tmail_app_writing writing;
     struct tmail_app_agent_reads agent_reads;
     struct tmail_keys_at agent_downloads;   // messages downloading for agents, and since when
     struct tmail_agent_spents agent_fetched; // downloads for agents in the last hour (count: bytes)
@@ -1283,6 +1307,14 @@ void tmail_ui_list(struct tmail_ui *u, struct tui_rect area);
 void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);
 
 // --- AI agents (app_agents.c) ------------------------------------------------------------------------
+
+// Gives the cluster's tuimail what is written since the last turn, each time the loop comes round; when the next is due;
+// what its job brought; one the save had, by its id here; and all let go.
+void tmail_app_writing_turn(struct tmail_app *app);
+uint64_t tmail_app_writing_due(const struct tmail_app *app);
+void tmail_app_on_given(struct tmail_app *app, const struct tmail_app_event *e);
+uint32_t tmail_app_writing_add(struct tmail_app *app, str account, str key, uint32_t version, bool over);
+void tmail_app_writing_drop(struct tmail_app *app);
 
 // Listens for agents while the agents setting is on and there's a data folder, else stops.
 void tmail_app_listen_for_agents(struct tmail_app *app);

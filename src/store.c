@@ -229,6 +229,13 @@ static struct lang_line store_window_line(void) {
     return on != nullptr && on() ? line : tmail_line();
 }
 
+bool tmail_store_at_service(const struct tmail_store *s) {
+    platform_mutex_lock(&store_window.lock);
+    const bool at = store_window.line.backend != nullptr && s->line.backend == store_window.line.backend;
+    platform_mutex_unlock(&store_window.lock);
+    return at;
+}
+
 // How often a change that another got to first is asked again before it fails.
 #define STORE_TRIES 50U
 // What one ask carries at most: well inside one change.
