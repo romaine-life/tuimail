@@ -170,8 +170,64 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"' | b'\\'))
 }
 
+/// A header's text where an encoded word touches plain text with nothing between them (`caf=?utf-8?Q?=C3=A9?=`),
+/// which the parser takes for two words and puts a space there. None where it reads the header right.
+fn touching(raw: &str) -> Option<String> {
+    /// The encoded word at the start of `s`: its length.
+    fn word(s: &str) -> Option<usize> {
+        let mut parts = s.strip_prefix("=?")?.splitn(3, '?');
+        let (charset, encoding, rest) = (parts.next()?, parts.next()?, parts.next()?);
+        let text = rest.find("?=")?;
+        let plain = |t: &str| !t.contains(char::is_whitespace);
+        (encoding.len() == 1 && plain(charset) && plain(&rest[..text]))
+            .then_some(2 + charset.len() + 1 + encoding.len() + 1 + text + 2)
+    }
+    let raw = raw.trim();
+    let (mut out, mut touches, mut at) = (String::new(), false, 0);
+    while at < raw.len() {
+        let rest = &raw[at..];
+        let Some(first) = word(rest) else {
+            let c = rest.chars().next()?;
+            if !matches!(c, '\r' | '\n') {
+                out.push(c);
+            }
+            at += c.len_utf8();
+            continue;
+        };
+        // Encoded words with only spaces between them are one text, and read as one.
+        let mut end = first;
+        loop {
+            let gap = rest[end..].len() - rest[end..].trim_start().len();
+            match word(&rest[end + gap..]) {
+                Some(next) => end += gap + next,
+                None => break,
+            }
+        }
+        let spaced = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        touches |= !spaced(raw[..at].chars().next_back()) || !spaced(rest[end..].chars().next());
+        let alone = format!("Subject: {}\r\n\r\n", &rest[..end]);
+        out.push_str(
+            MessageParser::default()
+                .parse(alone.as_bytes())?
+                .subject()?,
+        );
+        at += end;
+    }
+    touches.then_some(out)
+}
+
 fn summary(message: &mail_parser::Message) -> Summary {
-    let from = addrs(message.from()).into_iter().next().unwrap_or_default();
+    let mut from = addrs(message.from()).into_iter().next().unwrap_or_default();
+    // A name before one address, without quotes or a comment.
+    let name = message
+        .header_raw("From")
+        .and_then(|raw| raw.split_once('<'))
+        .filter(|(name, _)| !name.contains(['"', ',', '(', '\\', ':']))
+        .and_then(|(name, _)| touching(name));
+    if let Some(name) = name {
+        from.name = text::one_line(name.trim(), MAX_NAME);
+    }
+    let subject = message.header_raw("Subject").and_then(touching);
     let mut references = ids(message.references());
     if references.len() > MAX_REFERENCES {
         references.drain(..references.len() - MAX_REFERENCES);
@@ -191,7 +247,10 @@ fn summary(message: &mail_parser::Message) -> Summary {
         from,
         to: list(&addrs(message.to())),
         cc: list(&addrs(message.cc())),
-        subject: text::one_line(message.subject().unwrap_or(""), MAX_SUBJECT),
+        subject: text::one_line(
+            subject.as_deref().or(message.subject()).unwrap_or(""),
+            MAX_SUBJECT,
+        ),
         attachments,
     }
 }
@@ -1109,6 +1168,28 @@ see https://example.com/menu. Thanks!\r\n\
         assert_eq!(s.references, "first@example.org prev@example.org");
         assert_eq!(s.date, 1_791_715_320);
         assert!(!s.attachments);
+    }
+
+    #[test]
+    fn an_encoded_word_touching_plain_text_stays_one_word() {
+        for (raw, read) in [
+            ("caf=?utf-8?Q?=C3=A9?= open", "caf\u{e9} open"),
+            ("=?utf-8?Q?=C3=A9?=tude", "\u{e9}tude"),
+            ("(=?utf-8?Q?=C3=A9?=)\r\n x", "(\u{e9}) x"),
+            ("a =?utf-8?Q?b?=\r\n =?utf-8?B?Yw==?= d", "a bc d"),
+            ("=?utf-8?Q?a", "=?utf-8?Q?a"),
+            ("1=?2 =?x?y?z?= ?=", "1=?2 =?x?y?z?= ?="),
+        ] {
+            let s = summarize(
+                format!("Subject: {raw}\r\nFrom: {raw} <a@example.com>\r\n\r\n").as_bytes(),
+            );
+            assert_eq!(s.subject, read);
+        }
+        let s = summarize("From: Caf=?utf-8?Q?=C3=A9?= Bar <a@example.com>\r\n\r\n".as_bytes());
+        assert_eq!(
+            (s.from.name.as_str(), s.from.addr.as_str()),
+            ("Caf\u{e9} Bar", "a@example.com")
+        );
     }
 
     #[test]

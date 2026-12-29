@@ -6,8 +6,9 @@
 //! Only a build with SQLCipher opens it (Linux's: Cargo.toml); any other refuses, rather than
 //! write the sign-ins to a plain file.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -72,6 +73,16 @@ pub struct Vault {
     db: Mutex<Connection>,
     /// Its key, for snapshots, which are encrypted with it too.
     key: Key,
+    turns: Mutex<HashMap<String, Arc<Turns>>>,
+}
+
+/// An account's, between what looks at its server and what changes mail there.
+#[derive(Default)]
+pub(super) struct Turns {
+    /// Held over a folder's look, and over a wish as it is made (`wishes.rs`).
+    pub(super) turn: tokio::sync::Mutex<()>,
+    /// A wish was asked.
+    pub(super) wake: tokio::sync::Notify,
 }
 
 impl Vault {
@@ -87,11 +98,14 @@ impl Vault {
         db.execute_batch(SCHEMA)
             .and_then(|()| db.execute_batch(super::archive::SCHEMA))
             .and_then(|()| db.execute_batch(super::lists::SCHEMA))
+            .and_then(|()| db.execute_batch(super::wishes::SCHEMA))
+            .and_then(|()| super::lists::begin(&db))
             .with_context(|| format!("cannot set up {shown}"))?;
         store::Store::protect(path).with_context(|| format!("cannot protect {shown}"))?;
         Ok(Self {
             db: Mutex::new(db),
             key: key.clone(),
+            turns: Mutex::default(),
         })
     }
 
@@ -123,6 +137,11 @@ impl Vault {
 
     pub(super) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn turns(&self, account: &str) -> Arc<Turns> {
+        let mut all = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(account.to_string()).or_default().clone()
     }
 
     /// What `account` signs in with, if it's kept.

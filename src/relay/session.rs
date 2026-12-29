@@ -43,14 +43,17 @@ pub struct Options {
     pub state: PathBuf,
     pub key_file: PathBuf,
     pub accounts: PathBuf,
+    /// Mail is changed by the calls too (`wishes.rs`): not without `--changes on`.
+    pub changes: bool,
 }
 
 impl Options {
     pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --state FOLDER \
-                             --key-file FILE --accounts FILE (or --self-test)";
+                             --key-file FILE --accounts FILE [--changes on|off] (or --self-test)";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let (mut listen, mut state, mut key_file, mut accounts) = (None, None, None, None);
+        let mut changes = false;
         while let Some(arg) = args.next() {
             let value = args.next().with_context(|| {
                 format!(
@@ -68,6 +71,13 @@ impl Options {
                 "--state" => state = Some(PathBuf::from(value)),
                 "--key-file" => key_file = Some(PathBuf::from(value)),
                 "--accounts" => accounts = Some(PathBuf::from(value)),
+                "--changes" => {
+                    changes = match value.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => bail!("--changes takes on or off"),
+                    }
+                }
                 other => bail!(
                     "unknown argument {:?}; usage: {}",
                     text::clean(other),
@@ -81,6 +91,7 @@ impl Options {
             state: state.with_context(|| missing("--state"))?,
             key_file: key_file.with_context(|| missing("--key-file"))?,
             accounts: accounts.with_context(|| missing("--accounts"))?,
+            changes,
         })
     }
 }
@@ -106,6 +117,8 @@ pub struct Shared {
     vault: Option<Arc<Vault>>,
     /// The store open for reading alone, for the window's calls.
     pub reader: Option<Arc<Reader>>,
+    /// The changing calls are answered (`--changes on`).
+    pub changes: bool,
     /// Where snapshots for the backup are made, a moment each: the state folder.
     pub snapshots: Option<PathBuf>,
     /// Their ids, in `accounts.toml`'s order.
@@ -160,6 +173,7 @@ impl Shared {
             accounts: served,
             snapshots: None,
             reader: None,
+            changes: false,
             vault,
             order,
             checker,
@@ -224,6 +238,7 @@ pub async fn run(options: Options) -> Result<()> {
         &state.join(vault::FILE),
         &key,
     )?));
+    shared.changes = options.changes;
     let shared = Arc::new(shared);
     // Every account copied into the archive, for good (`archive.rs`).
     let _archiving: Vec<_> = shared
@@ -238,6 +253,18 @@ pub async fn run(options: Options) -> Result<()> {
         })
         .collect();
     let _describing = tokio::spawn(super::lists::describe(vault.clone()));
+    let _changing: Vec<_> = shared
+        .accounts
+        .values()
+        .filter(|_| options.changes)
+        .map(|served| {
+            super::wishes::keep(
+                vault.clone(),
+                served.creds.clone(),
+                served.endpoints.clone(),
+            )
+        })
+        .collect();
     let listener = TcpListener::bind(options.listen)
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
@@ -369,12 +396,14 @@ async fn call(
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
+    let changes = super::wishes::CALLS.contains(&name.as_str());
+    let (audience, most) = if changes {
+        (super::token::CHANGE_AUDIENCE, super::wishes::MOST_ASKED)
+    } else {
+        (super::token::WINDOW_AUDIENCE, super::calls::MOST_ASKED)
+    };
     let good = match bearer(&headers) {
-        Some(token) => shared
-            .checker
-            .check_for(token, super::token::WINDOW_AUDIENCE)
-            .await
-            .is_ok(),
+        Some(token) => shared.checker.check_for(token, audience).await.is_ok(),
         None => false,
     };
     let say = |status: StatusCode, why: &str| {
@@ -382,16 +411,26 @@ async fn call(
         (status, [(header::CONTENT_TYPE, "application/json")], json).into_response()
     };
     if !good {
-        logfile::warning("refused a call: its token isn't a PC's for reading", None);
+        logfile::warning("refused a call: its token isn't a PC's for it", None);
         return say(StatusCode::UNAUTHORIZED, "token refused");
     }
-    let Some(reader) = shared.reader.clone() else {
+    if changes && !shared.changes {
+        return say(StatusCode::FORBIDDEN, "mail isn't changed here");
+    }
+    let (Some(reader), Some(vault)) = (shared.reader.clone(), shared.vault.clone()) else {
         return say(StatusCode::NOT_FOUND, "no store");
     };
-    let Ok(body) = axum::body::to_bytes(body, super::calls::MOST_ASKED).await else {
+    let Ok(body) = axum::body::to_bytes(body, most).await else {
         return say(StatusCode::PAYLOAD_TOO_LARGE, "too long a question");
     };
-    match tokio::task::spawn_blocking(move || reader.answer(&name, &body)).await {
+    let answered = tokio::task::spawn_blocking(move || {
+        if changes {
+            super::wishes::change(&vault, &name, &body)
+        } else {
+            reader.answer(&name, &body)
+        }
+    });
+    match answered.await {
         Ok(Ok(answer)) => (
             [
                 (header::CONTENT_TYPE, "application/json"),

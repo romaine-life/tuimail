@@ -876,7 +876,15 @@ pub async fn move_to(session: &mut Session, caps: Caps, uids: &[u32], to: &str) 
     Ok(())
 }
 
-/// Deletes messages for good.
+/// Moves messages of the selected folder to `to` by the server's own MOVE (RFC 6851), which leaves each in
+/// one folder or the other whatever is cut off. For a server that has it (`Caps::move_`).
+pub async fn move_in_one_step(session: &mut Session, uids: &[u32], to: &str) -> Result<()> {
+    for set in uid_sets(uids) {
+        timed(TIMEOUT, "MOVE", session.uid_mv(&set, to)).await?;
+    }
+    Ok(())
+}
+
 /// Deletes for good; `false` if some stay marked deleted on the server
 /// (without UIDPLUS, while another program's deletes are pending there).
 pub async fn delete(session: &mut Session, caps: Caps, uids: &[u32]) -> Result<bool> {

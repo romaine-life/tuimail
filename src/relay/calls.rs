@@ -1,6 +1,6 @@
 //! What ix's mail window asks, answered from the session's store: `POST /v1/<call>`, its question and its
 //! answer JSON, with the names and the fields of ix/tuimail's own calls (its `gen/tuimail/calls.proto`),
-//! so that its window can ask here as it asks ix's backend.
+//! so that its window can ask here as it asks ix's backend. What it changes is in `wishes.rs`.
 //!
 //! They only read. The store is open for them a second time, for reading alone, so SQLite refuses a change;
 //! none of them reaches a mail server. Only a token OpenBao signed for audience `tuimail-window` opens
@@ -71,6 +71,9 @@ struct Ask {
     part: usize,
     alone: bool,
     begins: String,
+    to_make: bool,
+    since: i64,
+    id: i64,
 }
 
 #[derive(Serialize)]
@@ -120,16 +123,16 @@ impl Message {
 }
 
 /// A message as its folder lists it. One whose details aren't read yet, for some seconds after it came, is
-/// there without them.
-const LISTED: &str = "SELECT l.account, l.folder, l.uid, coalesce(d.message_id, ''), coalesce(d.in_reply_to, ''),
+/// there without them, but for what a move of it is undone by.
+const LISTED: &str = "SELECT l.account, l.folder, l.uid, coalesce(d.message_id, (SELECT message_id FROM archive_messages WHERE id = l.message), ''), coalesce(d.in_reply_to, ''),
      coalesce(d.refs, ''), l.date, coalesce(d.from_name, ''), coalesce(d.from_addr, ''), coalesce(d.to_list, ''),
-     coalesce(d.cc_list, ''), coalesce(d.subject, ''), coalesce(d.attachments, 0), l.seen, l.flagged, l.answered,
-     l.draft, coalesce(d.size, 0), coalesce(d.preview, ''), l.tags, 0, l.message
+     coalesce(d.cc_list, ''), coalesce(d.subject, (SELECT subject FROM archive_messages WHERE id = l.message), ''), coalesce(d.attachments, 0), l.seen, l.flagged, l.answered,
+     l.draft, coalesce(d.size, (SELECT size FROM archive_messages WHERE id = l.message), 0), coalesce(d.preview, ''), l.tags, 0, l.message
      FROM listed l LEFT JOIN archive_details d ON d.message = l.message";
 /// And as the archive has it, in an account it was in.
 const KEPT: &str = "SELECT ?1, ?2, m.id, m.message_id, coalesce(d.in_reply_to, ''),
      coalesce(d.refs, ''), m.date, coalesce(d.from_name, ''), coalesce(d.from_addr, ''), coalesce(d.to_list, ''),
-     coalesce(d.cc_list, ''), m.subject, coalesce(d.attachments, 0), 0, 0, 0, 0,
+     coalesce(d.cc_list, ''), coalesce(d.subject, m.subject), coalesce(d.attachments, 0), 0, 0, 0, 0,
      m.size, coalesce(d.preview, ''), '', m.kept_at, 0
      FROM archive_messages m LEFT JOIN archive_details d ON d.message = m.id WHERE m.id = ?3";
 
@@ -256,6 +259,9 @@ impl Reader {
             "body-read" => body_read(&db, &ask),
             "search-archive" => search_archive(&db, &ask),
             "complete" => complete(&db, &ask),
+            "asks" => super::wishes::asks(&db, &ask.account, ask.to_make),
+            "changes" => super::wishes::changes(&db, ask.most, ask.since, ask.id),
+            "deletes" => Ok(json!({ "deletes": [] })), // none is ever for good here
             _ => Err(No::Asked("there is no such call")),
         }
     }

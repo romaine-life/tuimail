@@ -1075,3 +1075,200 @@ async fn live_the_lists_follow_the_server() {
     imap::logout(session).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Letters moved to Trash and back by the window's changing calls (`relay/wishes.rs`), with the program ended
+/// or the line cut at ever another moment: each letter is always in one place, each move is made once, and
+/// each is undone.
+#[tokio::test]
+#[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
+async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
+    use crate::relay::{archive, calls, vault, wishes};
+    use serde_json::{Value, json};
+    const LETTERS: u64 = 20;
+    let _turn = SERVER.lock().await;
+    let dir = std::env::temp_dir().join(format!("tuimail-live-wishes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
+    let path = dir.join(vault::FILE);
+    let vault = vault::Vault::open(&path, &key).unwrap();
+    let reader = calls::Reader::new(vault::Vault::read_alone(&path, &key).unwrap());
+    let direct = account("bob", Protocol::Imap);
+    let tls = || net::tls_config(direct.certificate.as_deref()).unwrap();
+    let straight = Endpoints::of(&direct, tls());
+    let proxy = Proxy::start((host("IMAP_HOST"), imap_port())).await;
+    let mut through = direct.clone();
+    through.host = "127.0.0.1".into();
+    through.port = Some(proxy.port);
+    let cut_off = Endpoints::of(&through, tls());
+    let creds = Credentials::new(Arc::new(direct.clone()), false);
+    creds.set(Secret::new("secret")).await;
+    let id = direct.id();
+    let read = |name: &str, body: Value| match reader.answer(name, body.to_string().as_bytes()) {
+        Ok(answer) => answer,
+        Err(_) => panic!("{name} wasn't answered"),
+    };
+    let ask = |name: &str, once: String, mut body: Value| {
+        body["once"] = json!(once);
+        let body = body.to_string();
+        let first = wishes::change(&vault, name, body.as_bytes())
+            .ok()
+            .expect(name);
+        // Asked again, as a window that heard no answer does.
+        let again = wishes::change(&vault, name, body.as_bytes())
+            .ok()
+            .expect(name);
+        assert_eq!(first, again);
+        first
+    };
+    let (mut session, caps) = worker::imap_login(&creds, &straight.incoming)
+        .await
+        .unwrap();
+    assert!(caps.move_);
+    let _ = imap::create(&mut session, "Trash").await;
+    let run = unique("heron");
+    for i in 0..LETTERS {
+        let raw = format!(
+            "From: Bob <bob@example.com>\r\nTo: bob@example.com\r\nSubject: {run} {i}\r\nMessage-ID: <{run}.{i}@example.com>\r\nDate: Thu, 19 Nov 2026 10:00:00 +0000\r\n\r\nLetter {i}.\r\n"
+        );
+        imap::append(&mut session, "INBOX", raw.as_bytes(), Default::default())
+            .await
+            .unwrap();
+    }
+    archive::pass(&vault, &creds, &straight).await.unwrap();
+    // How many copies of each letter a folder has.
+    let copies = async |session: &mut imap::Session, folder: &str| {
+        imap::select(session, folder).await.unwrap();
+        let uids = imap::search(session, "ALL").await.unwrap();
+        let mut found = vec![0u32; LETTERS as usize];
+        for h in imap::headers(session, &uids).await.unwrap() {
+            let of = h.summary.message_id.strip_prefix(&format!("{run}."));
+            if let Some(i) = of.and_then(|rest| rest.split('@').next()?.parse::<usize>().ok()) {
+                found[i] += 1;
+            }
+        }
+        found
+    };
+    // Ends the making of what is asked after `ms`, by ending the program or by cutting the line.
+    let broken = async |ms: u64| {
+        let after = Duration::from_millis(ms);
+        if ms.is_multiple_of(2) {
+            let _ = tokio::time::timeout(after, wishes::make_all(&vault, &creds, &cut_off)).await;
+        } else {
+            let cut = async {
+                tokio::time::sleep(after).await;
+                proxy.cut();
+            };
+            let _ = tokio::join!(wishes::make_all(&vault, &creds, &cut_off), cut);
+            proxy.restore();
+        }
+    };
+    let trash = read("folders", json!({"account": id}))["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == json!("Trash"))
+        .unwrap()
+        .clone();
+    let mut begun = 0;
+    for i in 0..LETTERS {
+        let m = read(
+            "header",
+            json!({"account": id, "folder": "INBOX", "message_id": format!("{run}.{i}@example.com")}),
+        )["message"]
+            .clone();
+        let inbox = read(
+            "folders",
+            json!({"account": id, "one": true, "folder": "INBOX"}),
+        )["folders"][0]["uidvalidity"]
+            .clone();
+        let kept = json!({"change": {"at": chrono::Utc::now().timestamp(), "who": "", "kind": "move", "messages": [{
+            "account": id, "folder": "INBOX", "uidvalidity": inbox, "uid": m["uid"],
+            "message_id": m["message_id"], "size": m["size"], "moved_to": "Trash"}]}});
+        ask(
+            "ask",
+            format!("{run}-ask-{i}"),
+            json!({"asked": {"account": id, "kind": "move", "folder": "INBOX", "uidvalidity": inbox,
+                "uids": [m["uid"]], "to": "Trash"}}),
+        );
+        // The change is kept before the move is made, or after it.
+        if i % 2 == 0 {
+            ask("add-change", format!("{run}-change-{i}"), kept.clone());
+        }
+        broken(20 + 9 * i).await;
+        let (here, there) = (
+            copies(&mut session, "INBOX").await,
+            copies(&mut session, "Trash").await,
+        );
+        // INBOX was read first: one the server moves meanwhile is seen in both, and never in none.
+        assert!(
+            here.iter().zip(&there).all(|(a, b)| a + b >= 1),
+            "a letter is gone"
+        );
+        let open = read("asks", json!({"account": id}));
+        begun += open["asked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["state"] == json!("begun"))
+            .count();
+        wishes::make_all(&vault, &creds, &straight).await.unwrap();
+        if i % 2 == 1 {
+            ask("add-change", format!("{run}-change-{i}"), kept);
+        }
+    }
+    println!("{begun} were cut off once the server was being asked");
+    assert_eq!(
+        copies(&mut session, "Trash").await,
+        vec![1; LETTERS as usize]
+    );
+    assert_eq!(read("asks", json!({"account": id}))["asked"], json!([]));
+    // Each undone, cut off again.
+    let changes = read("changes", json!({"most": 100}))["changes"].clone();
+    assert_eq!(changes.as_array().unwrap().len(), LETTERS as usize);
+    for (i, change) in changes.as_array().unwrap().iter().enumerate() {
+        let m = &change["messages"][0];
+        assert_eq!(m["moved_uidvalidity"], trash["uidvalidity"]);
+        ask(
+            "edit-changes",
+            format!("{run}-undone-{i}"),
+            json!({"edit": 3, "id": change["id"]}),
+        );
+        ask(
+            "ask",
+            format!("{run}-back-{i}"),
+            json!({"asked": {"account": id, "kind": "move back", "folder": "Trash", "to": "INBOX",
+                "uidvalidity": m["moved_uidvalidity"], "floor": m["moved_floor"],
+                "moved": [{"message_id": m["message_id"], "size": m["size"]}]}}),
+        );
+        broken(20 + 9 * i as u64).await;
+        wishes::make_all(&vault, &creds, &straight).await.unwrap();
+    }
+    assert_eq!(
+        copies(&mut session, "INBOX").await,
+        vec![1; LETTERS as usize]
+    );
+    assert_eq!(
+        copies(&mut session, "Trash").await,
+        vec![0; LETTERS as usize]
+    );
+    let left = read("asks", json!({"account": id}))["asked"].clone();
+    assert_eq!(left, json!([]));
+    // And the lists say so, without another pass.
+    for i in 0..LETTERS {
+        let id_of = format!("{run}.{i}@example.com");
+        let asked = |folder: &str| {
+            read(
+                "header",
+                json!({"account": id, "folder": folder, "message_id": id_of}),
+            )["found"]
+                .clone()
+        };
+        assert_eq!(
+            (asked("INBOX"), asked("Trash")),
+            (json!(true), json!(false))
+        );
+    }
+    imap::logout(session).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

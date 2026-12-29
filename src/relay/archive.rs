@@ -94,6 +94,8 @@ pub struct Pass {
     pub gone: usize,
     /// The day's download budget ran out before the pass was done.
     pub out_of_budget: bool,
+    /// A folder's list isn't up to date.
+    pub unlisted: bool,
 }
 
 fn now() -> i64 {
@@ -326,59 +328,75 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
     let (mut session, caps) = worker::imap_login(creds, &endpoints.incoming).await?;
     let folders = imap::folders(&mut session, account).await?;
     vault.list_folders(&id, &folders)?;
-    for folder in folders.iter().filter(|f| f.selectable) {
-        let (uidvalidity, exists, modseq) =
-            imap::select_with_modseq(&mut session, caps, &folder.name).await?;
-        let present: HashSet<u32> = if exists == 0 {
-            HashSet::new()
-        } else {
-            imap::search(&mut session, "ALL")
-                .await?
-                .into_iter()
-                .collect()
-        };
-        done.gone += vault.mark_gone(&id, &folder.name, uidvalidity, &present)?;
-        let placed = vault.placed(&id, &folder.name, uidvalidity)?;
-        let mut new: Vec<u32> = present.difference(&placed).copied().collect();
-        new.sort_unstable();
-        for batch in new.chunks(BATCH) {
-            for header in imap::headers(&mut session, batch).await? {
-                let known = vault.archived_as(&header.summary.message_id, header.size)?;
-                let message = match known {
-                    Some(message) => message,
-                    None => {
-                        if vault.budget_left(&id)? < i64::from(header.size) {
-                            done.out_of_budget = true;
-                            imap::logout(session).await;
-                            return Ok(done);
-                        }
-                        let Some(raw) = imap::body(&mut session, header.uid).await? else {
-                            continue;
-                        };
-                        vault.spend(&id, raw.len())?;
-                        let body = words(raw.clone()).await;
-                        done.kept += 1;
-                        vault.archive(&raw, &body)?
-                    }
-                };
-                vault.place(&id, &folder.name, uidvalidity, header.uid, message)?;
-                done.placed += 1;
-            }
-        }
-        let selected = (uidvalidity, modseq);
-        // A list that can't be made keeps nothing from the archive.
-        if lists::look(vault, &mut session, &id, &folder.name, selected, &present)
-            .await
-            .is_err()
-        {
-            logfile::warning(
-                "a folder's list couldn't be brought up to date",
-                creds.number().into(),
-            );
+    let turns = vault.turns(&id);
+    for f in folders.iter().filter(|f| f.selectable) {
+        // Never while a wish is made (`wishes.rs`), which would then be shown as it was before.
+        let _turn = turns.turn.lock().await;
+        folder(vault, &mut session, caps, creds, &f.name, &mut done).await?;
+        if done.out_of_budget {
+            break;
         }
     }
     imap::logout(session).await;
     Ok(done)
+}
+
+/// One folder's new messages archived, what left noted, and its list made as it is: in the account's turn.
+pub(super) async fn folder(
+    vault: &Vault,
+    session: &mut imap::Session,
+    caps: imap::Caps,
+    creds: &Credentials,
+    name: &str,
+    done: &mut Pass,
+) -> Result<()> {
+    let id = creds.account().id();
+    let (uidvalidity, exists, modseq) = imap::select_with_modseq(session, caps, name).await?;
+    let present: HashSet<u32> = if exists == 0 {
+        HashSet::new()
+    } else {
+        imap::search(session, "ALL").await?.into_iter().collect()
+    };
+    done.gone += vault.mark_gone(&id, name, uidvalidity, &present)?;
+    let placed = vault.placed(&id, name, uidvalidity)?;
+    let mut new: Vec<u32> = present.difference(&placed).copied().collect();
+    new.sort_unstable();
+    for batch in new.chunks(BATCH) {
+        for header in imap::headers(session, batch).await? {
+            let known = vault.archived_as(&header.summary.message_id, header.size)?;
+            let message = match known {
+                Some(message) => message,
+                None => {
+                    if vault.budget_left(&id)? < i64::from(header.size) {
+                        done.out_of_budget = true;
+                        return Ok(());
+                    }
+                    let Some(raw) = imap::body(session, header.uid).await? else {
+                        continue;
+                    };
+                    vault.spend(&id, raw.len())?;
+                    let body = words(raw.clone()).await;
+                    done.kept += 1;
+                    vault.archive(&raw, &body)?
+                }
+            };
+            vault.place(&id, name, uidvalidity, header.uid, message)?;
+            done.placed += 1;
+        }
+    }
+    let selected = (uidvalidity, modseq);
+    // A list that can't be made keeps nothing from the archive.
+    if lists::look(vault, session, &id, name, selected, &present)
+        .await
+        .is_err()
+    {
+        done.unlisted = true;
+        logfile::warning(
+            "a folder's list couldn't be brought up to date",
+            creds.number().into(),
+        );
+    }
+    Ok(())
 }
 
 /// Archives `creds`'s account every [`PASS_EVERY`], from now on. POP3 accounts have no folders

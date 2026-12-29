@@ -77,6 +77,20 @@ CREATE TABLE IF NOT EXISTS known_addresses (
 );
 ";
 
+/// Which way the messages are described: raised, all of them are anew, with the lists going without their
+/// details until then (some 40 minutes for 90,000).
+const DESCRIBED_AS: i64 = 1;
+
+/// Forgets how the messages were described when this program does it another way.
+pub(super) fn begin(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let as_of: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if as_of < DESCRIBED_AS {
+        db.execute_batch("DELETE FROM archive_details;")?;
+        db.pragma_update(None, "user_version", DESCRIBED_AS)?;
+    }
+    Ok(())
+}
+
 /// About what a server sends for one message's flags, for the day's count.
 const FLAGS_BYTES: usize = 80;
 /// Messages described at a time, and the pause after them: the store is free for others in between.
@@ -195,6 +209,9 @@ impl Vault {
     ) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        // What a wish still to be made names stays as it is shown (`wishes.rs`), and is asked for again.
+        let wished = super::wishes::named(&tx, account, folder)?;
+        let mut passed_over = false;
         {
             let mut away =
                 tx.prepare("DELETE FROM listed WHERE account = ?1 AND folder = ?2 AND uid = ?3")?;
@@ -214,6 +231,10 @@ impl Vault {
                 away.execute(params![account, folder, uid])?;
             }
             for (uid, flags) in seen.iter().filter(|(uid, _)| present.contains(uid)) {
+                if wished.contains(uid) {
+                    passed_over = true;
+                    continue;
+                }
                 let Some(f) = flags else {
                     away.execute(params![account, folder, uid])?;
                     continue;
@@ -232,8 +253,15 @@ impl Vault {
             }
         }
         tx.execute(
-            "UPDATE listed_folders SET uidvalidity = ?3, modseq = ?4 WHERE account = ?1 AND name = ?2",
-            params![account, folder, uidvalidity, i64::try_from(modseq).unwrap_or(0)],
+            "UPDATE listed_folders SET modseq = CASE WHEN ?5 THEN iif(uidvalidity = ?3, modseq, 0) ELSE ?4 END,
+                 uidvalidity = ?3 WHERE account = ?1 AND name = ?2",
+            params![
+                account,
+                folder,
+                uidvalidity,
+                i64::try_from(modseq).unwrap_or(0),
+                passed_over
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -282,7 +310,7 @@ impl Vault {
                 "INSERT OR REPLACE INTO archive_details
                  (message, from_name, from_addr, to_list, cc_list, in_reply_to, refs, attachments, preview,
                   message_id, size, subject, kept_at)
-                 SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, message_id, size, subject, kept_at
+                 SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, message_id, size, ?10, kept_at
                  FROM archive_messages WHERE id = ?1",
                 params![
                     id,
@@ -293,7 +321,8 @@ impl Vault {
                     s.in_reply_to,
                     s.references,
                     s.attachments,
-                    preview
+                    preview,
+                    s.subject
                 ],
             )?;
         }
