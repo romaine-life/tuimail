@@ -12,7 +12,9 @@
 
 pub mod archive;
 pub mod ask;
+pub mod calls;
 pub mod client;
+pub mod lists;
 pub mod pc;
 mod selftest;
 pub mod session;

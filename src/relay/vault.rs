@@ -86,12 +86,27 @@ impl Vault {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;")?;
         db.execute_batch(SCHEMA)
             .and_then(|()| db.execute_batch(super::archive::SCHEMA))
+            .and_then(|()| db.execute_batch(super::lists::SCHEMA))
             .with_context(|| format!("cannot set up {shown}"))?;
         store::Store::protect(path).with_context(|| format!("cannot protect {shown}"))?;
         Ok(Self {
             db: Mutex::new(db),
             key: key.clone(),
         })
+    }
+
+    /// The store at `path` opened to be read alone: SQLite itself refuses a change by it. Beside the one that
+    /// writes, so neither waits for the other.
+    pub fn read_alone(path: &Path, key: &Key) -> Result<Connection> {
+        let shown = config::shown(path);
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags)
+            .with_context(|| format!("cannot open {shown}"))?;
+        Self::key(&db, key).with_context(|| format!("cannot open {shown}"))?;
+        db.execute_batch("PRAGMA query_only = ON;")?;
+        Ok(db)
     }
 
     /// Gives SQLCipher the key, after checking this build has SQLCipher, and checks the key

@@ -25,6 +25,9 @@ pub const BACKUP_AUDIENCE: &str = "tuimail-backup";
 /// The audience of the token the house's search brings to read the archive (`ask.rs`): OpenBao
 /// gives it to that service's account alone.
 pub const SEARCH_AUDIENCE: &str = "tuimail-search";
+/// The audience of the token a home PC's ix brings to read lists and messages (`calls.rs`), and nothing
+/// else: OpenBao gives it to the four PCs' devices alone.
+pub const WINDOW_AUDIENCE: &str = "tuimail-window";
 /// How long fetching OpenBao's keys may take.
 const FETCH_FOR: Duration = Duration::from_secs(10);
 /// The keys are fetched again for an unknown key at most this often, so tokens naming made-up

@@ -971,3 +971,107 @@ async fn live_the_archive_keeps_mail_after_it_leaves_the_server() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The lists the archive's passes keep: what is there, read and starred, and what changed since.
+#[tokio::test]
+#[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
+async fn live_the_lists_follow_the_server() {
+    use crate::relay::{archive, calls, lists, vault};
+    use serde_json::{Value, json};
+    let _turn = SERVER.lock().await;
+    let dir = std::env::temp_dir().join(format!("tuimail-live-lists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
+    let path = dir.join(vault::FILE);
+    let vault = Arc::new(vault::Vault::open(&path, &key).unwrap());
+    let describing = tokio::spawn(lists::describe(vault.clone()));
+    let reader = calls::Reader::new(vault::Vault::read_alone(&path, &key).unwrap());
+    let alice = account("alice", Protocol::Imap);
+    let id = alice.id();
+    let tls = net::tls_config(alice.certificate.as_deref()).unwrap();
+    let endpoints = Endpoints::of(&alice, tls);
+    let creds = Credentials::new(Arc::new(alice), false);
+    creds.set(Secret::new("secret")).await;
+    let ask = |name: &str, body: Value| match reader.answer(name, body.to_string().as_bytes()) {
+        Ok(answer) => answer,
+        Err(_) => panic!("{name} wasn't answered"),
+    };
+    let (mut session, caps) = worker::imap_login(&creds, &endpoints.incoming)
+        .await
+        .unwrap();
+    let words = [unique("heron"), unique("plover"), unique("curlew")];
+    for word in &words {
+        let raw = format!(
+            "From: Bob <bob@example.com>\r\nTo: alice@example.com\r\nSubject: {word}\r\nMessage-ID: <{word}@example.com>\r\nDate: Thu, 19 Nov 2026 10:00:00 +0000\r\n\r\nAbout {word}.\r\n"
+        );
+        imap::append(&mut session, "INBOX", raw.as_bytes(), Default::default())
+            .await
+            .unwrap();
+    }
+    archive::pass(&vault, &creds, &endpoints).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let one = |word: &str| {
+        let got = ask(
+            "header",
+            json!({"account": id, "folder": "INBOX", "message_id": format!("{word}@example.com")}),
+        );
+        got["message"].clone()
+    };
+    for word in &words {
+        let m = one(word);
+        assert_eq!(
+            (&m["seen"], &m["flagged"], &m["from_addr"]),
+            (&json!(false), &json!(false), &json!("bob@example.com"))
+        );
+        assert_eq!(m["subject"], json!(word));
+    }
+    // One is starred, one deleted; the third stays as it was.
+    imap::select(&mut session, "INBOX").await.unwrap();
+    let uid = |word: &str| u32::try_from(one(word)["uid"].as_u64().unwrap()).unwrap();
+    let (starred, gone) = (uid(&words[0]), uid(&words[1]));
+    imap::set_flag(&mut session, &[starred], imap::FlagKind::Flagged, true)
+        .await
+        .unwrap();
+    imap::delete(&mut session, caps, &[gone]).await.unwrap();
+    archive::pass(&vault, &creds, &endpoints).await.unwrap();
+    assert_eq!(one(&words[0])["flagged"], json!(true));
+    assert_eq!(one(&words[1]), Value::Null);
+    assert_eq!(one(&words[2])["flagged"], json!(false));
+    let count = ask("count", json!({"account": id, "folder": "INBOX"}));
+    let (mut found, mut after) = (0, String::new());
+    loop {
+        let page = ask(
+            "find",
+            json!({"account": id, "in_folder": true, "folder": "INBOX", "most": 2, "after": after}),
+        );
+        found += page["messages"].as_array().unwrap().len();
+        after = page["next"].as_str().unwrap().to_string();
+        if after.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(json!(found), count["total"]);
+    let starred_only = ask(
+        "find",
+        json!({"account": id, "most": 50, "starred_only": true, "words": [words[0]]}),
+    );
+    assert_eq!(starred_only["messages"].as_array().unwrap().len(), 1);
+    // The one that was deleted is in the archive still, whole.
+    let kept = ask("search-archive", json!({"words": words[1], "most": 5}));
+    let m = &kept["messages"][0];
+    let folder = calls::ARCHIVE;
+    let key = format!(
+        "{}:{id}{}:{folder}{:010}",
+        id.len(),
+        folder.len(),
+        m["uid"].as_u64().unwrap()
+    );
+    assert_eq!(
+        ask("body-read", json!({ "key": key }))["found"],
+        json!(true)
+    );
+    describing.abort();
+    imap::logout(session).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

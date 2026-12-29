@@ -83,6 +83,8 @@ pub struct Caps {
     pub idle: bool,
     pub move_: bool,
     pub uidplus: bool,
+    /// It numbers the changes of a folder (CONDSTORE).
+    pub condstore: bool,
 }
 
 /// Connects, starts TLS (STARTTLS if asked), and logs in.
@@ -151,6 +153,7 @@ pub async fn connect(
         idle: caps.has_str("IDLE"),
         move_: caps.has_str("MOVE"),
         uidplus: caps.has_str("UIDPLUS"),
+        condstore: caps.has_str("CONDSTORE"),
     };
     Ok((session, caps))
 }
@@ -455,6 +458,26 @@ pub async fn select(session: &mut Session, folder: &str) -> Result<Selected> {
 
 /// Drops what the server said that no command asked for: kept, it would
 /// stay in memory as long as the session (up to 100 of any size).
+/// As [`select`]: the folder's UIDVALIDITY, how many messages it has, and its HIGHESTMODSEQ, 0 where the
+/// server keeps none.
+pub async fn select_with_modseq(
+    session: &mut Session,
+    caps: Caps,
+    folder: &str,
+) -> Result<(u32, u32, u64)> {
+    drain(session);
+    let mailbox = if caps.condstore {
+        timed(TIMEOUT, "SELECT", session.select_condstore(folder)).await?
+    } else {
+        timed(TIMEOUT, "SELECT", session.select(folder)).await?
+    };
+    Ok((
+        mailbox.uid_validity.unwrap_or(0),
+        mailbox.exists,
+        mailbox.highest_modseq.unwrap_or(0),
+    ))
+}
+
 fn drain(session: &mut Session) {
     while session.unsolicited_responses.try_recv().is_ok() {}
 }
@@ -666,6 +689,59 @@ pub async fn uids_at(session: &mut Session, start: u32, end: u32) -> Result<Vec<
     uids.sort_unstable();
     uids.dedup();
     Ok(uids)
+}
+
+/// The flags of the selected folder's messages that changed since mod-sequence `since` (RFC 7162), or of
+/// every one with 0; `most` messages at most. None for one marked deleted.
+pub async fn flags_since(
+    session: &mut Session,
+    since: u64,
+    most: usize,
+) -> Result<Vec<(u32, Option<Flags>)>> {
+    let query = if since > 0 {
+        format!("(UID FLAGS) (CHANGEDSINCE {since})")
+    } else {
+        "(UID FLAGS)".into()
+    };
+    let fetched = collect(
+        "FETCH",
+        TIMEOUT,
+        session.uid_fetch("1:*", &query),
+        most + 1000,
+        MAX_MESSAGE as usize,
+    )
+    .await?;
+    Ok(fetched.iter().filter_map(flags_or_deleted).collect())
+}
+
+/// The flags of these messages of the selected folder; none for one marked deleted.
+pub async fn flags_of_uids(
+    session: &mut Session,
+    uids: &[u32],
+) -> Result<Vec<(u32, Option<Flags>)>> {
+    let mut out = Vec::new();
+    for set in uid_sets(uids) {
+        let asked = set_uids(&set);
+        let fetched = collect(
+            "FETCH",
+            TIMEOUT,
+            session.uid_fetch(&set, "(UID FLAGS)"),
+            asked.len() + 1000,
+            MAX_MESSAGE as usize,
+        )
+        .await?;
+        out.extend(
+            fetched
+                .iter()
+                .filter_map(flags_or_deleted)
+                .filter(|(uid, _)| asked.contains(uid)),
+        );
+    }
+    Ok(out)
+}
+
+fn flags_or_deleted(fetch: &Fetch) -> Option<(u32, Option<Flags>)> {
+    Some((fetch.uid?, (!deleted(fetch)).then(|| flags_of(fetch))))
 }
 
 /// The flags of every message with a UID in `low..=high`.

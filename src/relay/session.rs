@@ -19,11 +19,12 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
+use super::calls::{No, Reader};
 use super::token::{Checked, TokenChecker};
 use super::vault::{self, Key, Vault};
 use super::{
@@ -103,6 +104,8 @@ pub struct Shared {
     pub(super) accounts: HashMap<String, Served>,
     /// The store, where the archive is; none in tests that need no archive.
     vault: Option<Arc<Vault>>,
+    /// The store open for reading alone, for the window's calls.
+    pub reader: Option<Arc<Reader>>,
     /// Where snapshots for the backup are made, a moment each: the state folder.
     pub snapshots: Option<PathBuf>,
     /// Their ids, in `accounts.toml`'s order.
@@ -156,6 +159,7 @@ impl Shared {
             quiet_for: QUIET_FOR,
             accounts: served,
             snapshots: None,
+            reader: None,
             vault,
             order,
             checker,
@@ -181,10 +185,30 @@ async fn give(creds: &Credentials, secret: Secret) {
 /// `tuimail session ...`: the session, or with `--self-test` alone the image's smoke test.
 pub async fn main(args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<String> = args.collect();
+    if let [first, rest @ ..] = args.as_slice()
+        && first == "--take-addresses"
+    {
+        return take_addresses(Options::parse(rest.iter().cloned())?);
+    }
     if args == ["--self-test"] {
         return super::selftest::run().await;
     }
     run(Options::parse(args.into_iter())?).await
+}
+
+/// `tuimail session --take-addresses <the session's own options>`: the addresses ix knew, a line of JSON each
+/// from standard input, put in the store beside the session that runs. By hand, by whoever may run a program
+/// in its pod: no call from outside does it.
+fn take_addresses(options: Options) -> Result<()> {
+    let mut lines = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut lines)?;
+    let vault = Vault::open(
+        &options.state.join(vault::FILE),
+        &Key::read(&options.key_file)?,
+    )?;
+    let taken = super::calls::take_addresses(&mut vault.db(), &lines)?;
+    println!("took {taken} addresses");
+    Ok(())
 }
 
 pub async fn run(options: Options) -> Result<()> {
@@ -196,6 +220,10 @@ pub async fn run(options: Options) -> Result<()> {
     let vault = Arc::new(Vault::open(&state.join(vault::FILE), &key)?);
     let mut shared = Shared::new(accounts, Some(vault.clone()), TokenChecker::openbao()).await?;
     shared.snapshots = Some(state.clone());
+    shared.reader = Some(Reader::new(Vault::read_alone(
+        &state.join(vault::FILE),
+        &key,
+    )?));
     let shared = Arc::new(shared);
     // Every account copied into the archive, for good (`archive.rs`).
     let _archiving: Vec<_> = shared
@@ -209,6 +237,7 @@ pub async fn run(options: Options) -> Result<()> {
             )
         })
         .collect();
+    let _describing = tokio::spawn(super::lists::describe(vault.clone()));
     let listener = TcpListener::bind(options.listen)
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
@@ -223,6 +252,7 @@ pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
         .route(BACKUP, get(backup))
         .route("/archive/search", get(archive_search))
         .route("/archive/read", get(archive_read))
+        .route("/v1/{call}", post(call))
         .with_state(shared);
     axum::serve(listener, app).await?;
     Ok(())
@@ -332,6 +362,53 @@ async fn archive_read(State(shared): State<Arc<Shared>>, uri: Uri, headers: Head
 /// A snapshot of the store for the NAS's backup job: only with a token OpenBao signed for the
 /// NAS's device and audience `tuimail-backup`. Still encrypted with the store's key, which the
 /// NAS never has; made, checked whole, given out and removed.
+/// What ix's mail window asks (`calls.rs`).
+async fn call(
+    State(shared): State<Arc<Shared>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let good = match bearer(&headers) {
+        Some(token) => shared
+            .checker
+            .check_for(token, super::token::WINDOW_AUDIENCE)
+            .await
+            .is_ok(),
+        None => false,
+    };
+    let say = |status: StatusCode, why: &str| {
+        let json = serde_json::json!({ "error": why }).to_string();
+        (status, [(header::CONTENT_TYPE, "application/json")], json).into_response()
+    };
+    if !good {
+        logfile::warning("refused a call: its token isn't a PC's for reading", None);
+        return say(StatusCode::UNAUTHORIZED, "token refused");
+    }
+    let Some(reader) = shared.reader.clone() else {
+        return say(StatusCode::NOT_FOUND, "no store");
+    };
+    let Ok(body) = axum::body::to_bytes(body, super::calls::MOST_ASKED).await else {
+        return say(StatusCode::PAYLOAD_TOO_LARGE, "too long a question");
+    };
+    match tokio::task::spawn_blocking(move || reader.answer(&name, &body)).await {
+        Ok(Ok(answer)) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            answer.to_string(),
+        )
+            .into_response(),
+        Ok(Err(No::Asked(why))) => say(StatusCode::BAD_REQUEST, why),
+        Ok(Err(No::Failed(e))) => {
+            logfile::failed("answering a call", None, &e); // its class alone, never with what was asked
+            say(StatusCode::INTERNAL_SERVER_ERROR, "the store can't be read")
+        }
+        Err(_) => say(StatusCode::INTERNAL_SERVER_ERROR, "the store can't be read"),
+    }
+}
+
 async fn backup(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let Some(token) = bearer(&headers) else {
         return (StatusCode::UNAUTHORIZED, "no token").into_response();
@@ -702,6 +779,50 @@ mod backup_tests {
             assert_eq!(get_path(port, "/archive/read?id=1", &other).await.0, 401);
         }
         assert_eq!(get(port, &search).await.0, 401);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A window's token reads by the calls alone, and no other token does.
+    #[tokio::test]
+    async fn each_token_opens_its_own_door_alone() {
+        use crate::relay::token::{AUDIENCE, WINDOW_AUDIENCE};
+        let dir = std::env::temp_dir().join(format!("tuimail-doors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = Key::from_hex(&"9a".repeat(32)).unwrap();
+        let path = dir.join("session.db");
+        let vault = Arc::new(Vault::open(&path, &key).unwrap());
+        let (checker, _) = checker("k1");
+        let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
+        shared.snapshots = Some(dir.clone());
+        shared.reader = Some(Reader::new(Vault::read_alone(&path, &key).unwrap()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve(listener, Arc::new(shared)));
+        let of = |audience: &str| token("k1", claims(audience, ISSUER, 300));
+        let ask = async |token: &str| {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let request = format!(
+                "POST /v1/accounts HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).await.unwrap();
+            crate::http::parse_response(&answer).unwrap().0
+        };
+        assert_eq!(ask(&of(WINDOW_AUDIENCE)).await, 200);
+        for other in [AUDIENCE, BACKUP_AUDIENCE, SEARCH_AUDIENCE, "shows"] {
+            assert_eq!(ask(&of(other)).await, 401, "{other}");
+        }
+        for path in ["/backup", "/archive/search?q=x", "/archive/read?id=1"] {
+            assert_eq!(
+                get_path(port, path, &of(WINDOW_AUDIENCE)).await.0,
+                401,
+                "{path}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

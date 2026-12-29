@@ -21,6 +21,7 @@ use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use super::lists;
 use super::vault::Vault;
 use crate::account::Protocol;
 use crate::secrets::Credentials;
@@ -237,7 +238,7 @@ impl Vault {
         Ok(DAY_BYTES - spent.unwrap_or(0))
     }
 
-    fn spend(&self, account: &str, bytes: usize) -> Result<()> {
+    pub(super) fn spend(&self, account: &str, bytes: usize) -> Result<()> {
         let db = self.db();
         db.execute(
             "INSERT INTO archive_downloads (account, day, bytes) VALUES (?1, ?2, ?3)
@@ -322,11 +323,13 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
     let account = creds.account();
     let id = account.id();
     let mut done = Pass::default();
-    let (mut session, _) = worker::imap_login(creds, &endpoints.incoming).await?;
+    let (mut session, caps) = worker::imap_login(creds, &endpoints.incoming).await?;
     let folders = imap::folders(&mut session, account).await?;
+    vault.list_folders(&id, &folders)?;
     for folder in folders.iter().filter(|f| f.selectable) {
-        let selected = imap::select(&mut session, &folder.name).await?;
-        let present: HashSet<u32> = if selected.exists == 0 {
+        let (uidvalidity, exists, modseq) =
+            imap::select_with_modseq(&mut session, caps, &folder.name).await?;
+        let present: HashSet<u32> = if exists == 0 {
             HashSet::new()
         } else {
             imap::search(&mut session, "ALL")
@@ -334,8 +337,8 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
                 .into_iter()
                 .collect()
         };
-        done.gone += vault.mark_gone(&id, &folder.name, selected.uidvalidity, &present)?;
-        let placed = vault.placed(&id, &folder.name, selected.uidvalidity)?;
+        done.gone += vault.mark_gone(&id, &folder.name, uidvalidity, &present)?;
+        let placed = vault.placed(&id, &folder.name, uidvalidity)?;
         let mut new: Vec<u32> = present.difference(&placed).copied().collect();
         new.sort_unstable();
         for batch in new.chunks(BATCH) {
@@ -358,9 +361,20 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
                         vault.archive(&raw, &body)?
                     }
                 };
-                vault.place(&id, &folder.name, selected.uidvalidity, header.uid, message)?;
+                vault.place(&id, &folder.name, uidvalidity, header.uid, message)?;
                 done.placed += 1;
             }
+        }
+        let selected = (uidvalidity, modseq);
+        // A list that can't be made keeps nothing from the archive.
+        if lists::look(vault, &mut session, &id, &folder.name, selected, &present)
+            .await
+            .is_err()
+        {
+            logfile::warning(
+                "a folder's list couldn't be brought up to date",
+                creds.number().into(),
+            );
         }
     }
     imap::logout(session).await;
@@ -379,9 +393,12 @@ pub fn keep(
             return;
         }
         let number = creds.number();
+        let id = creds.account().id();
         let mut link = logfile::Link::new(number);
         loop {
-            match pass(&vault, &creds, &endpoints).await {
+            let passed = pass(&vault, &creds, &endpoints).await;
+            let online = passed.is_ok();
+            match passed {
                 Ok(done) => {
                     link.back();
                     logfile::counted("archived", number, done.kept, done.placed, done.gone);
@@ -390,6 +407,9 @@ pub fn keep(
                     }
                 }
                 Err(e) => link.failed("archiving", &e),
+            }
+            if vault.listed_account(&id, online).is_err() {
+                logfile::warning("how an account is couldn't be kept", Some(number));
             }
             tokio::time::sleep(PASS_EVERY).await;
         }
