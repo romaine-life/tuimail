@@ -20,7 +20,7 @@
 #include "tuimail.h"
 #include "tuimail/calls.h"
 
-enum : uint64_t { compare_first_ms = 120'000, compare_every_ms = 3'600'000 };
+enum : uint64_t { compare_first_ms = 120'000, compare_every_ms = 3'600'000, compare_soon_ms = 600'000 };
 enum : uint32_t {
     compare_newest = 100,   // of each folder, held against each other whole
     compare_others = 100,   // and so many of its others, other ones each hour
@@ -394,10 +394,11 @@ static uint64_t compare_recall(struct compare *c) {
 
 static void compare_run(void *arg) {
     struct compare *c = arg;
-    for (uint64_t wait = compare_recall(c); retry_pause(c->stop, wait); wait = compare_every_ms) {
+    // Soon again where there was no look: as ix moves, another PC has the mail's job for a moment.
+    for (uint64_t wait = compare_recall(c); retry_pause(c->stop, wait);) {
+        wait = compare_soon_ms;
         c->here = tmail_line();
         if (!compare_fetches(c)) {
-            c->last.len = 0;
             continue;
         }
         c->now.len = 0;
@@ -412,6 +413,7 @@ static void compare_run(void *arg) {
             }
             continue;
         }
+        wait = compare_every_ms;
         compare_say(c);
         c->round++;
         if (c->now.len > 0) {
