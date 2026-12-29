@@ -9,6 +9,7 @@
 
 #include "../src/app.h"
 
+#include "save/save.h"
 #include "tuimail/calls.h"
 
 // The letters there, as the service's drafts.rs keeps them.
@@ -41,7 +42,7 @@ STATUS static enum status there_here(void *backend, const struct lang_call *call
         i++;
     }
     if (i == there.len) {
-        CHECK(put && i < 4);
+        EXPECT(put && i < 4);
         there.len++;
         memcpy(there.of[i].key, key.ptr, 32);
         buf_init(&there.of[i].raw, alloc_heap());
