@@ -68,7 +68,7 @@ TEST(what_claude_may_not_do_in_the_mail_never_reaches_the_place_that_has_it) {
 
     struct service service = {.to = line};
     struct tmail_store store = {
-        .line = tmail_split_line((struct lang_line){.here = service_here, .backend = &service}, line)};
+        .line = tmail_split_line((struct lang_line){.here = service_here, .backend = &service}, line, true)};
     struct tmail_accounts accounts = {0};
     struct error err;
     pcs_must(made_up_accounts(&ports, &accounts, &err), &err);

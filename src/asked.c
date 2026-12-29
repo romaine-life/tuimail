@@ -180,7 +180,7 @@ static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r,
     alloc_arena_init(&arena, alloc_heap());
     struct tmail_rec_ask_answer got = {};
     struct error e;
-    const bool there = str_eq(r->kind, STR("unsubscribe")) && tmail_store_at_service(&app->store);
+    const bool there = str_eq(r->kind, STR("unsubscribe")) && tmail_split_sends(&app->store.line);
     bool ok = there ? asks_give(&app->store.line, &arena.allocator, r, &(struct tmail_rec_asked_before_list){}, (str){}, &got, &e) == status_ok
                     : tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
                              &(struct tmail_rec_ask_ask){.asked = r}, &got, &e) == status_ok;
@@ -631,7 +631,7 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
     }
     struct error e;
     // Where he asked for it before with no answer, there it is asked again: the other place can't know whether it went.
-    const bool there = tmail_store_at_service(&j->store) && (p->tried.len == 0 || p->tried.items[0].id >= TMAIL_SPLIT_FIRST);
+    const bool there = tmail_split_sends(&j->store.line) && (p->tried.len == 0 || p->tried.items[0].id >= TMAIL_SPLIT_FIRST);
     if (!there && p->tried.len > 0 && p->tried.items[0].id >= TMAIL_SPLIT_FIRST) {
         p->refused = true;
         tmail_fail(err, TMAIL_CLASS(store), "it was given to the cluster's tuimail before, which may have sent it: look in Sent first");

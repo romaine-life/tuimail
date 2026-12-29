@@ -5,10 +5,11 @@
 #include <language/line.h>
 
 // Kept for the process's life, as the lines it is of are.
-[[nodiscard]] struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix);
+[[nodiscard]] struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix, bool sends); // sends: the service, else ix
 
 // Whether line is one of those.
 bool tmail_split_is(const struct lang_line *line);
+bool tmail_split_sends(const struct lang_line *line);
 
 // Whether s's mail is at the cluster's tuimail (store.c).
 struct tmail_store;

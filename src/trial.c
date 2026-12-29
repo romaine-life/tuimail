@@ -1002,9 +1002,9 @@ void tmail_trial_start(struct lang_line his, struct lang_line made_up, uint32_t 
     t->made_up.to = made_up;
     t->until = until;
     t->stop = retry_stop_new();
-    t->his_split = tmail_split_line((struct lang_line){.here = trial_here, .follow_here = trial_follow, .backend = &t->his}, tmail_line());
+    t->his_split = tmail_split_line((struct lang_line){.here = trial_here, .follow_here = trial_follow, .backend = &t->his}, tmail_line(), false);
     t->made_up_split = tmail_split_line((struct lang_line){.here = trial_here, .follow_here = trial_follow, .backend = &t->made_up},
-                                        (struct lang_line){.here = trial_no_ix, .follow_here = trial_no_news, .backend = t});
+                                        (struct lang_line){.here = trial_no_ix, .follow_here = trial_no_news, .backend = t}, true);
     struct platform_thread *thread = nullptr;
     struct error err;
     if (platform_thread_start(trial_run, t, 0, "tuimail's trial", &thread, &err) == status_ok) {

@@ -31,6 +31,7 @@ enum split_to : uint8_t { split_to_ix, split_to_service, split_to_both, split_to
 
 struct split {
     struct lang_line service, ix;
+    bool sends; // the service does
 };
 
 // The number of what waits at the service, by the key of its text; 0 where that is ix's, or no such key.
@@ -362,10 +363,12 @@ STATUS static enum status split_follow(void *backend, str follow, struct retry_s
     return st;
 }
 
-struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix) {
+struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix, bool sends) {
     struct split *s = ALLOC(alloc_process(), struct split, 1); // the process's: lines are never let go
-    *s = (struct split){.service = service, .ix = ix};
+    *s = (struct split){.service = service, .ix = ix, .sends = sends};
     return (struct lang_line){.here = split_here, .follow_here = split_follow, .backend = s};
 }
 
 bool tmail_split_is(const struct lang_line *line) { return line->here == split_here; }
+
+bool tmail_split_sends(const struct lang_line *line) { return tmail_split_is(line) && ((const struct split *)line->backend)->sends; }

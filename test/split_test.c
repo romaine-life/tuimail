@@ -87,7 +87,7 @@ TEST(a_letter_to_be_sent_and_a_move_are_never_taken_for_each_other) {
     struct place service, ix;
     place_begin(&service, "move");
     place_begin(&ix, "send");
-    const struct lang_line line = tmail_split_line(place_line(&service), place_line(&ix));
+    const struct lang_line line = tmail_split_line(place_line(&service), place_line(&ix), true);
     struct error err;
     struct alloc_arena arena;
     alloc_arena_init(&arena, alloc_heap());
@@ -133,7 +133,7 @@ TEST(news_at_either_place_ends_the_wait_and_a_stop_does) {
         struct place at[2];
         place_begin(&at[0], "move");
         place_begin(&at[1], "send");
-        const struct lang_line line = tmail_split_line(place_line(&at[0]), place_line(&at[1]));
+        const struct lang_line line = tmail_split_line(place_line(&at[0]), place_line(&at[1]), true);
         struct error err;
         struct tmail_rec_asks_answer all = {};
         struct lang_made_of made;
