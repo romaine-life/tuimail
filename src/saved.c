@@ -649,8 +649,9 @@ void tmail_settings_init(struct tmail_settings *out, struct allocator *a) {
 
 // The settings kept in the save s are the app's: each changed one, else its default.
 static void saved_settings_take(struct tmail_app *app, const struct tmail_saved_settings *kept) {
+    struct tmail_saved_settings *own = kept != nullptr ? lang_copy(app->a, &tmail_saved_settings_desc, kept) : nullptr;
     lang_free(app->a, &tmail_saved_settings_desc, app->settings_kept);
-    app->settings_kept = kept != nullptr ? lang_copy(app->a, &tmail_saved_settings_desc, kept) : nullptr;
+    app->settings_kept = own;
     struct tmail_saved_settings now = tmail_saved_settings_of(app->settings_kept);
     struct tmail_settings settings;
     saved_settings_into(&now, &settings, app->a);
@@ -659,6 +660,10 @@ static void saved_settings_take(struct tmail_app *app, const struct tmail_saved_
     tmail_colors_drop(&app->colors);
     tmail_colors_named(buf_str(&app->settings.theme), &app->colors);
     app->icons = tmail_icons_pick(app->settings.icons);
+}
+
+void tmail_saved_settings_again(struct tmail_app *app) {
+    saved_settings_take(app, app->settings_kept);
 }
 
 // The kept settings as a save holds them, for a generated setter, and back.
@@ -734,12 +739,10 @@ enum status tmail_saved_open(struct tmail_app *app, str path, struct error *err)
         tmail_app_error(app, STR("Where you were couldn't be read back: tuimail opened as it starts"));
         got = save_got_none;
     }
+    saved_settings_take(app, got != save_got_none ? saved->settings : nullptr);
     if (got == save_got_none) {
         lang_free(app->a, &tmail_saved_save_desc, saved);
         return status_ok;
-    }
-    if (saved->settings != nullptr) {
-        saved_settings_take(app, saved->settings);
     }
     tmail_saved_restore(app, saved);
     saved_handles_take(app, sv, saved);

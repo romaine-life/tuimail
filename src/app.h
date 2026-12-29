@@ -523,6 +523,7 @@ enum tmail_app_event_kind : uint8_t {
     tmail_app_agent_saved,  // an agent's attachment saved (ok; its path in raw, its name in name, n
                             // bytes) or why not (error), for who; reply: the event's reference
     tmail_app_quit,
+    tmail_app_settings, // one was changed on another PC (saved.c)
     tmail_app_terminal, // terminal: what the terminal said, read together
     tmail_app_attached, // ok: a client of the world is attached to this tuimail's session (world.c)
     tmail_app_moving,   // raw: the world moves this tuimail onto the build whose ix.exe it is (world.c)
@@ -1418,6 +1419,8 @@ void tmail_saved_close(struct tmail_app *app);
 // The agent listener a release handed across (ORD-728), now this process's and the caller's to
 // listen on (tmail_agent_adopt) or close; -1 for none. Given once.
 intptr_t tmail_saved_agents_taken(struct tmail_app *app);
+// Takes the settings in force again, one having been changed on another PC while the window is open.
+void tmail_saved_settings_again(struct tmail_app *app);
 // A setting changed on the settings tab (the app's field already set), kept in the save from the
 // next checkpoint, which this is. key is its name in Settings: preview, prefer_plain, mark_read,
 // threads, confirm_delete, confirm_send, agents, confirm_agents; theme for the text.

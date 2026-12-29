@@ -1098,6 +1098,9 @@ void tmail_app_on_event(struct tmail_app *app, struct tmail_app_event *e) {
     case tmail_app_quit:
         app->quit = true;
         break;
+    case tmail_app_settings:
+        tmail_saved_settings_again(app);
+        break;
     case tmail_app_terminal:
         tmail_app_on_terminal_events(app, e->terminal.items, e->terminal.len);
         break;
