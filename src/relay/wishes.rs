@@ -82,7 +82,14 @@ CREATE TABLE IF NOT EXISTS once_answers (
 ";
 
 /// The changing calls.
-pub const CALLS: [&str; 4] = ["ask", "set-asked", "add-change", "edit-changes"];
+pub const CALLS: [&str; 6] = [
+    "ask",
+    "set-asked",
+    "add-change",
+    "edit-changes",
+    "put-draft",
+    "end-draft",
+];
 /// The biggest question of theirs: a change can name thousands of messages.
 pub const MOST_ASKED: usize = 4 << 20;
 /// Messages one wish is of, at most.
@@ -569,6 +576,8 @@ pub fn change(vault: &Vault, name: &str, body: &[u8]) -> Result<Value, No> {
             "set-asked" => set_asked(&tx, &asked)?,
             "add-change" => add_change(&tx, &asked)?,
             "edit-changes" => edit_changes(&tx, &asked)?,
+            "put-draft" => super::drafts::put(&tx, &asked)?,
+            "end-draft" => super::drafts::end(&tx, &asked)?,
             _ => return Err(No::Asked("there is no such call")),
         };
         tx.execute(
@@ -584,10 +593,12 @@ pub fn change(vault: &Vault, name: &str, body: &[u8]) -> Result<Value, No> {
             params![now() - ENDED_FOR],
         )?;
         tx.commit()?;
-        if name != "ask" {
-            return Ok(answer);
-        }
-        let account = asked["asked"]["account"].as_str().unwrap_or_default();
+        let account = match name {
+            "ask" => &asked["asked"]["account"],
+            "put-draft" | "end-draft" => &asked["account"],
+            _ => return Ok(answer),
+        };
+        let account = account.as_str().unwrap_or_default();
         (account.to_string(), answer)
     };
     vault.turns(&account.0).wake.notify_one();
@@ -678,9 +689,12 @@ impl Vault {
         Ok(())
     }
 
-    /// Whether anything is to be done for the account.
-    fn waits(&self, account: &str) -> Result<bool> {
-        Ok(self.next_wish(account)?.is_some() || self.next_look(account)?.is_some())
+    /// In how many ms something is to be done for the account; none: once something is asked.
+    fn waits(&self, account: &str) -> Result<Option<u64>> {
+        if self.next_wish(account)?.is_some() || self.next_look(account)?.is_some() {
+            return Ok(Some(0));
+        }
+        self.draft_due(account)
     }
 
     /// The server is about to be asked: on the disk before it is. False when he took it back meanwhile.
@@ -891,7 +905,8 @@ pub(super) async fn make_next(
     let turns = vault.turns(&account);
     let _turn = turns.turn.lock().await;
     let Some(mut w) = vault.next_wish(&account)? else {
-        return look_next(vault, session, caps, creds).await;
+        return Ok(look_next(vault, session, caps, creds).await?
+            || super::drafts::make_next(vault, session, caps, creds).await?);
     };
     match at_server(vault, session, caps, &mut w).await {
         Ok(None) => return Ok(true),
@@ -961,11 +976,13 @@ pub fn keep(
         let mut wait = WAIT;
         loop {
             match vault.waits(&account) {
-                Ok(false) => {
-                    vault.turns(&account).wake.notified().await;
+                Ok(Some(0)) => {}
+                Ok(due) => {
+                    let turns = vault.turns(&account);
+                    let until = Duration::from_millis(due.unwrap_or(u64::from(u32::MAX)));
+                    let _ = tokio::time::timeout(until, turns.wake.notified()).await;
                     continue;
                 }
-                Ok(true) => {}
                 Err(_) => {
                     logfile::warning(
                         "what is to be changed couldn't be read",

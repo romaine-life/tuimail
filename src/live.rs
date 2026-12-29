@@ -1272,3 +1272,125 @@ async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
     imap::logout(session).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A letter being written, its line or the program cut at every step: its newest text is always in Drafts or
+/// still to be put there, at the end there is one draft, and one he changed elsewhere is left alone.
+#[tokio::test]
+#[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
+async fn live_a_draft_is_one_message_however_often_it_is_cut_off() {
+    use crate::relay::{archive, vault, wishes};
+    use base64::Engine;
+    use serde_json::json;
+    let _turn = SERVER.lock().await;
+    let dir = std::env::temp_dir().join(format!("tuimail-live-drafts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = vault::Key::from_hex(&"78".repeat(32)).unwrap();
+    let vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+    let direct = account("bob", Protocol::Imap);
+    let tls = || net::tls_config(direct.certificate.as_deref()).unwrap();
+    let straight = Endpoints::of(&direct, tls());
+    let proxy = Proxy::start((host("IMAP_HOST"), imap_port())).await;
+    let mut through = direct.clone();
+    through.host = "127.0.0.1".into();
+    through.port = Some(proxy.port);
+    let cut_off = Endpoints::of(&through, tls());
+    let creds = Credentials::new(Arc::new(direct.clone()), false);
+    creds.set(Secret::new("secret")).await;
+    let (mut session, _) = worker::imap_login(&creds, &straight.incoming)
+        .await
+        .unwrap();
+    for folder in ["Trash", "Drafts"] {
+        let _ = imap::create(&mut session, folder).await;
+    }
+    archive::pass(&vault, &creds, &straight).await.unwrap();
+    let run = unique("otter");
+    let letter = |v: u64| {
+        format!(
+            "From: Bob <bob@example.com>\r\nTo: ann@example.com\r\nSubject: {run}\r\nMessage-ID: <{run}.{v}@example.com>\r\nDate: Thu, 19 Nov 2026 10:00:00 +0000\r\n\r\nVersion {v}.\r\n"
+        )
+    };
+    let tell = |name: &str, once: String, over: u64| {
+        let raw = base64::engine::general_purpose::STANDARD.encode(letter(over + 1));
+        let body = json!({"once": once, "account": direct.id(), "key": format!("{run}-the-draft"),
+            "over": over, "raw": raw, "now": true})
+        .to_string();
+        let answer = wishes::change(&vault, name, body.as_bytes())
+            .ok()
+            .expect(name);
+        assert_eq!(answer["refused"], json!(""));
+    };
+    // Which versions a folder has.
+    let versions = async |session: &mut imap::Session, folder: &str| {
+        imap::select(session, folder).await.unwrap();
+        let uids = imap::search(session, "ALL").await.unwrap();
+        let mut found: Vec<u64> = (imap::headers(session, &uids).await.unwrap().iter())
+            .filter_map(|h| {
+                let rest = h.summary.message_id.strip_prefix(&format!("{run}."))?;
+                rest.split('@').next()?.parse().ok()
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let mut v = 0;
+    for turn in 1..=20u64 {
+        v += 1;
+        tell("put-draft", format!("{run}-put-{v}"), v - 1);
+        let after = Duration::from_millis(20 + 12 * turn);
+        if turn % 2 == 0 {
+            let _ = tokio::time::timeout(after, wishes::make_all(&vault, &creds, &cut_off)).await;
+        } else {
+            let cut = async {
+                tokio::time::sleep(after).await;
+                proxy.cut();
+            };
+            let _ = tokio::join!(wishes::make_all(&vault, &creds, &cut_off), cut);
+            proxy.restore();
+        }
+        // The one before stays until the new one is there.
+        let there = versions(&mut session, "Drafts").await;
+        assert!(
+            v == 1 || there.iter().any(|x| *x + 1 >= v),
+            "{v}: {there:?}"
+        );
+        if turn % 3 == 0 {
+            // Written on before the one that was cut off is made.
+            v += 1;
+            tell("put-draft", format!("{run}-put-{v}"), v - 1);
+        }
+        wishes::make_all(&vault, &creds, &straight).await.unwrap();
+        assert_eq!(versions(&mut session, "Drafts").await, vec![v]);
+    }
+    let trash = versions(&mut session, "Trash").await;
+    // The archive has none of them, though it has looked.
+    archive::pass(&vault, &creds, &straight).await.unwrap();
+    let kept = vault.search_archive(&format!("\"{run}\""), 50);
+    assert!(kept.unwrap().is_empty());
+    // He changes it elsewhere: another message under the same Message-ID. It stays when this one is over.
+    let other = letter(v).replace("Version", "Changed");
+    let drafts = crate::store::Flags {
+        draft: true,
+        ..Default::default()
+    };
+    assert_eq!(other.len(), letter(v).len());
+    imap::append(&mut session, "Drafts", other.as_bytes(), drafts)
+        .await
+        .unwrap();
+    tell("end-draft", format!("{run}-the-end"), v);
+    wishes::make_all(&vault, &creds, &straight).await.unwrap();
+    assert_eq!(versions(&mut session, "Drafts").await, vec![v]);
+    imap::select(&mut session, "Drafts").await.unwrap();
+    let left = imap::search(&mut session, &format!("SUBJECT \"{run}\""))
+        .await
+        .unwrap();
+    let raw = imap::body(&mut session, left[0]).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("Changed"));
+    assert_eq!(versions(&mut session, "Trash").await.len(), trash.len() + 1);
+    // Both are mail now: the one he changed, and the last of what he gave up, which is in Trash.
+    archive::pass(&vault, &creds, &straight).await.unwrap();
+    let kept = vault.search_archive(&format!("\"{run}\""), 50).unwrap();
+    assert_eq!(kept.len(), 2);
+    imap::logout(session).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

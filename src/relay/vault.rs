@@ -99,6 +99,7 @@ impl Vault {
             .and_then(|()| db.execute_batch(super::archive::SCHEMA))
             .and_then(|()| db.execute_batch(super::lists::SCHEMA))
             .and_then(|()| db.execute_batch(super::wishes::SCHEMA))
+            .and_then(|()| db.execute_batch(super::drafts::SCHEMA))
             .and_then(|()| super::lists::begin(&db))
             .and_then(|()| super::number::begin(&db))
             .with_context(|| format!("cannot set up {shown}"))?;

@@ -27,7 +27,7 @@ pub const WAIT_MOST: Duration = Duration::from_secs(50);
 const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
 /// The tables it is of, and when an update of a row is a change of what is shown.
-const TABLES: [(&str, &str); 6] = [
+const TABLES: [(&str, &str); 7] = [
     (
         "listed_folders",
         "OLD.shown IS NOT NEW.shown OR OLD.role IS NOT NEW.role OR OLD.selectable IS NOT NEW.selectable
@@ -43,6 +43,11 @@ const TABLES: [(&str, &str); 6] = [
     ("archive_details", "1"),
     ("wishes", "1"),
     ("changes", "1"),
+    (
+        "drafts",
+        "OLD.version IS NOT NEW.version OR OLD.ended IS NOT NEW.ended OR OLD.there IS NOT NEW.there
+         OR OLD.why IS NOT NEW.why",
+    ),
 ];
 
 /// Its row and its triggers, after every table is there.

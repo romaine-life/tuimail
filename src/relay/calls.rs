@@ -261,6 +261,8 @@ impl Reader {
             "complete" => complete(&db, &ask),
             "asks" => super::wishes::asks(&db, &ask.account, ask.to_make),
             "changes" => super::wishes::changes(&db, ask.most, ask.since, ask.id),
+            "drafts" => super::drafts::read(&db, &ask.account, None),
+            "draft" => super::drafts::read(&db, &ask.account, Some(&ask.key)),
             "deletes" => Ok(json!({ "deletes": [] })), // none is ever for good here
             _ => Err(No::Asked("there is no such call")),
         }

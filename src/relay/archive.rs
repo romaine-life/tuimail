@@ -363,7 +363,21 @@ pub(super) async fn folder(
     new.sort_unstable();
     for batch in new.chunks(BATCH) {
         for header in imap::headers(session, batch).await? {
-            let known = vault.archived_as(&header.summary.message_id, header.size)?;
+            // A letter being written is kept by itself (`drafts.rs`), not each version of it for good.
+            if vault.is_draft_version(
+                &id,
+                name,
+                (uidvalidity, header.uid),
+                (&header.summary.message_id, header.size),
+            )? {
+                continue;
+            }
+            // A draft changed elsewhere can keep its Message-ID and its size: its bytes say which one it is.
+            let known = if vault.is_draft(&id, name, &header.summary.message_id)? {
+                None
+            } else {
+                vault.archived_as(&header.summary.message_id, header.size)?
+            };
             let message = match known {
                 Some(message) => message,
                 None => {

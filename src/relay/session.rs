@@ -457,7 +457,14 @@ async fn call(
 ) -> Response {
     let changes = super::wishes::CALLS.contains(&name.as_str());
     let (audience, most) = if changes {
-        (super::token::CHANGE_AUDIENCE, super::wishes::MOST_ASKED)
+        (
+            super::token::CHANGE_AUDIENCE,
+            if name == "put-draft" {
+                super::drafts::MOST_ASKED
+            } else {
+                super::wishes::MOST_ASKED
+            },
+        )
     } else {
         (super::token::WINDOW_AUDIENCE, super::calls::MOST_ASKED)
     };
