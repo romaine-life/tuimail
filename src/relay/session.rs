@@ -117,6 +117,8 @@ pub struct Shared {
     vault: Option<Arc<Vault>>,
     /// The store open for reading alone, for the window's calls.
     pub reader: Option<Arc<Reader>>,
+    /// The number of its last change, for the same (`number.rs`).
+    pub numbers: Option<Arc<super::number::Numbers>>,
     /// The changing calls are answered (`--changes on`).
     pub changes: bool,
     /// Where snapshots for the backup are made, a moment each: the state folder.
@@ -173,6 +175,7 @@ impl Shared {
             accounts: served,
             snapshots: None,
             reader: None,
+            numbers: None,
             changes: false,
             vault,
             order,
@@ -238,6 +241,9 @@ pub async fn run(options: Options) -> Result<()> {
         &state.join(vault::FILE),
         &key,
     )?));
+    let numbers = super::number::Numbers::new(Vault::read_alone(&state.join(vault::FILE), &key)?)?;
+    let _numbering = super::number::keep(numbers.clone());
+    shared.numbers = Some(numbers);
     shared.changes = options.changes;
     let shared = Arc::new(shared);
     // Every account copied into the archive, for good (`archive.rs`).
@@ -279,6 +285,7 @@ pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
         .route(BACKUP, get(backup))
         .route("/archive/search", get(archive_search))
         .route("/archive/read", get(archive_read))
+        .route("/v1/here", get(here))
         .route("/v1/{call}", post(call))
         .with_state(shared);
     axum::serve(listener, app).await?;
@@ -389,6 +396,58 @@ async fn archive_read(State(shared): State<Arc<Shared>>, uri: Uri, headers: Head
 /// A snapshot of the store for the NAS's backup job: only with a token OpenBao signed for the
 /// NAS's device and audience `tuimail-backup`. Still encrypted with the store's key, which the
 /// NAS never has; made, checked whole, given out and removed.
+/// An answer to a window that isn't what it asked.
+fn say(status: StatusCode, why: &str) -> Response {
+    let json = serde_json::json!({ "error": why }).to_string();
+    (status, [(header::CONTENT_TYPE, "application/json")], json).into_response()
+}
+
+/// `/v1/here?after=N&wait=S`: the number of the store's last change, once it is another than N or S seconds are
+/// over; at once without them.
+async fn here(State(shared): State<Arc<Shared>>, uri: Uri, headers: HeaderMap) -> Response {
+    let good = match bearer(&headers) {
+        Some(token) => (shared.checker)
+            .check_for(token, super::token::WINDOW_AUDIENCE)
+            .await
+            .is_ok(),
+        None => false,
+    };
+    if !good {
+        logfile::warning("refused a call: its token isn't a PC's for it", None);
+        return say(StatusCode::UNAUTHORIZED, "token refused");
+    }
+    let Some(numbers) = shared.numbers.clone() else {
+        return say(StatusCode::NOT_FOUND, "no store");
+    };
+    let (mut after, mut wait) = (0, 0);
+    for pair in uri.query().unwrap_or_default().split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let into = match name {
+            "after" => &mut after,
+            "wait" => &mut wait,
+            _ => continue,
+        };
+        let Ok(value) = value.parse::<u64>() else {
+            return say(StatusCode::BAD_REQUEST, "after and wait are numbers");
+        };
+        *into = value;
+    }
+    match numbers.after(after, Duration::from_secs(wait)).await {
+        Ok(number) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            serde_json::json!({ "number": number }).to_string(),
+        )
+            .into_response(),
+        Err(e) => {
+            logfile::failed("reading the last change's number", None, &e);
+            say(StatusCode::INTERNAL_SERVER_ERROR, "the store can't be read")
+        }
+    }
+}
+
 /// What ix's mail window asks (`calls.rs`).
 async fn call(
     State(shared): State<Arc<Shared>>,
@@ -405,10 +464,6 @@ async fn call(
     let good = match bearer(&headers) {
         Some(token) => shared.checker.check_for(token, audience).await.is_ok(),
         None => false,
-    };
-    let say = |status: StatusCode, why: &str| {
-        let json = serde_json::json!({ "error": why }).to_string();
-        (status, [(header::CONTENT_TYPE, "application/json")], json).into_response()
     };
     if !good {
         logfile::warning("refused a call: its token isn't a PC's for it", None);
