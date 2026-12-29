@@ -15,6 +15,9 @@ cargo clippy --locked --all-targets -j 4 -- -D warnings
 cargo test --locked -j 4
 ```
 
+The session's tests want a PostgreSQL of their own at 127.0.0.1:5544 (or where `TUIMAIL_TEST_PG` says), whose user `postgres` may make
+databases: each test makes a schema in it. Never the home's.
+
 Keep local builds to four jobs (nelsonpc is a gaming PC), and never install a local
 build: releases come from CI. A PR runs pipeline-templates' rust suite: fmt, clippy and the
 tests on Windows; on Linux the tests with GreenMail on the job's own network, which runs
