@@ -214,7 +214,7 @@ static struct {
 } store_window = {.lock = PLATFORM_MUTEX_INIT};
 
 void tmail_window_service_set(struct lang_line service, bool (*on)(void)) {
-    const struct lang_line line = tmail_split_line(service, tmail_line(), false);
+    const struct lang_line line = tmail_split_line(service, tmail_line(), true);
     platform_mutex_lock(&store_window.lock);
     store_window.on = on;
     store_window.line = line;
