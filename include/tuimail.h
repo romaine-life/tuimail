@@ -607,6 +607,9 @@ int tmail_world_typed_run(const struct lang_app_run *run);
 // The line tuimail's calls of its database go over (gen/tuimail/calls.proto, tuimail_database.h), set as ix starts;
 // before that, each fails, saying so.
 void tmail_line_set(struct lang_line line);
+// A window opened while on says so reads and changes the mail over service, the cluster's tuimail, and sends over the line
+// above, as the job does (src/split.c). Once, as ix starts.
+void tmail_window_service_set(struct lang_line service, bool (*on)(void));
 // The one job that asks the mail servers for the whole house (src/fetch.h), told to ix/house's backend as ix starts: it
 // runs on one PC at a time, while the backend gives it to that one. IT IS OFF: src/here.c gives it no servers.
 STATUS enum status tmail_job_here(struct error *err);

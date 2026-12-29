@@ -9,6 +9,10 @@
 
 static const struct tmail_fetch_servers *const here_servers = &tmail_house_servers;
 
+// THE OTHER: true, and the job makes what is asked of the servers, sending above all, and fetches nothing. For when the
+// windows read the mail at the cluster's tuimail, and it changes it, but sending is still ix's.
+static const bool here_asked_alone = false;
+
 bool tmail_job_fetches(void) {
     return here_servers != nullptr;
 }
@@ -21,6 +25,7 @@ static bool holds(void *ctx, uint64_t *until_ms) {
 enum status tmail_job_here(struct error *err) {
     const struct tmail_fetch_options options = {
         .servers = here_servers,
+        .asked_alone = here_asked_alone,
         .may = holds,
     };
     // The process's: it is never let go.

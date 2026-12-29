@@ -1,6 +1,7 @@
 // tuimail's mail, asked: over its line, from any PC, by its named calls (gen/tuimail/calls.proto), of its database where
 // ix's backend keeps it (src/backend.c). An answer's rows are made what the app shows here, cleaned, a page at a time.
 #include "store.h"
+#include "split.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +207,28 @@ struct lang_line tmail_line(void) {
     return line;
 }
 
+static struct {
+    struct platform_mutex lock;
+    bool (*on)(void); // nullptr: never
+    struct lang_line line;
+} store_window = {.lock = PLATFORM_MUTEX_INIT};
+
+void tmail_window_service_set(struct lang_line service, bool (*on)(void)) {
+    const struct lang_line line = tmail_split_line(service, tmail_line());
+    platform_mutex_lock(&store_window.lock);
+    store_window.on = on;
+    store_window.line = line;
+    platform_mutex_unlock(&store_window.lock);
+}
+
+static struct lang_line store_window_line(void) {
+    platform_mutex_lock(&store_window.lock);
+    bool (*on)(void) = store_window.on;
+    const struct lang_line line = store_window.line;
+    platform_mutex_unlock(&store_window.lock);
+    return on != nullptr && on() ? line : tmail_line();
+}
+
 // How often a change that another got to first is asked again before it fails.
 #define STORE_TRIES 50U
 // What one ask carries at most: well inside one change.
@@ -299,7 +322,7 @@ static int64_t store_now(void) {
 }
 
 STATUS enum status tmail_store_open(struct tmail_store *s, struct tmail_err *err) {
-    s->line = tmail_line();
+    s->line = store_window_line();
     // Changes past their time are never shown.
     const struct tmail_rec_edit_changes_ask old = {.edit = tmail_rec_changes_edit_old,
                                                    .since = store_now() - TMAIL_KEEP_CHANGES_FOR};

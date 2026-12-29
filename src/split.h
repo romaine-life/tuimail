@@ -1,0 +1,10 @@
+// The line of a window whose mail is at the cluster's tuimail, while sending is ix's (split.c).
+#ifndef TMAIL_SPLIT_H
+#define TMAIL_SPLIT_H
+
+#include <language/line.h>
+
+// Kept for the process's life, as the lines it is of are.
+[[nodiscard]] struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix);
+
+#endif
