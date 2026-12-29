@@ -530,7 +530,7 @@ fn add_change(db: &Connection, asked: &Value) -> Result<Value, No> {
 
 /// `edit-changes`: that one was undone. All else of a change is kept here.
 fn edit_changes(db: &Connection, asked: &Value) -> Result<Value, No> {
-    if asked["edit"] != json!(3) && asked["edit"] != json!("CHANGES_EDIT_UNDONE") {
+    if asked["edit"] != json!("undone") {
         return Err(No::Asked("only that a change was undone is said here"));
     }
     db.execute(
@@ -1145,6 +1145,49 @@ mod tests {
         let back =
             json!({ "once": "7".repeat(16), "account": "a", "id": w.id, "taken_back": true });
         assert!(told(&vault, "set-asked", back).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The bytes ix's window sent in a try of 2026-12-29, for a move and its undo, as its generated code writes them.
+    #[test]
+    fn a_move_and_its_undo_are_taken_as_ixs_window_asks_them() {
+        let (vault, dir) = store("window");
+        let ask = |name: &str, once: u32, body: &str| {
+            let body = format!("{{\"once\":\"{once:0>32}\",{}", &body[1..]);
+            change(&vault, name, body.as_bytes()).unwrap_or_else(|_| panic!("{name}"))
+        };
+        let moved = ask(
+            "ask",
+            1,
+            r#"{"asked":{"account":"a","id":0,"at":1798556992,"pc":"pc","who":"Claude","kind":"move","folder":"INBOX","uidvalidity":7,"uids":[2],"to":"Trash","tag":"","on":false,"moved":[],"floor":0,"from":"","recipients":[],"message_id":"","draft":false,"draft_folder":"","draft_uidvalidity":0,"draft_uid":0,"state":"","why":"","query":"","link":"","begun":0,"subject":""},"before":[]}"#,
+        );
+        assert_eq!((&moved["refused"], listed(&vault).len()), (&json!(""), 2));
+        let kept = ask(
+            "add-change",
+            2,
+            &format!(
+                r#"{{"change":{{"id":0,"at":{0},"who":"Claude","kind":"move","tag":"","turned_on":false,"undone":false,"messages":[{{"account":"a","folder":"INBOX","uidvalidity":7,"uid":2,"message_id":"m2@example.com","had":false,"moved_to":"Trash","new_uid":0,"moved_uidvalidity":0,"moved_floor":0,"size":174}}]}},"now":{0}}}"#,
+                now()
+            ),
+        );
+        ask(
+            "edit-changes",
+            3,
+            &format!(
+                r#"{{"edit":"undone","account":"","folder":"","uidvalidity":0,"uids":[],"to":"","to_uidvalidity":0,"floor":0,"id":{},"since":0}}"#,
+                kept["id"]
+            ),
+        );
+        assert_eq!(
+            changes(&vault.db(), 5, 0, 0).ok().unwrap()["changes"][0]["undone"],
+            json!(true)
+        );
+        let back = ask(
+            "ask",
+            4,
+            r#"{"asked":{"account":"a","id":0,"at":1798556993,"pc":"pc","who":"Claude","kind":"move back","folder":"Trash","uidvalidity":9,"uids":[],"to":"INBOX","tag":"","on":false,"moved":[{"message_id":"m2@example.com","size":174}],"floor":2,"from":"","recipients":[],"message_id":"","draft":false,"draft_folder":"","draft_uidvalidity":0,"draft_uid":0,"state":"","why":"","query":"","link":"","begun":0,"subject":""},"before":[]}"#,
+        );
+        assert_eq!(back["refused"], json!(""));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

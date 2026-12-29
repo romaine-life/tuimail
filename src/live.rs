@@ -1232,7 +1232,7 @@ async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
         ask(
             "edit-changes",
             format!("{run}-undone-{i}"),
-            json!({"edit": 3, "id": change["id"]}),
+            json!({"edit": "undone", "id": change["id"]}),
         );
         ask(
             "ask",
