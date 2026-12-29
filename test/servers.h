@@ -691,7 +691,6 @@ static uint32_t servers_deliver(struct servers *s, const char *folder, str raw) 
     return uid;
 }
 
-
 static size_t servers_count(struct servers *s, const char *folder) {
     platform_mutex_lock(&s->mu);
     size_t n = servers_folder(s, str_from(folder))->len;
