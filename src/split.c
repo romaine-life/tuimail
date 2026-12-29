@@ -14,6 +14,7 @@
 #include "keys.h"
 #include "split.h"
 
+#include <base/codec.h>
 #include <platform/core.h>
 #include <platform/thread.h>
 #include <retry.h>
