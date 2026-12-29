@@ -382,7 +382,7 @@ struct trial_star {
 };
 
 STATUS static enum status trial_star_path(struct buf *out, struct error *err) {
-    if (tmail_data_dir(out, err) != status_ok) {
+    if (tmail_data_dir(out, err) != status_ok || platform_dir_create_all(buf_str(out), err) != status_ok) { // none where no mail was read yet
         return status_failed;
     }
     buf_put(out, STR("/trial.star"));
