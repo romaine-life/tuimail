@@ -883,6 +883,64 @@ mod backup_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Mail is changed by the changing calls' own token alone, which opens nothing else, and by
+    /// none while they are off.
+    #[tokio::test]
+    async fn only_its_own_token_changes_mail_and_opens_nothing_else() {
+        use crate::relay::token::{AUDIENCE, CHANGE_AUDIENCE, WINDOW_AUDIENCE};
+        for on in [false, true] {
+            let dir = std::env::temp_dir().join(format!("tuimail-c-{on}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = Key::from_hex(&"9a".repeat(32)).unwrap();
+            let path = dir.join("session.db");
+            let vault = Arc::new(Vault::open(&path, &key).unwrap());
+            let (checker, _) = checker("k1");
+            let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
+            shared.snapshots = Some(dir.clone());
+            shared.reader = Some(Reader::new(Vault::read_alone(&path, &key).unwrap()));
+            shared.changes = on;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(serve(listener, Arc::new(shared)));
+            let of = |audience: &str| token("k1", claims(audience, ISSUER, 300));
+            let ask = async |call: &str, token: Option<String>| {
+                let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let bearer =
+                    token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+                let request = format!(
+                    "POST /v1/{call} HTTP/1.1\r\nHost: localhost\r\n{bearer}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = Vec::new();
+                stream.read_to_end(&mut answer).await.unwrap();
+                crate::http::parse_response(&answer).unwrap().0
+            };
+            for call in crate::relay::wishes::CALLS {
+                assert_eq!(ask(call, None).await, 401, "{call}");
+                for other in [AUDIENCE, WINDOW_AUDIENCE, BACKUP_AUDIENCE, SEARCH_AUDIENCE] {
+                    assert_eq!(ask(call, Some(of(other))).await, 401, "{call} {other}");
+                }
+                let own = ask(call, Some(of(CHANGE_AUDIENCE))).await;
+                assert!(own != 401 && (own == 403) != on, "{call}: {own}");
+            }
+            let change = of(CHANGE_AUDIENCE);
+            assert_eq!(ask("accounts", Some(change.clone())).await, 401);
+            for path in [
+                "/v1/here",
+                "/relay",
+                "/backup",
+                "/archive/search?q=x",
+                "/archive/read?id=1",
+            ] {
+                assert_eq!(get_path(port, path, &change).await.0, 401, "{path}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A window's token reads by the calls alone, and no other token does.
     #[tokio::test]
     async fn each_token_opens_its_own_door_alone() {

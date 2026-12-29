@@ -30,8 +30,9 @@ use crate::{imap, logfile, mail, text};
 
 /// How often each account is copied.
 pub const PASS_EVERY: Duration = Duration::from_secs(15 * 60);
-/// The most bytes downloaded for an account in a (UTC) day.
-pub const DAY_BYTES: i64 = 2_000_000_000;
+/// The most bytes downloaded for an account in a (UTC) day. ix on the PCs downloads as much at most, and neither knows
+/// what the other took: together they stay under Gmail's 2,500 MB.
+pub const DAY_BYTES: i64 = 1_000_000_000;
 /// UIDs whose headers are asked for at once.
 const BATCH: usize = 200;
 /// The most results a search gives.
@@ -515,9 +516,9 @@ mod tests {
     fn downloads_stop_at_the_days_budget() {
         let (vault, dir) = vault();
         assert_eq!(vault.budget_left("a").unwrap(), DAY_BYTES);
-        vault.spend("a", 1_500_000_000).unwrap();
+        vault.spend("a", 500_000_000).unwrap();
         vault.spend("a", 400_000_000).unwrap();
-        assert_eq!(vault.budget_left("a").unwrap(), DAY_BYTES - 1_900_000_000);
+        assert_eq!(vault.budget_left("a").unwrap(), DAY_BYTES - 900_000_000);
         assert_eq!(vault.budget_left("b").unwrap(), DAY_BYTES);
         let _ = std::fs::remove_dir_all(dir);
     }
