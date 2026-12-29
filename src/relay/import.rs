@@ -230,11 +230,23 @@ fn rest(old: &rusqlite::Connection, new: &mut Connection) -> Result<()> {
         let columns: Vec<String> = tx
             .prepare(
                 "SELECT column_name::text FROM information_schema.columns
-                 WHERE table_name = ?1::text AND table_schema = current_schema() ORDER BY ordinal_position",
+                 WHERE table_name = ?1::text AND table_schema = current_schema() AND is_generated = 'NEVER' ORDER BY ordinal_position",
             )?
             .query_map(params![table], |r| r.get(0))?
             .collect::<super::db::Result<_>>()?;
-        ensure!(!columns.is_empty(), "{table} isn't here");
+        // An older night's copy hasn't all of them.
+        let theirs: Vec<String> = old
+            .prepare("SELECT name FROM pragma_table_info(?1)")?
+            .query_map([table], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if theirs.is_empty() {
+            counts.push(format!("{table} (none there yet)"));
+            continue;
+        }
+        let columns: Vec<String> = (columns.into_iter())
+            .filter(|c| theirs.contains(c))
+            .collect();
+        ensure!(!columns.is_empty(), "{table} isn't in both");
         let sealed = SEALED
             .iter()
             .find(|(t, _)| *t == table)
