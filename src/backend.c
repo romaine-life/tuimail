@@ -504,6 +504,13 @@ enum status tmail_rec_put_draft_on(struct house_node *node, struct lang_writing 
     return status_failed;
 }
 
+enum status tmail_rec_send_on(struct house_node *node, struct lang_writing *w, struct allocator *a, const struct tmail_rec_send_ask *in,
+                              struct tmail_rec_ask_answer *out, struct error *err) {
+    (void)node, (void)w, (void)a, (void)in, (void)out;
+    error_set(err, "a letter with its text is given to the cluster's tuimail alone");
+    return status_failed;
+}
+
 enum status tmail_rec_end_draft_on(struct house_node *node, struct lang_writing *w, struct allocator *a,
                                    const struct tmail_rec_end_draft_ask *in, struct tmail_rec_end_draft_answer *out,
                                    struct error *err) {

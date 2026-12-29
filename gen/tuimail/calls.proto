@@ -114,6 +114,11 @@ service Mail {
   rpc Ask(AskAsk) returns (AskAnswer) {
     option (changes) = true;
   }
+  // A letter to be sent, or put in a folder, with its text, or a list's one click: done once by the cluster's tuimail, and
+  // answered by it alone. asked has the id the window gave it, a new one each time he asks.
+  rpc Send(SendAsk) returns (AskAnswer) {
+    option (changes) = true;
+  }
   // What was asked has begun, waits again, failed, or is made: then it goes, and what follows from it is asked.
   rpc SetAsked(SetAskedAsk) returns (SetAskedAnswer) {
     option (changes) = true;
@@ -602,6 +607,12 @@ message AskedBefore {
   string account = 1;
   uint32 id = 2;
   bool draft = 3; // to be put in Drafts, not sent
+}
+
+message SendAsk {
+  Asked asked = 1;
+  repeated AskedBefore before = 2; // as in AskAsk
+  bytes raw = 3;                   // empty for one click
 }
 
 message AskAnswer {

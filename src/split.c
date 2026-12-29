@@ -1,10 +1,11 @@
-// The window's line while its mail is at the cluster's tuimail and sending is still ix's: one line, made of the service's
+// The window's line while its mail is at the cluster's tuimail and ix still has the mail too: one line, made of the service's
 // (ix/outside's outside_line_mail) and ix's own. Each call goes to the one that has what it is about.
 //
 //   the service   the lists, the messages, the archive, the tags, the changes to undo; and what is asked of mail there is:
-//                 read, star, answered, a tag, a move, a move back; and the letter being written
-//   ix            what is sent, put in a folder or unsubscribed from, with its text (the folder TMAIL_ASKED_FOLDER), the
-//                 words looked for at a server, a look asked for, and whatever else changes ix's own records
+//                 read, star, answered, a tag, a move, a move back; the letter being written; and what is sent, put in a
+//                 folder or unsubscribed from, with its text
+//   ix            what of those it was asked before (its numbers say so), a look asked for, and whatever else changes ix's
+//                 own records
 //   both          what waits (Asks) and how the accounts are found (Accounts): one answer made of the two
 //   nobody        what a window notes in ix's own lists as it changes mail: a row gone, a count, a preview. The service does that
 //                 itself, and ix's lists stay as its servers have them, for the way back
@@ -24,13 +25,23 @@
 
 #include "tuimail/calls.h"
 
-#define SPLIT_FIRST 2'000'000'000U
+#define SPLIT_FIRST TMAIL_SPLIT_FIRST
 
 enum split_to : uint8_t { split_to_ix, split_to_service, split_to_both, split_to_nobody, split_to_neither };
 
 struct split {
     struct lang_line service, ix;
+    bool sends; // the service does
 };
+
+// The number of what waits at the service, by the key of its text; 0 where that is ix's, or no such key.
+static uint32_t split_text_there(str key) {
+    const size_t digits = 10; // as tmail_key_put has a UID
+    uint64_t id = 0;
+    return str_find(key, STR(":" TMAIL_ASKED_FOLDER)) < key.len && decimal_parse_u64(str_slice(key, key.len - digits, digits), UINT32_MAX, &id) && id >= SPLIT_FIRST
+               ? (uint32_t)(id - SPLIT_FIRST)
+               : 0;
+}
 
 static bool split_waiting_folder(str folder) { return str_eq(folder, STR(TMAIL_ASKED_FOLDER)); }
 
@@ -83,12 +94,13 @@ static enum split_to split_where(const struct lang_call *call, const void *in) {
         waiting = split_waiting_folder(((const struct tmail_rec_uids_ask *)in)->folder);
     } else if (str_eq(name, tmail_rec_body_read_call.name)) {
         const str key = ((const struct tmail_rec_body_read_ask *)in)->key;
-        waiting = str_find(key, STR(":" TMAIL_ASKED_FOLDER)) < key.len;
+        waiting = str_find(key, STR(":" TMAIL_ASKED_FOLDER)) < key.len && split_text_there(key) == 0;
     } else {
         const struct lang_call *const at_service[] = {&tmail_rec_folders_call, &tmail_rec_count_call, &tmail_rec_tags_call,
                                                       &tmail_rec_search_archive_call, &tmail_rec_complete_call, &tmail_rec_changes_call,
                                                       &tmail_rec_deletes_call, &tmail_rec_add_change_call, &tmail_rec_put_draft_call,
-                                                      &tmail_rec_end_draft_call, &tmail_rec_draft_call, &tmail_rec_search_text_call};
+                                                      &tmail_rec_end_draft_call, &tmail_rec_draft_call, &tmail_rec_search_text_call,
+                                                      &tmail_rec_send_call};
         waiting = true;
         for (size_t i = 0; i < sizeof at_service / sizeof at_service[0]; i++) {
             waiting = waiting && !str_eq(name, at_service[i]->name);
@@ -188,8 +200,44 @@ STATUS static enum status split_here(void *backend, const struct lang_call *call
         set.id -= SPLIT_FIRST;
         in = &set;
     }
+    struct tmail_rec_body_read_ask text;
+    struct buf key;
+    buf_init(&key, a);
+    if (to == split_to_service && str_eq(call->name, tmail_rec_body_read_call.name)) {
+        text = *(const struct tmail_rec_body_read_ask *)in;
+        const uint32_t id = split_text_there(text.key);
+        if (id != 0) {
+            buf_put(&key, str_slice(text.key, 0, text.key.len - 10));
+            buf_format(&key, "%010u", (unsigned)id);
+            text.key = buf_str(&key);
+            in = &text;
+        }
+    }
+    struct tmail_rec_send_ask send;
+    struct tmail_rec_asked letter;
+    const bool sends = to == split_to_service && str_eq(call->name, tmail_rec_send_call.name);
+    if (sends) {
+        const struct tmail_rec_send_ask *asked = in;
+        send = (struct tmail_rec_send_ask){.raw = asked->raw};
+        if (asked->asked != nullptr) {
+            letter = *asked->asked;
+            letter.id -= SPLIT_FIRST;
+            send.asked = &letter;
+        }
+        send.before = asked->before;
+        send.before.items = ALLOC(a, struct tmail_rec_asked_before, asked->before.len + 1);
+        for (size_t i = 0; i < asked->before.len; i++) {
+            send.before.items[i] = asked->before.items[i];
+            send.before.items[i].id -= SPLIT_FIRST;
+        }
+        in = &send;
+    }
     const enum status st = lang_line_ask(to == split_to_service ? &s->service : &s->ix, call, a, in, out, &mine, stale, err);
-    if (st == status_ok && to == split_to_service && str_eq(call->name, tmail_rec_ask_call.name)) {
+    if (sends) {
+        ALLOC_DROP(a, send.before.items, send.before.len + 1);
+    }
+    buf_drop(&key);
+    if (st == status_ok && (sends || (to == split_to_service && str_eq(call->name, tmail_rec_ask_call.name)))) {
         struct tmail_rec_ask_answer *got = out;
         got->id += got->refused.len == 0 ? SPLIT_FIRST : 0;
     }
@@ -315,10 +363,12 @@ STATUS static enum status split_follow(void *backend, str follow, struct retry_s
     return st;
 }
 
-struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix) {
+struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix, bool sends) {
     struct split *s = ALLOC(alloc_process(), struct split, 1); // the process's: lines are never let go
-    *s = (struct split){.service = service, .ix = ix};
+    *s = (struct split){.service = service, .ix = ix, .sends = sends};
     return (struct lang_line){.here = split_here, .follow_here = split_follow, .backend = s};
 }
 
 bool tmail_split_is(const struct lang_line *line) { return line->here == split_here; }
+
+bool tmail_split_sends(const struct lang_line *line) { return tmail_split_is(line) && ((const struct split *)line->backend)->sends; }
