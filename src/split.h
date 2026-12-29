@@ -7,6 +7,9 @@
 // Kept for the process's life, as the lines it is of are.
 [[nodiscard]] struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix);
 
+// Whether line is one of those.
+bool tmail_split_is(const struct lang_line *line);
+
 // Whether s's mail is at the cluster's tuimail (store.c).
 struct tmail_store;
 bool tmail_store_at_service(const struct tmail_store *s);
