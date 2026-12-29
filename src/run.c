@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 
 #include "language.h"
+#include "language/settings_in_force.h"
 #include "platform/core.h"
 #include "platform/file.h"
 #include "platform/thread.h"
@@ -107,6 +108,10 @@ static void run_begin(struct tmail_app *app) {
     tmail_app_follow(app);
 }
 
+static void run_settings_changed(void *events) {
+    tmail_app_post(events, run_event_new(tmail_app_settings));
+}
+
 STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t, struct error *err) {
     app->home_begin = run_begin;
     if (!app->away && app->accounts.len > 0) { // else it begins with them (app_home.c)
@@ -179,7 +184,10 @@ enum status tmail_run(struct tmail_app *app, struct error *err) {
         tui_escape_backend_drop(&backend);
         return status_failed;
     }
+    struct lang_settings_watch watch = {.name = "tuimail", .told = run_settings_changed, .ctx = app->events};
+    lang_settings_watch(&watch);
     enum status s = run_loop(app, &terminal, err);
+    lang_settings_unwatch(&watch);
     // The title from before tuimail's.
     (void)tui_terminal_title(&terminal, STR(""), &why);
     app->terminal = nullptr;

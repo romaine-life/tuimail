@@ -152,9 +152,10 @@ message Settings {
   reserved 10, 11; // how often the window asked the mail servers, and for how much at first
   uint32 sidebar_width = 12 [(default) = 28];  // 16 to 50
   string downloads = 13 [(default) = ""];      // a full path; else the Downloads folder
-  bool agents = 14 [(default) = true];
-  bool confirm_agents = 15 [(default) = true];
-  uint64 agent_changes_per_hour = 16 [(default) = 300]; // 1 to 100,000
+  // What agents may do is this PC's alone to say: the house's settings service, which any PC may change, has none of the three.
+  bool agents = 14 [(default) = true, (on_this_pc) = true];
+  bool confirm_agents = 15 [(default) = true, (on_this_pc) = true];
+  uint64 agent_changes_per_hour = 16 [(default) = 300, (on_this_pc) = true]; // 1 to 100,000
 }
 
 message Save {
