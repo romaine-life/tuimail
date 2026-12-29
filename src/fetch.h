@@ -52,6 +52,9 @@ struct tmail_fetch_options {
     // nullptr: IT IS OFF and reaches no server. What an ix that did fetch left asked is then said not to be done, and its
     // accounts take nothing more, so none of it is made by itself when a later one fetches again.
     const struct tmail_fetch_servers *servers;
+    // Only what is asked is made, sending above all, and no mail is fetched: neither looked for nor kept in the archive,
+    // which the cluster's tuimail does then. The folders there are come still, as a letter's copy goes to one of them.
+    bool asked_alone;
     const struct lang_line *line;              // nullptr: the one tmail_line_set gave
     // Whether this PC may still ask the servers (house_backend_pc_holds), asked before each change made there.
     bool (*may)(void *ctx, uint64_t *until_ms);

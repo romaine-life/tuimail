@@ -69,6 +69,7 @@ struct job {
 };
 static struct job jobs[2];
 static uint64_t job_again_ms = 100; // after a failure
+static bool job_asked_alone;        // the job fetches nothing
 static uint64_t job_day_most;       // what may come in a day; 0: as in the house
 static struct tmail_endpoint job_lists = {.host = {"127.0.0.1", 9}, .security = tmail_security_none};
 
@@ -89,6 +90,7 @@ static void job_begins(struct job *j, const struct lang_line *line, const struct
     // Looked at again only when told: what comes within a test is what it was told of.
     j->f = tmail_fetch_new(&(struct tmail_fetch_options){
         .servers = servers,
+        .asked_alone = job_asked_alone,
         .line = &j->line,
         .may = job_may,
         .may_ctx = j,
@@ -618,6 +620,45 @@ TEST(what_is_asked_on_one_pc_is_made_by_the_one_that_fetches) {
     CHECK_EQ(servers_count(s, "My drafts"), 1U);
     CHECK(job_ends(&jobs[0]));
 
+    servers_free(s);
+    pcs_end(t);
+}
+
+// As it is to be while the cluster's tuimail has the mail and sending is still ix's.
+TEST(a_job_that_fetches_nothing_still_sends_a_letter_once_and_puts_its_copy_in_sent) {
+    struct lang_trio *t = pcs_begin(97);
+    struct servers *s = servers_new();
+    struct made_up ports = {s->imap_port, s->smtp_port};
+    const struct tmail_fetch_servers servers = {
+        .accounts = made_up_accounts, .credentials = made_up_credentials, .ctx = &ports};
+    const struct lang_line line = pcs_store(&pcs[0]).line;
+    (void)servers_deliver(s, "INBOX", letter(1, ""));
+    str to[] = {STR("ann@example.org")};
+    struct tmail_rec_asked send = {.kind = STR("send"),
+                                   .folder = STR("INBOX"),
+                                   .uidvalidity = 100,
+                                   .uids = one_uid(1),
+                                   .to = STR("Sent"),
+                                   .from = STR(ME),
+                                   .recipients = {to, 1},
+                                   .message_id = STR("letter-20@example.org")};
+    job_asked_alone = true;
+    job_begins(&jobs[0], &line, &servers);
+    const uint32_t id = asks_with(1, send, letter(20, ""));
+    COMES(made(1, id) && servers_count(s, "Sent") == 1);
+    COMES(servers_look(s, "INBOX", 1).answered);
+    // One a job had begun is looked for in Sent, and not sent again.
+    CHECK(job_ends(&jobs[0]));
+    send.state = STR("begun");
+    const uint32_t begun = asks_with(1, send, letter(20, ""));
+    job_begins(&jobs[0], &line, &servers);
+    COMES(made(1, begun));
+    CHECK(job_ends(&jobs[0]));
+    job_asked_alone = false;
+    CHECK_EQ(atomic_load(&s->taken), 1);
+    CHECK_EQ(servers_count(s, "Sent"), 1U);
+    CHECK_EQ(atomic_load(&s->bodies) + atomic_load(&s->idles), 0);
+    CHECK_EQ(row(1, "INBOX", 1).uid, 0U);
     servers_free(s);
     pcs_end(t);
 }

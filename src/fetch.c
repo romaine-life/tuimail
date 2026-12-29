@@ -431,7 +431,7 @@ STATUS static enum status account_up(struct tmail_fetch_account *a) {
     // It may have been a long while: the folders are read again, and what is asked.
     a->folders_at = 0;
     a->asked_at = 0;
-    if (a->im.caps.idle && !a->waits) {
+    if (a->im.caps.idle && !a->waits && !a->run->o.asked_alone) {
         a->waits = thread_start(account_inbox, a, "mail inbox");
     }
     return status_ok;
@@ -530,6 +530,9 @@ static enum tmail_fetch_end account_step(struct tmail_fetch_account *a, uint64_t
         return account_folders(a);
     }
     *until = sooner(a->folders_at, a->asked_at);
+    if (a->run->o.asked_alone) {
+        return tmail_fetch_idle;
+    }
     for (size_t i = 0; i < a->folders.len; i++) {
         struct tmail_fetch_folder *f = &a->folders.items[i];
         if (f->quick_at <= now || f->full_at <= now) {
