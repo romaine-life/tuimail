@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 /// ix's folder of an account's archive, which no server has. A message's UID there is its id here.
 pub const ARCHIVE: &str = "Archive \u{b7} kept";
 /// The biggest question.
+/// Where ix keeps the text of what waits to be sent (its keys.h's TMAIL_ASKED_FOLDER).
+const ASKED: &str = "Asked · waiting";
 pub const MOST_ASKED: usize = 64 << 10;
 /// A page of messages is at most so many, and about so many bytes.
 const PAGE: usize = 500;
@@ -647,6 +649,8 @@ fn body_read(db: &Connection, ask: &Ask) -> Result<Value, No> {
     let (account, folder, uid) = of_key(&ask.key).ok_or(No::Asked("not a message's key"))?;
     let id: Option<i64> = if folder == ARCHIVE {
         (!places(db, account, i64::from(uid))?.is_empty()).then_some(i64::from(uid))
+    } else if folder == ASKED {
+        None
     } else {
         db.query_row(
             "SELECT message FROM listed WHERE account = ?1 AND folder = ?2 AND uid = ?3",
@@ -661,6 +665,7 @@ fn body_read(db: &Connection, ask: &Ask) -> Result<Value, No> {
             params![id],
             |r| r.get(0),
         )?),
+        None if folder == ASKED => super::letters::raw_of(db, account, uid)?,
         None if folder != ARCHIVE && uid >= super::drafts::FIRST => {
             super::drafts::raw_of(db, account, uid)?
         }

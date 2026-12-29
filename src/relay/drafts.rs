@@ -434,7 +434,7 @@ impl Vault {
             .map(|d| u64::try_from(d.due - now()).unwrap_or(0)))
     }
 
-    fn folder_for(&self, account: &str, role: &str) -> Result<Option<String>> {
+    pub(super) fn folder_for(&self, account: &str, role: &str) -> Result<Option<String>> {
         Ok(self
             .db()
             .query_row(

@@ -1394,3 +1394,172 @@ async fn live_a_draft_is_one_message_however_often_it_is_cut_off() {
     imap::logout(session).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sending server that is cut off, or says no, at every step of a letter; what it takes it puts in Sent, as
+/// Gmail does. `took` has the subject of each it took.
+async fn poor_post(
+    listener: tokio::net::TcpListener,
+    way: Arc<std::sync::atomic::AtomicUsize>,
+    took: Arc<Mutex<Vec<String>>>,
+    creds: Credentials,
+    incoming: net::Endpoint,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (took, creds, incoming) = (took.clone(), creds.clone(), incoming.clone());
+        let way = way.load(std::sync::atomic::Ordering::Relaxed);
+        tokio::spawn(async move {
+            if way == 1 {
+                return;
+            }
+            let mut stream = BufReader::new(stream);
+            let _ = stream.write_all(b"220 post\r\n").await;
+            let (mut data, mut raw) = (false, String::new());
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return; // given no end, it sends nothing
+                }
+                let answer: &str = if data && line == ".\r\n" {
+                    data = false;
+                    match way {
+                        4 => return,
+                        5 => "451 not now\r\n",
+                        6 => "554 no\r\n",
+                        _ => {
+                            assert!(!raw.to_lowercase().contains("\nbcc:"));
+                            let subject = raw.split("Subject: ").nth(1).unwrap();
+                            let subject = subject.lines().next().unwrap().to_string();
+                            let (mut session, _) =
+                                worker::imap_login(&creds, &incoming).await.unwrap();
+                            imap::append(&mut session, "Sent", raw.as_bytes(), Flags::default())
+                                .await
+                                .unwrap();
+                            took.lock().unwrap().push(subject);
+                            if way == 3 {
+                                return;
+                            }
+                            "250 taken\r\n"
+                        }
+                    }
+                } else if data {
+                    raw.push_str(&line);
+                    if way == 2 {
+                        return;
+                    }
+                    continue;
+                } else if line.starts_with("DATA") {
+                    data = true;
+                    "354 go on\r\n"
+                } else if line.starts_with("RCPT") && way == 7 {
+                    "550 nobody here\r\n"
+                } else {
+                    "250 ok\r\n"
+                };
+                if stream.write_all(answer.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// Letters to be sent, their line or the program cut at every step: the server never has two of one, one that is
+/// said to be sent it has, and one that it can't have been given is never said to be.
+#[tokio::test]
+#[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
+async fn live_a_letter_is_sent_once_however_often_it_is_cut_off() {
+    use crate::relay::{archive, letters, vault, wishes};
+    use base64::Engine;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _turn = SERVER.lock().await;
+    let dir = std::env::temp_dir().join(format!("tuimail-live-letters-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = vault::Key::from_hex(&"9a".repeat(32)).unwrap();
+    let mut vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut sender = account("bob", Protocol::Imap);
+    sender.smtp_host = "127.0.0.1".into();
+    sender.smtp_port = Some(listener.local_addr().unwrap().port());
+    sender.smtp_security = Security::None;
+    let tls = net::tls_config(sender.certificate.as_deref()).unwrap();
+    let ends = Endpoints::of(&sender, tls);
+    let creds = Credentials::new(Arc::new(sender.clone()), false);
+    creds.set(Secret::new("secret")).await;
+    let (mut session, _) = worker::imap_login(&creds, &ends.incoming).await.unwrap();
+    let _ = imap::create(&mut session, "Sent").await;
+    archive::pass(&vault, &creds, &ends).await.unwrap();
+    let (way, took) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let _post = tokio::spawn(poor_post(
+        listener,
+        way.clone(),
+        took.clone(),
+        creds.clone(),
+        ends.incoming.clone(),
+    ));
+    let run = unique("ferry");
+    let ways = 9; // the last: the program ends at some moment, and begins again
+    let all = ways * 6;
+    for i in 0..all {
+        let id = letters::FIRST + 1 + i as i64;
+        let raw = format!(
+            "From: Bob <bob@example.com>\r\nTo: ann@example.com\r\nBcc: eve@example.com\r\nSubject: {run}.{i}\r\nMessage-ID: <{run}.{i}@example.com>\r\n\r\nHi.\r\n"
+        );
+        let body = json!({"once": format!("{run}-{i}-sent"), "asked": {"id": id, "account": sender.id(),
+            "at": chrono::Utc::now().timestamp(), "kind": "send", "from": "bob@example.com",
+            "recipients": ["ann@example.com", "eve@example.com"], "message_id": format!("{run}.{i}@example.com")},
+            "raw": base64::engine::general_purpose::STANDARD.encode(raw)})
+        .to_string();
+        let ask = |vault: &vault::Vault| {
+            let got = wishes::change(vault, "send", body.as_bytes()).ok().unwrap();
+            assert_eq!(got["refused"], json!(""));
+        };
+        ask(&vault);
+        way.store(i % ways, Ordering::Relaxed);
+        let after = if i % ways == 8 {
+            Duration::from_millis(1 + 45 * (i / ways) as u64)
+        } else {
+            Duration::from_secs(20)
+        };
+        let _ = tokio::time::timeout(after, letters::see_to_next(&vault, &creds, &ends)).await;
+        if i % ways == 8 {
+            drop(vault);
+            tokio::time::sleep(Duration::from_millis(1000)).await; // what the server was given, it goes on with
+            vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+        }
+        ask(&vault); // he heard no answer, and asks again
+        way.store(0, Ordering::Relaxed);
+        while (vault.letters_after(700).iter()).any(|(_, s, _)| s == "waiting" || s == "begun") {
+            letters::see_to_next(&vault, &creds, &ends).await.unwrap();
+        }
+    }
+    let took = took.lock().unwrap().clone();
+    let (mut made, mut failed, mut unsure) = (0, 0, 0);
+    for (id, state, may) in vault.letters_after(0) {
+        let i = id - letters::FIRST - 1;
+        let times = (took.iter())
+            .filter(|s| **s == format!("{run}.{i}"))
+            .count();
+        match (state.as_str(), may) {
+            ("made", _) => assert_eq!(times, 1, "{i}"),
+            ("failed", may) => {
+                assert_eq!(times, 0, "{i}");
+                *(if may { &mut unsure } else { &mut failed }) += 1;
+            }
+            other => panic!("{i}: {other:?}"),
+        }
+        made += usize::from(state == "made");
+    }
+    println!("{all} letters: {made} sent, {failed} refused, {unsure} not known");
+    // Those a server took the end of without a word, and those it said no to.
+    assert_eq!(failed, 2 * all / ways);
+    assert!(unsure >= all / ways && unsure <= 2 * all / ways);
+    imap::logout(session).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

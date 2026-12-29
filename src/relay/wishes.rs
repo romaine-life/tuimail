@@ -82,13 +82,14 @@ CREATE TABLE IF NOT EXISTS once_answers (
 ";
 
 /// The changing calls.
-pub const CALLS: [&str; 6] = [
+pub const CALLS: [&str; 7] = [
     "ask",
     "set-asked",
     "add-change",
     "edit-changes",
     "put-draft",
     "end-draft",
+    "send",
 ];
 /// The biggest question of theirs: a change can name thousands of messages.
 pub const MOST_ASKED: usize = 4 << 20;
@@ -329,7 +330,7 @@ fn refused(why: &str) -> Value {
 
 /// `ask`: a wish kept and shown. Kind "look" is none: the folder is only looked at now, as ix itself put a
 /// letter in it.
-fn ask(db: &Connection, asked: &Value) -> Result<Value, No> {
+pub(super) fn ask(db: &Connection, asked: &Value) -> Result<Value, No> {
     let mut a: Asked = serde_json::from_value(asked["asked"].clone())
         .map_err(|_| No::Asked("what is asked isn't given right"))?;
     if a.kind == "look" {
@@ -445,6 +446,9 @@ fn set_asked(db: &Connection, asked: &Value) -> Result<Value, No> {
     );
     if !(given_up || taken_back) {
         return Err(No::Asked("only giving up and taking back are done here"));
+    }
+    if let Some(done) = super::letters::set_asked(db, asked)? {
+        return Ok(done);
     }
     let found = db
         .query_row(
@@ -596,6 +600,7 @@ pub fn change(vault: &Vault, name: &str, body: &[u8]) -> Result<Value, No> {
             "edit-changes" => edit_changes(&tx, &asked)?,
             "put-draft" => super::drafts::put(&tx, &asked)?,
             "end-draft" => super::drafts::end(&tx, &asked)?,
+            "send" => super::letters::send(&tx, &asked)?,
             _ => return Err(No::Asked("there is no such call")),
         };
         tx.execute(
@@ -612,14 +617,19 @@ pub fn change(vault: &Vault, name: &str, body: &[u8]) -> Result<Value, No> {
         )?;
         tx.commit()?;
         let account = match name {
-            "ask" => &asked["asked"]["account"],
+            "ask" | "send" => &asked["asked"]["account"],
             "put-draft" | "end-draft" => &asked["account"],
             _ => return Ok(answer),
         };
         let account = account.as_str().unwrap_or_default();
         (account.to_string(), answer)
     };
-    vault.turns(&account.0).wake.notify_one();
+    let turns = vault.turns(&account.0);
+    if name == "send" {
+        turns.post.notify_one();
+    } else {
+        turns.wake.notify_one();
+    }
     Ok(account.1)
 }
 
@@ -647,6 +657,7 @@ pub(super) fn asks(db: &Connection, account: &str, to_make: bool) -> Result<Valu
         .collect::<rusqlite::Result<_>>()?;
     let more = asked.len() > MOST;
     asked.truncate(MOST);
+    asked.extend(super::letters::listed(db, account, to_make)?);
     Ok(json!({ "asked": asked, "deletes": [], "more": more }))
 }
 

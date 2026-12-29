@@ -15,6 +15,7 @@ pub mod ask;
 pub mod calls;
 pub mod client;
 pub mod drafts;
+pub mod letters;
 pub mod lists;
 pub mod number;
 pub mod pc;

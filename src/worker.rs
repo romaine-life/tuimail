@@ -1179,6 +1179,38 @@ pub async fn send(
     result
 }
 
+/// [`send`], with `ends` asked before the message's end is given ([`smtp::Smtp::send_ending`]).
+pub async fn send_ending(
+    creds: &Credentials,
+    endpoint: &Endpoint,
+    from: &str,
+    to: &[String],
+    raw: &[u8],
+    ends: &(dyn Fn() -> Result<bool> + Sync),
+) -> Result<()> {
+    let secret = creds.get().await?;
+    let account = creds.account();
+    let result = smtp::send_ending(
+        endpoint,
+        account.smtp_username(),
+        secret.expose(),
+        account.auth,
+        from,
+        to,
+        raw,
+        ends,
+    )
+    .await;
+    if let Err(e) = &result
+        && e.chain()
+            .any(|c| c.downcast_ref::<smtp::Refused>().is_some())
+        && account.smtp_username() == account.username()
+    {
+        creds.refused(&secret).await;
+    }
+    result
+}
+
 async fn try_send(
     creds: &Credentials,
     endpoint: Endpoint,

@@ -222,6 +222,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Smtp<S> {
 
     /// Sends `message` (CRLF lines) from `from` to `to`.
     pub async fn send_mail(&mut self, from: &str, to: &[String], message: &[u8]) -> Result<()> {
+        self.send_ending(from, to, message, &|| Ok(true)).await
+    }
+
+    /// The same, `ends` asked just before the message's end is given, which alone makes the server send it:
+    /// false, or an error, and it isn't given.
+    pub async fn send_ending(
+        &mut self,
+        from: &str,
+        to: &[String],
+        message: &[u8],
+        ends: &(dyn Fn() -> Result<bool> + Sync),
+    ) -> Result<()> {
         for addr in std::iter::once(from).chain(to.iter().map(String::as_str)) {
             if !account::valid_address(addr) {
                 bail!("{} isn't an email address", text::one_line(addr, 80));
@@ -255,13 +267,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Smtp<S> {
         }
         self.command("DATA", &[354], "DATA").await?;
         let data = dot_stuffed(message);
-        let stream = self.stream.get_mut();
-        tokio::time::timeout(DATA_TIMEOUT, async {
-            stream.write_all(&data).await?;
-            stream.flush().await
-        })
-        .await
-        .map_err(|_| Class::Timeout.with("sending took too long"))??;
+        let (message, end) = data.split_at(data.len() - b".\r\n".len());
+        for (i, part) in [message, end].into_iter().enumerate() {
+            if i == 1 && !ends()? {
+                bail!("it was taken back");
+            }
+            let stream = self.stream.get_mut();
+            tokio::time::timeout(DATA_TIMEOUT, async {
+                stream.write_all(part).await?;
+                stream.flush().await
+            })
+            .await
+            .map_err(|_| Class::Timeout.with("sending took too long"))??;
+        }
         let reply = self.reply_within(DATA_TIMEOUT).await?;
         if reply.code != 250 {
             bail!(Class::Smtp(reply.code).with(format!(
@@ -343,6 +361,24 @@ async fn open(endpoint: &Endpoint, user: &str, secret: &str, auth: Auth) -> Resu
 /// Logs in and out, to check an account's settings.
 pub async fn check(endpoint: &Endpoint, user: &str, secret: &str, auth: Auth) -> Result<()> {
     open(endpoint, user, secret, auth).await?.quit().await
+}
+
+/// [`send`], with `ends` ([`Smtp::send_ending`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_ending(
+    endpoint: &Endpoint,
+    user: &str,
+    secret: &str,
+    auth: Auth,
+    from: &str,
+    to: &[String],
+    message: &[u8],
+    ends: &(dyn Fn() -> Result<bool> + Sync),
+) -> Result<()> {
+    let mut smtp = open(endpoint, user, secret, auth).await?;
+    smtp.send_ending(from, to, message, ends).await?;
+    let _ = smtp.quit().await;
+    Ok(())
 }
 
 /// Connects, encrypts, logs in, sends `message` from `from` to every

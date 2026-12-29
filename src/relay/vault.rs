@@ -83,6 +83,14 @@ pub(super) struct Turns {
     pub(super) turn: tokio::sync::Mutex<()>,
     /// A wish was asked.
     pub(super) wake: tokio::sync::Notify,
+    /// A letter was (`letters.rs`).
+    pub(super) post: tokio::sync::Notify,
+}
+
+/// SQLCipher sets itself up as the first connection is opened, and one opened meanwhile finds it not ready.
+fn first_alone() {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| drop(Connection::open_in_memory()));
 }
 
 impl Vault {
@@ -91,15 +99,19 @@ impl Vault {
     pub fn open(path: &Path, key: &Key) -> Result<Self> {
         let shown = config::shown(path);
         let flags = rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        first_alone();
         let db = Connection::open_with_flags(path, flags)
             .with_context(|| format!("cannot open {shown}"))?;
         Self::key(&db, key).with_context(|| format!("cannot open {shown}"))?;
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;")?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;",
+        )?;
         db.execute_batch(SCHEMA)
             .and_then(|()| db.execute_batch(super::archive::SCHEMA))
             .and_then(|()| db.execute_batch(super::lists::SCHEMA))
             .and_then(|()| db.execute_batch(super::wishes::SCHEMA))
             .and_then(|()| db.execute_batch(super::drafts::SCHEMA))
+            .and_then(|()| db.execute_batch(super::letters::SCHEMA))
             .and_then(|()| super::drafts::begin(&db))
             .and_then(|()| super::lists::begin(&db))
             .and_then(|()| super::number::begin(&db))
@@ -119,6 +131,7 @@ impl Vault {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        first_alone();
         let db = Connection::open_with_flags(path, flags)
             .with_context(|| format!("cannot open {shown}"))?;
         Self::key(&db, key).with_context(|| format!("cannot open {shown}"))?;

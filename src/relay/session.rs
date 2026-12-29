@@ -45,6 +45,8 @@ pub struct Options {
     pub accounts: PathBuf,
     /// Mail is changed by the calls too (`wishes.rs`): not without `--changes on`.
     pub changes: bool,
+    /// And letters sent (`letters.rs`): not without `--sends on`, beside `--changes on`.
+    pub sends: bool,
     /// The mail servers are watched, so that what changes there is listed at once (`watch.rs`): not without `--watch`.
     pub watch: Watch,
 }
@@ -66,11 +68,11 @@ impl Watch {
 
 impl Options {
     pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --state FOLDER \
-                             --key-file FILE --accounts FILE [--changes on|off] [--watch on|off|NUMBER] (or --self-test)";
+                             --key-file FILE --accounts FILE [--changes on|off] [--sends on|off] [--watch on|off|NUMBER] (or --self-test)";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let (mut listen, mut state, mut key_file, mut accounts) = (None, None, None, None);
-        let (mut changes, mut watch) = (false, Watch::Off);
+        let (mut changes, mut sends, mut watch) = (false, false, Watch::Off);
         let on = |name: &str, value: &str| match value {
             "on" => Ok(true),
             "off" => Ok(false),
@@ -94,6 +96,7 @@ impl Options {
                 "--key-file" => key_file = Some(PathBuf::from(value)),
                 "--accounts" => accounts = Some(PathBuf::from(value)),
                 "--changes" => changes = on("--changes", &value)?,
+                "--sends" => sends = on("--sends", &value)?,
                 "--watch" => {
                     watch = match value.as_str() {
                         "on" => Watch::All,
@@ -119,6 +122,7 @@ impl Options {
             key_file: key_file.with_context(|| missing("--key-file"))?,
             accounts: accounts.with_context(|| missing("--accounts"))?,
             changes,
+            sends,
             watch,
         })
     }
@@ -151,6 +155,8 @@ pub struct Shared {
     pub numbers: Option<Arc<super::number::Numbers>>,
     /// The changing calls are answered (`--changes on`).
     pub changes: bool,
+    /// And `send` (`--sends on`).
+    pub sends: bool,
     /// How the watching of each account stands; none where nothing is to be watched.
     watching: Option<Vec<Arc<super::watch::Stands>>>,
     /// Where snapshots for the backup are made, a moment each: the state folder.
@@ -209,6 +215,7 @@ impl Shared {
             reader: None,
             numbers: None,
             changes: false,
+            sends: false,
             watching: None,
             vault,
             order,
@@ -278,6 +285,7 @@ pub async fn run(options: Options) -> Result<()> {
     let _numbering = super::number::keep(numbers.clone());
     shared.numbers = Some(numbers);
     shared.changes = options.changes;
+    shared.sends = options.changes && options.sends;
     // The mail servers looked at as soon as something changes there (`watch.rs`).
     let mut stand = Vec::new();
     let _watching: Vec<_> = shared
@@ -316,6 +324,18 @@ pub async fn run(options: Options) -> Result<()> {
         .filter(|_| options.changes)
         .map(|served| {
             super::wishes::keep(
+                vault.clone(),
+                served.creds.clone(),
+                served.endpoints.clone(),
+            )
+        })
+        .collect();
+    let _sending: Vec<_> = shared
+        .accounts
+        .values()
+        .filter(|_| shared.sends)
+        .map(|served| {
+            super::letters::keep(
                 vault.clone(),
                 served.creds.clone(),
                 served.endpoints.clone(),
@@ -529,10 +549,10 @@ async fn call(
     let (audience, most) = if changes {
         (
             super::token::CHANGE_AUDIENCE,
-            if name == "put-draft" {
-                super::drafts::MOST_ASKED
-            } else {
-                super::wishes::MOST_ASKED
+            match name.as_str() {
+                "put-draft" => super::drafts::MOST_ASKED,
+                "send" => super::letters::MOST_ASKED,
+                _ => super::wishes::MOST_ASKED,
             },
         )
     } else {
@@ -545,6 +565,9 @@ async fn call(
     if !good {
         logfile::warning("refused a call: its token isn't a PC's for it", None);
         return say(StatusCode::UNAUTHORIZED, "token refused");
+    }
+    if name == "send" && !shared.sends {
+        return say(StatusCode::FORBIDDEN, "nothing is sent here");
     }
     if changes && !shared.changes {
         return say(StatusCode::FORBIDDEN, "mail isn't changed here");
@@ -970,6 +993,7 @@ mod backup_tests {
             shared.snapshots = Some(dir.clone());
             shared.reader = Some(Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]));
             shared.changes = on;
+            shared.sends = on;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             tokio::spawn(serve(listener, Arc::new(shared)));
