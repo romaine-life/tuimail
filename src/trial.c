@@ -584,7 +584,11 @@ static bool trial_made(struct tmail_app *app, void *ctx) {
     case trial_is_read: is = m.flags.seen; break;
     case trial_is_unread: is = !m.flags.seen; break;
     case trial_is_tagged: is = m.flags.tags.len > 0; break;
-    default: is = m.flags.tags.len == 0; break;
+    case trial_is_not_tagged: is = m.flags.tags.len == 0; break;
+    case trial_is_gone:
+    case trial_is_there:
+    case trial_drafts:
+    case trial_no_drafts: break; // answered above
     }
     tmail_message_drop(&m);
     return is;
