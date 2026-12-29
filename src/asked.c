@@ -155,7 +155,7 @@ void tmail_app_follow_end(struct tmail_app *app) {
 
 // ---- asking
 
-// A letter with its text, or a list's one click, given to the cluster's tuimail under a number of its own from here: never one
+// A letter with its text, given to the cluster's tuimail under a number of its own from here: never one
 // that was given before, so what is asked again is known by the numbers in before.
 STATUS static enum status asks_give(const struct lang_line *line, struct allocator *a, struct tmail_rec_asked *r, const struct tmail_rec_asked_before_list *before,
                                     str raw, struct tmail_rec_ask_answer *got, struct error *err) {
@@ -180,10 +180,8 @@ static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r,
     alloc_arena_init(&arena, alloc_heap());
     struct tmail_rec_ask_answer got = {};
     struct error e;
-    const bool there = str_eq(r->kind, STR("unsubscribe")) && tmail_split_sends(&app->store.line);
-    bool ok = there ? asks_give(&app->store.line, &arena.allocator, r, &(struct tmail_rec_asked_before_list){}, (str){}, &got, &e) == status_ok
-                    : tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
-                             &(struct tmail_rec_ask_ask){.asked = r}, &got, &e) == status_ok;
+    bool ok = tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
+                                   &(struct tmail_rec_ask_ask){.asked = r}, &got, &e) == status_ok;
     const bool refused = got.refused.len > 0;
     *id = got.id;
     if (!ok) {
@@ -631,7 +629,8 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
     }
     struct error e;
     // Where he asked for it before with no answer, there it is asked again: the other place can't know whether it went.
-    const bool there = tmail_split_sends(&j->store.line) && (p->tried.len == 0 || p->tried.items[0].id >= TMAIL_SPLIT_FIRST);
+    // An unsubscribe is an agent's, and an agent sends nothing through the cluster's: that stays with ix, inside his limits.
+    const bool there = p->kind != tmail_app_put_unsubscribe && tmail_split_sends(&j->store.line) && (p->tried.len == 0 || p->tried.items[0].id >= TMAIL_SPLIT_FIRST);
     if (!there && p->tried.len > 0 && p->tried.items[0].id >= TMAIL_SPLIT_FIRST) {
         p->refused = true;
         tmail_fail(err, TMAIL_CLASS(store), "it was given to the cluster's tuimail before, which may have sent it: look in Sent first");
