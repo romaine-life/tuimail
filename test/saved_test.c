@@ -83,6 +83,8 @@ static void the_kit(void) {
                                                    .agents = false, .has_agents = true,
                                                    .confirm_agents = false, .has_confirm_agents = true,
                                                    .agent_changes_per_hour = 50, .has_agent_changes_per_hour = true};
+    static struct tmail_saved_letter letters[] = {
+        {.account = STR("a1"), .key = STR("0123456789abcdef0123456789abcdef"), .version = 3, .over = true}};
     struct tmail_saved_save one = {.place = &folder,
                              .agents = &agents,
                              .sign_in = &sign_in,
@@ -96,7 +98,8 @@ static void the_kit(void) {
                              .marked = {.items = marked, .len = 1},
                              .reader = &reader,
                              .composer = &composer,
-                             .settings = &settings};
+                             .settings = &settings,
+                             .letters = {.items = letters, .len = 1}};
     struct tmail_saved_save two = {.place = &everything};
     struct tmail_saved_save none = {0};
     const void *samples[] = {&one, &two, &none};
