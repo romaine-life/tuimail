@@ -1,6 +1,7 @@
 // Keys (app.rs: on_terminal_events, on_key and each focus's keys, the prompt, the picker and the
 // questions), the sidebar's rows, and the folders' names and order.
 #include "app.h"
+#include "split.h"
 
 #include "base/utf8.h"
 
@@ -473,9 +474,11 @@ void tmail_app_run_search(struct tmail_app *app, str query) {
     app->has_search = true;
     app->selected = 0;
     app->list_scroll = 0;
-    tmail_app_reload(app);
     app->focus = tmail_focus_list;
-    tmail_app_search_server(app);
+    if (!tmail_store_at_service(&app->store)) {
+        tmail_app_reload(app);
+    }
+    tmail_app_search_server(app); // at the service it reads the list, once
 }
 
 static void prompt_enter(struct tmail_app *app) {

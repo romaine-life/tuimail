@@ -17,6 +17,9 @@ STATUS enum status tmail_line_ask_until(const struct lang_line *line, struct ret
                                         struct error *err);
 
 // The same of the store's line, for no longer than its stop or its limit lets it.
+// The UIDs of the folder's messages whose whole text has query's words, the newest first: of a store at the service.
+STATUS enum status tmail_store_search_text(struct tmail_store *s, str account, str folder, str query, struct tmail_u32s *out,
+                                           struct allocator *a, struct tmail_err *err);
 STATUS enum status tmail_store_line_ask(struct tmail_store *s, const struct lang_call *call, struct allocator *a,
                                         const void *in, void *out, struct error *err);
 

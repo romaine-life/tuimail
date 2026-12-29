@@ -2,8 +2,8 @@
 // the window's own code (app.c, ui.c, asked.c), given keys by this file and drawn into cells nobody sees, for a PC nobody sits at. A window that
 // somebody opens there meanwhile has its mail where it always has.
 //
-// Over his mail it opens letters that are here, searches, and goes back and forth between the cluster's tuimail and ix; it marks nothing read. Once in
-// a trial it asks for a star, which the service is to refuse, and looks that none came of it. Over the made-up service (ix.mail_trial_made_up), with
+// Over his mail it opens letters that are here, searches, and goes back and forth between the cluster's tuimail and ix; it marks nothing read. Once on a
+// PC, however often a trial is set there, it asks for a star, which the service is to refuse, and looks that none came of it. Over the made-up service (ix.mail_trial_made_up), with
 // a made-up mailbox behind it and changes on, it changes mail and undoes it, and writes a letter: nothing of that reaches ix's own database.
 //
 // ix.log gets counts and times alone, and what the window says of the star. It goes with the comparison (compare.c), when the windows are over.
@@ -187,7 +187,7 @@ static void trial_closes(struct tmail_app *app) {
 
 // Added up in a round, for the line in ix.log.
 struct trial_look {
-    uint64_t open_ms, folder_ms, letter_ms, search_ms; // the longest of each
+    uint64_t open_ms, folder_ms, whole_ms, letter_ms, search_ms; // the longest of each; whole: with the rows past the first
     size_t accounts, folders, rows, letters, unread_now, attachments, attachment_bytes, attachments_differ, found, archive_found;
     uint32_t rows_print; // of which messages the inbox lists
     size_t failed;
@@ -212,6 +212,11 @@ static bool trial_all_connected(struct tmail_app *app, void *ctx) {
         }
     }
     return true;
+}
+
+static bool trial_whole(struct tmail_app *app, void *ctx) {
+    (void)ctx;
+    return !app->list_part;
 }
 
 // The letter under the cursor opened as Enter does, and its attachments held against those of ix's copy.
@@ -310,6 +315,9 @@ static void trial_reads(struct trial *t, struct tmail_app *app, struct trial_loo
             trial_most(&l->folder_ms, platform_timer_ms() - began);
             l->folders++;
             l->failed += app->list_failed;
+            (void)trial_turns(t, app, trial_whole, nullptr, trial_wait_ms);
+            trial_most(&l->whole_ms, platform_timer_ms() - began);
+            l->failed += app->list_part;
         }
     }
 
@@ -319,7 +327,7 @@ static void trial_reads(struct trial *t, struct tmail_app *app, struct trial_loo
         struct tmail_messages found = {};
         struct tmail_err err;
         const uint64_t began = platform_timer_ms();
-        if (tmail_app_list_read(&app->store, buf_str(&app->accounts.items[i].id), nullptr, &query, &found, app->a, &err) == status_ok) {
+        if (tmail_app_list_read(&app->store, buf_str(&app->accounts.items[i].id), nullptr, &query, TMAIL_MAX_LISTED, &found, alloc_heap(), &err) == status_ok) {
             l->found += found.len;
         } else {
             l->failed++;
@@ -339,6 +347,82 @@ static void trial_reads(struct trial *t, struct tmail_app *app, struct trial_loo
 
 static void trial_say(const char *message, str where, const struct buf *counts) {
     platform_log_fields(logline_level_info, str_from(message), (struct platform_log_field[]){{STR("where"), where, true}, {STR("counts"), buf_str(counts), true}}, 2);
+}
+
+// What a search found of an account is held against what the other place finds: the rows that one alone has, and why, in counts.
+static bool trial_same(const struct tmail_message *a, const struct tmail_message *b) {
+    return a->uid == b->uid && str_eq(buf_str(&a->folder), buf_str(&b->folder));
+}
+
+static bool trial_holds(const struct buf *text) {
+    struct buf low;
+    buf_init(&low, alloc_heap());
+    for (size_t i = 0; i < text->len; i++) {
+        const char c = text->ptr[i];
+        buf_put_byte(&low, (uint8_t)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+    }
+    const bool is = str_find(buf_str(&low), STR(TRIAL_WORD)) < low.len;
+    buf_drop(&low);
+    return is;
+}
+
+static void trial_only(const struct trial *t, str account, const struct tmail_messages *has, const struct tmail_messages *other, bool at_service, struct buf *said) {
+    size_t alone = 0, not_there = 0, by_preview = 0, by_header = 0, other_preview = 0;
+    struct tmail_store store = {.line = at_service ? tmail_line() : t->his.to};
+    for (size_t i = 0; i < has->len; i++) {
+        const struct tmail_message *m = &has->items[i];
+        bool both = false;
+        for (size_t k = 0; k < other->len && !both; k++) {
+            both = trial_same(m, &other->items[k]);
+        }
+        if (both) {
+            continue;
+        }
+        alone++;
+        const struct tmail_summary *s = &m->summary;
+        const bool header = trial_holds(&s->subject) || trial_holds(&s->from.name) || trial_holds(&s->from.addr) || trial_holds(&s->to) || trial_holds(&s->cc);
+        by_header += header;
+        by_preview += !header && trial_holds(&m->preview);
+        struct tmail_message there;
+        bool found = false;
+        struct tmail_err err;
+        if (tmail_store_message(&store, account, buf_str(&m->folder), m->uid, &there, &found, alloc_heap(), &err) != status_ok || !found) {
+            not_there++;
+            continue;
+        }
+        other_preview += !str_eq(buf_str(&there.preview), buf_str(&m->preview));
+        tmail_message_drop(&there);
+    }
+    buf_format(said, "; %s alone %zu: the word in a header %zu, in the preview alone %zu; at the other place not there %zu, with another preview %zu",
+               at_service ? "the service" : "ix", alone, by_header, by_preview, not_there, other_preview);
+}
+
+static void trial_differ(const struct trial *t, const struct tmail_app *app) {
+    const str query = STR(TRIAL_WORD);
+    for (size_t i = 0; i < app->accounts.len; i++) {
+        const str id = buf_str(&app->accounts.items[i].id);
+        struct tmail_store places[2] = {{.line = t->his.to}, {.line = tmail_line()}};
+        struct tmail_messages found[2] = {};
+        struct tmail_err err;
+        bool read = true;
+        for (size_t k = 0; k < 2; k++) {
+            read = tmail_app_list_read(&places[k], id, nullptr, &query, TMAIL_MAX_LISTED, &found[k], alloc_heap(), &err) == status_ok && read;
+        }
+        struct buf said;
+        buf_init(&said, alloc_heap());
+        buf_format(&said, "account %zu: the service %zu, ix %zu", i + 1, found[0].len, found[1].len);
+        if (read) {
+            trial_only(t, id, &found[0], &found[1], true, &said);
+            trial_only(t, id, &found[1], &found[0], false, &said);
+        } else {
+            buf_put(&said, STR("; not both could be read"));
+        }
+        trial_say("tuimail: what a search found at one place alone", STR("both"), &said);
+        buf_drop(&said);
+        for (size_t k = 0; k < 2; k++) {
+            tmail_messages_drop(&found[k]);
+        }
+    }
 }
 
 static void trial_failed(str where, const struct error *err) {
@@ -365,15 +449,15 @@ static void trial_window(struct trial *t, const struct lang_line *line, str wher
     buf_init(&said, alloc_heap());
     buf_format(&said,
                "round %u, accounts %zu, open %llu ms, inbox rows %zu print %08x, letters %zu in %llu ms at most, not readable %zu, attachments %zu of %zu bytes, "
-               "unlike ix's %zu, folders %zu in %llu ms at most, found %zu in %llu ms at most, in the archive %zu, failed %zu",
+               "unlike ix's %zu, folders %zu in %llu ms at most, whole in %llu ms, found %zu in %llu ms at most, in the archive %zu, failed %zu",
                t->round, l.accounts, (unsigned long long)l.open_ms, l.rows, l.rows_print, l.letters, (unsigned long long)l.letter_ms, l.unread_now, l.attachments,
-               l.attachment_bytes, l.attachments_differ, l.folders, (unsigned long long)l.folder_ms, l.found, (unsigned long long)l.search_ms, l.archive_found,
+               l.attachment_bytes, l.attachments_differ, l.folders, (unsigned long long)l.folder_ms, (unsigned long long)l.whole_ms, l.found, (unsigned long long)l.search_ms, l.archive_found,
                l.failed);
     trial_say("tuimail: the trial's window read the mail", where, &said);
     buf_drop(&said);
 }
 
-// ---- the star that is to be refused, once a trial
+// ---- the star that is to be refused, once
 
 // Kept in tuimail's folder, so a restart of ix asks for none again: the trial's end, the account's place, the UID and the folder, in words.
 struct trial_star {
@@ -503,7 +587,7 @@ static bool trial_searched(struct tmail_app *app, void *ctx) {
 static void trial_once(struct trial *t, uint64_t until) {
     struct trial_star was = {};
     buf_init(&was.folder, alloc_heap());
-    const bool done = trial_star_recall(&was) && was.until == until;
+    const bool done = trial_star_recall(&was); // whatever trial that was in
     struct tmail_limit *limit = tmail_limit_new();
     struct error err;
     struct tmail_app *app = trial_opens(&t->his_split, false, limit, &err);
@@ -531,6 +615,7 @@ static void trial_once(struct trial *t, uint64_t until) {
                    (unsigned long long)(ms == UINT64_MAX ? trial_wait_ms : ms));
         tmail_app_search_end(app);
         tmail_app_reload(app);
+        trial_differ(t, app);
         buf_format(&said, "; the list after it %s", app->items.len == rows ? "as before" : "another");
         trial_say("tuimail: the trial's window searched", STR("the cluster's tuimail"), &said);
         buf_drop(&said);
@@ -566,7 +651,7 @@ static uint32_t trial_total(struct tmail_app *app, enum tmail_folder_role role) 
 static bool trial_made(struct tmail_app *app, void *ctx) {
     const struct trial_step *s = ctx;
     if (s->what == trial_drafts || s->what == trial_no_drafts) {
-        // The service has it as it is now, or knows that it is over. It lists none that is still written in Drafts: that is looked at in the mailbox.
+        // The service has it as it is now, or knows that it is over.
         const struct tmail_app_writing *w = &app->writing;
         return !w->busy && (s->what == trial_no_drafts ? w->len == 0 : w->len == 1 && w->letters[0].version > s->uid);
     }
@@ -687,6 +772,111 @@ static void trial_changes(struct trial *t, struct tmail_app *app, struct buf *sa
     buf_drop(&folder);
 }
 
+// ---- one letter in two windows
+
+static bool trial_given(struct tmail_app *app, void *ctx) {
+    const struct tmail_app_writing *w = &app->writing;
+    const uint32_t *past = ctx;
+    return !w->busy && w->len == 1 && w->letters[0].takes[0] == '\0' && w->letters[0].version > *past;
+}
+
+static bool trial_writes(struct tmail_app *app, void *ctx) {
+    (void)ctx;
+    return app->composer != nullptr;
+}
+
+static bool trial_listed(struct tmail_app *app, void *ctx) {
+    (void)ctx;
+    return app->items.len == 1 && app->items.items[0].message.uid >= TMAIL_LETTER_FIRST;
+}
+
+// How many letters are open at the service, and in how many of them the words stand.
+static size_t trial_open_with(struct trial *t, struct tmail_app *app, const char *words, size_t *with) {
+    const struct tmail_folder *drafts = tmail_app_folder_for(&app->accounts.items[0], tmail_folder_drafts);
+    struct tmail_store store = {.line = t->made_up.to};
+    struct tmail_messages all = {};
+    struct tmail_err why;
+    size_t open = 0;
+    *with = 0;
+    if (drafts != nullptr && tmail_store_messages(&store, STR(TRIAL_ACCOUNT), buf_str(&drafts->name), trial_rows, &all, alloc_heap(), &why) == status_ok) {
+        for (size_t i = 0; i < all.len; i++) {
+            struct alloc_arena arena;
+            alloc_arena_init(&arena, alloc_heap());
+            struct tmail_rec_draft_answer got = {};
+            struct error err;
+            if (tmail_line_ask(&t->made_up.to, &tmail_rec_draft_call, &arena.allocator, &(struct tmail_rec_draft_ask){.account = STR(TRIAL_ACCOUNT), .uid = all.items[i].uid},
+                               &got, &err) == status_ok && got.drafts.len == 1) {
+                open++;
+                *with += str_find(got.drafts.items[0].raw, str_from(words)) < got.drafts.items[0].raw.len;
+            }
+            alloc_arena_finish(&arena);
+        }
+    }
+    tmail_messages_drop(&all);
+    return open;
+}
+
+// One writes, the other finds it in Drafts and writes on, then the first does too: neither loses a word.
+static void trial_two(struct trial *t, struct tmail_app *one, struct tmail_app *two, struct buf *said) {
+    uint32_t past = 0;
+    size_t with = 0, open = 0;
+    if (trial_turns(t, one, trial_all_connected, nullptr, trial_wait_ms) == UINT64_MAX || trial_turns(t, two, trial_all_connected, nullptr, trial_wait_ms) == UINT64_MAX) {
+        buf_put(said, STR("the mail can't be reached"));
+        return;
+    }
+    const struct tmail_folder *drafts = tmail_app_folder_for(&two->accounts.items[0], tmail_folder_drafts);
+    if (drafts == nullptr) {
+        buf_put(said, STR("no Drafts"));
+        return;
+    }
+    struct tmail_app_place place = {.account = 0};
+    buf_init(&place.folder, two->a);
+    buf_put(&place.folder, buf_str(&drafts->name));
+    tmail_app_open_place(two, &place);
+    buf_format(said, "Drafts has %zu; ", two->items.len);
+    tmail_app_compose_new(one);
+    one->composer->field = tmail_field_body;
+    tmail_composer_paste(one->composer, STR("The boat is at pier 1."), nullptr);
+    const uint64_t given = trial_turns(t, one, trial_given, &past, trial_wait_ms);
+    const uint64_t shown = trial_turns(t, two, trial_listed, nullptr, trial_wait_ms);
+    buf_format(said, "given %s, shown in the other window %s after %llu ms; ", given == UINT64_MAX ? "no" : "yes", shown == UINT64_MAX ? "no" : "yes", (unsigned long long)shown);
+    if (given == UINT64_MAX || shown == UINT64_MAX) {
+        return;
+    }
+    // Opened and closed again: it is the first window's still.
+    two->selected = 0;
+    tmail_app_open_selected(two, true);
+    bool opened = trial_turns(t, two, trial_writes, nullptr, trial_wait_ms) != UINT64_MAX;
+    tmail_app_on_composer_key(two, tui_key_new((struct tui_key_code){.key = tui_key_esc}, 0));
+    (void)trial_turns(t, two, trial_no, nullptr, 3000);
+    open = trial_open_with(t, two, "pier 1.", &with);
+    buf_format(said, "opened there %s and closed: %zu open, %zu with its words; ", opened ? "yes" : "no", open, with);
+    tmail_app_open_selected(two, true);
+    opened = trial_turns(t, two, trial_writes, nullptr, trial_wait_ms) != UINT64_MAX;
+    if (!opened) {
+        return;
+    }
+    two->composer->field = tmail_field_body;
+    tmail_composer_paste(two->composer, STR("Two was here."), nullptr);
+    past = one->writing.letters[0].version;
+    const bool taken = trial_turns(t, two, trial_given, &past, trial_wait_ms) != UINT64_MAX;
+    open = trial_open_with(t, two, "Two was here.", &with);
+    buf_format(said, "written on there %s: %zu open, %zu with those words; ", taken ? "yes" : "no", open, with);
+    tmail_composer_paste(one->composer, STR(" One was here."), nullptr);
+    past = 0;
+    (void)trial_turns(t, one, trial_no, nullptr, 8000); // the refusal, then its own letter
+    open = trial_open_with(t, one, "One was here.", &with);
+    size_t with_two = 0;
+    (void)trial_open_with(t, one, "Two was here.", &with_two);
+    buf_format(said, "then in the first: %zu open, %zu with the first's words, %zu with the second's; ", open, with, with_two);
+    tmail_app_composer_close(one);
+    tmail_app_composer_close(two);
+    (void)trial_turns(t, one, trial_no, nullptr, 8000);
+    (void)trial_turns(t, two, trial_no, nullptr, 8000);
+    open = trial_open_with(t, one, "pier", &with);
+    buf_format(said, "both given up: %zu open", open);
+}
+
 static void trial_made_up(struct trial *t) {
     struct tmail_limit *limit = tmail_limit_new();
     struct error err;
@@ -698,6 +888,15 @@ static void trial_made_up(struct trial *t) {
         buf_init(&said, alloc_heap());
         trial_changes(t, app, &said);
         trial_say("tuimail: the trial's window changed made-up mail", STR("the made-up service"), &said);
+        buf_clear(&said);
+        struct tmail_limit *other = tmail_limit_new();
+        struct tmail_app *two = trial_opens(&t->made_up_split, true, other, &err);
+        if (two != nullptr) {
+            trial_two(t, app, two, &said);
+            trial_say("tuimail: one letter in two of the trial's windows", STR("the made-up service"), &said);
+            trial_closes(two);
+        }
+        tmail_limit_free(other);
         buf_drop(&said);
         trial_closes(app);
     }

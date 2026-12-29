@@ -10,6 +10,10 @@
 // else has the key, so one there that is newer is this window's own, whose answer was lost: it goes on from that. A letter
 // that the service takes no more gets another key, so what stands there stays, beside this one.
 //
+// A letter begun in another window stands in Drafts there too. Opened here it stays that window's until something is written:
+// then the service gives it over to a key of this window's, all at once (takes), and the other one's next version becomes a
+// letter of its own. So of two that write in one letter neither loses a word. Closed as it was opened, it is let be.
+//
 // One job at a time asks. The next version waits two seconds, and longer the bigger the letter is.
 #include "app.h"
 #include "split.h"
@@ -29,7 +33,7 @@ struct tmail_app_give {
     uint64_t job;
     struct lang_line line;
     uint32_t id; // the letter's here
-    char key[33];
+    char key[TMAIL_LETTER_KEY], takes[TMAIL_LETTER_KEY];
     uint32_t over;                       // the version it is made from
     bool end;                            // it is over; else draft is given
     const struct tmail_account *account; // the app's, which stands as long as it does
@@ -72,7 +76,7 @@ STATUS static enum status writing_ask(struct tmail_app_give *g, struct allocator
     if (g->end) {
         struct tmail_rec_end_draft_answer got = {};
         const enum status st = tmail_line_ask(&g->line, &tmail_rec_end_draft_call, a,
-                              &(struct tmail_rec_end_draft_ask){.account = account, .key = key, .over = g->over}, &got, err);
+                              &(struct tmail_rec_end_draft_ask){.account = account, .key = g->takes[0] != '\0' ? str_from(g->takes) : key, .over = g->over}, &got, err);
         g->version = got.version;
         g->refused = got.refused.len > 0;
         return st;
@@ -92,7 +96,7 @@ STATUS static enum status writing_ask(struct tmail_app_give *g, struct allocator
     g->size = built.raw.len;
     struct tmail_rec_put_draft_answer got = {};
     const struct tmail_rec_put_draft_ask ask = {
-        .account = account, .key = key, .over = g->over, .raw = buf_str(&built.raw), .pc = buf_str(&pc)};
+        .account = account, .key = key, .over = g->over, .raw = buf_str(&built.raw), .pc = buf_str(&pc), .takes = str_from(g->takes)};
     const enum status st = tmail_line_ask(&g->line, &tmail_rec_put_draft_call, a, &ask, &got, err);
     g->version = got.version;
     g->refused = got.refused.len > 0;
@@ -131,17 +135,53 @@ static void writing_forget(struct tmail_app_writing *w, struct tmail_app_letter 
     *l = w->letters[--w->len];
 }
 
-uint32_t tmail_app_writing_add(struct tmail_app *app, str account, str key, uint32_t version, bool over) {
+uint32_t tmail_app_writing_add(struct tmail_app *app, str account, const struct tmail_app_letter *is) {
     struct tmail_app_writing *w = &app->writing;
-    if (w->len == TMAIL_LETTERS || key.len != sizeof w->letters[0].key - 1) {
+    if (w->len == TMAIL_LETTERS || str_from(is->key).len != sizeof is->key - 1) {
         return 0;
     }
     struct tmail_app_letter *l = &w->letters[w->len++];
-    *l = (struct tmail_app_letter){.id = ++w->last, .version = version, .over = over};
-    memcpy(l->key, key.ptr, key.len);
+    *l = *is;
+    l->id = ++w->last;
     buf_init(&l->account, app->a);
     buf_put(&l->account, account);
     return l->id;
+}
+
+bool tmail_letter_key(char out[static TMAIL_LETTER_KEY], str key) {
+    memset(out, 0, TMAIL_LETTER_KEY);
+    for (size_t i = 0; i < key.len && i < TMAIL_LETTER_KEY - 1; i++) {
+        out[i] = key.ptr[i];
+    }
+    return key.len < TMAIL_LETTER_KEY;
+}
+
+// A letter of the composer's under a key of its own.
+static struct tmail_app_letter *writing_new(struct tmail_app *app, struct tmail_app_letter *is) {
+    struct tmail_composer *c = app->composer;
+    struct buf key;
+    buf_init(&key, app->a);
+    struct error err;
+    c->letter = 0;
+    if (tmail_random_hex(&key, &err) == status_ok && tmail_letter_key(is->key, buf_str(&key))) {
+        c->letter = tmail_app_writing_add(app, buf_str(&app->accounts.items[c->account].id), is);
+    }
+    buf_drop(&key);
+    return writing_letter(&app->writing, c->letter);
+}
+
+void tmail_app_writing_open(struct tmail_app *app, str key, uint32_t version) {
+    struct tmail_app_letter is = {.version = version, .elsewhere = true};
+    if (tmail_letter_key(is.takes, key)) {
+        (void)writing_new(app, &is); // without a place it becomes a letter of its own, and that one stays
+    }
+}
+
+void tmail_app_writing_leave(struct tmail_app *app) {
+    struct tmail_app_letter *l = app->composer == nullptr ? nullptr : writing_letter(&app->writing, app->composer->letter);
+    if (l != nullptr && l->elsewhere) {
+        writing_forget(&app->writing, l);
+    }
 }
 
 static void writing_start(struct tmail_app *app, const struct tmail_app_letter *l, struct tmail_app_give *g) {
@@ -150,6 +190,7 @@ static void writing_start(struct tmail_app *app, const struct tmail_app_letter *
     g->line = app->store.line;
     g->id = l->id;
     memcpy(g->key, l->key, sizeof g->key);
+    memcpy(g->takes, l->takes, sizeof g->takes);
     g->over = l->version;
     buf_init(&g->account_id, alloc_heap());
     buf_put(&g->account_id, buf_str(&l->account));
@@ -194,7 +235,7 @@ void tmail_app_writing_turn(struct tmail_app *app) {
         return;
     }
     struct tmail_app_letter *l = writing_letter(w, c->letter);
-    if (l == nullptr && !tmail_composer_changed(c)) {
+    if ((l == nullptr || l->takes[0] != '\0') && !tmail_composer_changed(c)) {
         return; // nothing is written yet
     }
     struct tmail_draft draft;
@@ -206,14 +247,7 @@ void tmail_app_writing_turn(struct tmail_app *app) {
         return;
     }
     if (l == nullptr) {
-        struct buf key;
-        buf_init(&key, app->a);
-        struct error err;
-        if (tmail_random_hex(&key, &err) == status_ok) {
-            c->letter = tmail_app_writing_add(app, buf_str(&app->accounts.items[c->account].id), buf_str(&key), 0, false);
-            l = writing_letter(w, c->letter);
-        }
-        buf_drop(&key);
+        l = writing_new(app, &(struct tmail_app_letter){});
     }
     if (l == nullptr) { // no key, or too many that couldn't be ended yet: the save has it
         tmail_draft_drop(&draft);
@@ -238,8 +272,12 @@ void tmail_app_on_given(struct tmail_app *app, const struct tmail_app_event *e) 
     }
     if (g->refused && g->version > l->version) {
         l->version = g->version;
+        memset(l->takes, 0, sizeof l->takes);
         w->at = platform_timer_ms();
         return;
+    }
+    if (g->refused && !g->end && l->takes[0] != '\0') {
+        tmail_app_info(app, STR("It was written on in another window since: what you write is a letter of its own now"));
     }
     if (g->end || g->refused) {
         writing_forget(w, l); // refused: the composer's gets another key, from its next turn on
@@ -247,6 +285,7 @@ void tmail_app_on_given(struct tmail_app *app, const struct tmail_app_event *e) 
     }
     l->version = g->version;
     l->print = g->print;
+    memset(l->takes, 0, sizeof l->takes);
 }
 
 uint64_t tmail_app_writing_due(const struct tmail_app *app) {

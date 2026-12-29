@@ -21,6 +21,9 @@ service Mail {
   rpc Uids(UidsAsk) returns (UidsAnswer);
   // Every tag there is on these accounts' messages, as they are kept (words apart by spaces), each once.
   rpc Tags(TagsAsk) returns (TagsAnswer);
+  // Of a letter being written, and of a folder's whole texts: at the cluster's tuimail alone, which answers both from its own store.
+  rpc Draft(DraftAsk) returns (DraftAnswer);
+  rpc SearchText(SearchTextAsk) returns (SearchTextAnswer);
   // A piece of a message kept: its body's own bytes, or a part's.
   rpc BodyRead(BodyReadAsk) returns (BodyReadAnswer);
   rpc Deletes(DeletesAsk) returns (DeletesAnswer);
@@ -217,6 +220,33 @@ message UidsAnswer {
   bool more = 2; // from the last one's next
 }
 
+// An open letter, by the UID that Drafts lists it by.
+message DraftAsk {
+  string account = 1;
+  uint32 uid = 2;
+}
+
+message OpenDraft {
+  string key = 1;
+  uint32 version = 2;
+  bytes raw = 3;
+}
+
+message DraftAnswer {
+  repeated OpenDraft drafts = 1; // that one; none: it was sent or given up
+}
+
+message SearchTextAsk {
+  string account = 1;
+  string folder = 2;
+  repeated string words = 3; // all of them
+  repeated string tags = 4;
+}
+
+message SearchTextAnswer {
+  repeated uint32 uids = 1; // the newest first
+}
+
 message TagsAsk {
   repeated string accounts = 1;
   string after = 2; // the last answer's next
@@ -403,6 +433,7 @@ message PutDraftAsk {
   uint32 over = 3; // the version this was made from; 0: it is the first
   bytes raw = 4;   // a message, with a Message-ID that no version had
   string pc = 5;
+  string takes = 6; // the key of a letter begun elsewhere, whose version over this is: it goes on under this key
 }
 
 message PutDraftAnswer {

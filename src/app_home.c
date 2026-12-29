@@ -22,6 +22,7 @@ struct tmail_home_ask {
     uint64_t job;
     struct tmail_store store; // the job's own, with no limit but its stop
     struct retry_stop *stop;
+    uint64_t turn; // the rest of the list that was read then; 0: the list, which couldn't be read
     bool opening; // the start's reading, which couldn't be made then
     bool (*first)(struct tmail_store *store, str dir, struct tmail_err *err);
     struct buf dir;
@@ -72,7 +73,7 @@ static bool home_ask(struct tmail_home_ask *h) {
         str folder = buf_str(&of->folder);
         str search = buf_str(&h->search);
         if (of->wants_list && tmail_app_list_read(&h->store, id, of->has_folder ? &folder : nullptr,
-                                                  h->has_search ? &search : nullptr, &of->found, alloc_heap(),
+                                                  h->has_search ? &search : nullptr, TMAIL_MAX_LISTED, &of->found, alloc_heap(),
                                                   &h->why) != status_ok) {
             return false;
         }
@@ -96,7 +97,10 @@ static void home_run(void *arg) {
 #define HOME_AGAIN_MS 3000U
 
 uint64_t tmail_app_home_due(const struct tmail_app *app) {
-    if (app->home_asked != nullptr || !(app->away || app->list_failed || tmail_limit_silent(app->store.limit))) {
+    if (app->home_asked == nullptr && app->list_part && !app->list_part_failed) {
+        return 0;
+    }
+    if (app->home_asked != nullptr || !(app->away || app->list_part || app->list_failed || tmail_limit_silent(app->store.limit))) {
         return UINT64_MAX;
     }
     return platform_timer_ms() - app->list_tried < HOME_AGAIN_MS ? app->list_tried + HOME_AGAIN_MS : 0;
@@ -113,6 +117,7 @@ void tmail_app_ask_home(struct tmail_app *app) {
     h->stop = retry_stop_new();
     h->store = (struct tmail_store){.line = app->store.line, .stop = h->stop};
     h->opening = app->away;
+    h->turn = app->list_part ? app->list_turn : 0;
     h->first = app->has_data_dir ? app->home_first : nullptr;
     buf_init(&h->dir, a);
     buf_put(&h->dir, buf_str(&app->data_dir));
@@ -138,6 +143,7 @@ void tmail_app_ask_home(struct tmail_app *app) {
     if (!tmail_app_job_start(app, h->job, home_run, h)) {
         tmail_home_ask_free(h);
         app->list_tried = platform_timer_ms();
+        app->list_part_failed = app->list_part;
         return;
     }
     app->home_asked = h->stop;
@@ -200,6 +206,7 @@ void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h) {
             buf_clear(&app->list_why);
             tmail_one_line(tmail_err_text(&h->why), 300, &app->list_why);
         }
+        app->list_part_failed = app->list_part;
         return;
     }
     tmail_limit_answers(app->store.limit);
@@ -210,6 +217,13 @@ void tmail_app_on_home(struct tmail_app *app, struct tmail_home_ask *h) {
         app->list_failed = false;
         home_ready(app);
         tmail_app_late_accounts(app); // they may have come meanwhile
+        return;
+    }
+    if (h->turn != 0 && !app->list_failed) {
+        // Read again since, the first rows are newer than these: the rest is asked for once more, if it is still wanted.
+        if (same && h->turn == app->list_turn) {
+            tmail_app_list_show(app, h);
+        }
         return;
     }
     // He may be elsewhere by now, or have read the list himself.

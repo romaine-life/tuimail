@@ -35,7 +35,7 @@ struct split {
 static bool split_waiting_folder(str folder) { return str_eq(folder, STR(TMAIL_ASKED_FOLDER)); }
 
 static bool split_kind_at_service(str kind) {
-    static const char *const kinds[] = {"seen", "flagged", "answered", "tag", "move", "move back"};
+    static const char *const kinds[] = {"seen", "flagged", "answered", "tag", "move", "move back", "look"};
     for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
         if (str_eq(kind, str_from(kinds[i]))) {
             return true;
@@ -88,7 +88,7 @@ static enum split_to split_where(const struct lang_call *call, const void *in) {
         const struct lang_call *const at_service[] = {&tmail_rec_folders_call, &tmail_rec_count_call, &tmail_rec_tags_call,
                                                       &tmail_rec_search_archive_call, &tmail_rec_complete_call, &tmail_rec_changes_call,
                                                       &tmail_rec_deletes_call, &tmail_rec_add_change_call, &tmail_rec_put_draft_call,
-                                                      &tmail_rec_end_draft_call};
+                                                      &tmail_rec_end_draft_call, &tmail_rec_draft_call, &tmail_rec_search_text_call};
         waiting = true;
         for (size_t i = 0; i < sizeof at_service / sizeof at_service[0]; i++) {
             waiting = waiting && !str_eq(name, at_service[i]->name);

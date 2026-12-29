@@ -164,6 +164,8 @@ message Letter {
   string key = 2;
   uint32 version = 3; // the last it has
   bool over = 4;
+  string takes = 5;   // the key it has there still, begun elsewhere and not written on here yet
+  bool elsewhere = 6; // begun in another window: closed as it was opened, it stays
 }
 
 message Save {

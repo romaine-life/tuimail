@@ -84,7 +84,8 @@ static void the_kit(void) {
                                                    .confirm_agents = false, .has_confirm_agents = true,
                                                    .agent_changes_per_hour = 50, .has_agent_changes_per_hour = true};
     static struct tmail_saved_letter letters[] = {
-        {.account = STR("a1"), .key = STR("0123456789abcdef0123456789abcdef"), .version = 3, .over = true}};
+        {.account = STR("a1"), .key = STR("0123456789abcdef0123456789abcdef"), .version = 3, .over = true,
+         .takes = STR("fedcba9876543210fedcba9876543210"), .elsewhere = true}};
     struct tmail_saved_save one = {.place = &folder,
                              .agents = &agents,
                              .sign_in = &sign_in,

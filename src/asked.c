@@ -2,6 +2,7 @@
 // database, and what the servers have, how each account does and how what was asked went is heard from it. The PC that
 // fetches for the house is the only one that speaks to a server (fetch.h).
 #include "app.h"
+#include "split.h"
 
 #include "keys.h"
 #include "platform/core.h"
@@ -305,6 +306,19 @@ void tmail_app_search_server_end(struct tmail_app *app) {
 
 static void asks_search_begin(struct tmail_app *app, size_t i, str folder) {
     struct tmail_app_searching *s = &app->accounts.items[i].searching;
+    if (tmail_store_at_service(&app->store)) {
+        // Every message's whole text is at the service, so no mail server need be asked.
+        struct tmail_err err;
+        buf_clear(&s->folder);
+        buf_put(&s->folder, folder);
+        s->state = tmail_store_search_text(&app->store, buf_str(&app->accounts.items[i].id), folder, buf_str(&app->search), &s->uids, app->a, &err) == status_ok
+                       ? tmail_searching_found
+                       : tmail_searching_failed;
+        if (s->state == tmail_searching_failed) {
+            tmail_app_errorf(app, "The whole texts weren't searched: %.*s", (int)tmail_err_text(&err).len, tmail_err_text(&err).ptr);
+        }
+        return;
+    }
     struct tmail_rec_asked r = {.kind = STR("search"), .folder = folder, .query = buf_str(&app->search)};
     if (app->sent.sent != nullptr) {
         app->sent.sent(app->sent.self, i, &r);
@@ -334,6 +348,24 @@ void tmail_app_search_server(struct tmail_app *app) {
             asks_search_begin(app, i, buf_str(&app->place.folder));
         }
     }
+    if (tmail_store_at_service(&app->store)) {
+        tmail_app_reload(app); // with those found in the texts
+    }
+}
+
+// ix itself put a letter in that folder: the cluster's tuimail lists it once it has looked, which it does now rather than at its next turn.
+static void asks_look(struct tmail_app *app, size_t i, enum tmail_folder_role role) {
+    const struct tmail_folder *folder = tmail_app_folder_for(&app->accounts.items[i], role);
+    if (folder == nullptr || !tmail_store_at_service(&app->store)) {
+        return;
+    }
+    const struct tmail_rec_asked r = {.account = buf_str(&app->accounts.items[i].id), .kind = STR("look"), .folder = buf_str(&folder->name)};
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct error e;
+    (void)tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator, &(struct tmail_rec_ask_ask){.asked = (struct tmail_rec_asked *)&r},
+                               &(struct tmail_rec_ask_answer){}, &e); // one that isn't made: it finds the letter by itself
+    alloc_arena_finish(&arena);
 }
 
 // Whether no PC fetches, as far as can be told: none has taken the search, or it was taken long ago.
@@ -929,10 +961,12 @@ static void asks_ended(struct tmail_app *app, const struct asks_mine *m, const s
             tmail_plural(m->recipients, STR("recipient"), &said);
             tmail_app_info(app, buf_str(&said));
             buf_drop(&said);
+            asks_look(app, m->account, tmail_folder_sent);
         }
         break;
     case asks_draft:
         if (failed == nullptr) {
+            asks_look(app, m->account, tmail_folder_drafts);
             tmail_app_info(app, STR("Saved in Drafts"));
         }
         break;

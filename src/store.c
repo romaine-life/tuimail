@@ -236,8 +236,9 @@ bool tmail_store_at_service(const struct tmail_store *s) { return tmail_split_is
 // What one ask carries at most: well inside one change.
 #define STORE_ASK_ITEMS ((size_t)200)
 #define STORE_ASK_BYTES ((size_t)256 << 10U)
-// The rows one page of a list asks for.
+// The rows one page of a list asks for, and at the service, where each page is a request to another machine.
 #define STORE_PAGE 200U
+#define STORE_PAGE_AT_SERVICE 500U
 
 enum status tmail_line_ask_until(const struct lang_line *line, struct retry_stop *stop, const struct lang_call *call,
                                  struct allocator *a, const void *in, void *out, struct error *err) {
@@ -508,7 +509,8 @@ STATUS static enum status store_find(struct tmail_store *s, struct tmail_rec_fin
         struct store_asking q;
         store_begin(&q);
         size_t left = limit - out->len;
-        ask->most = left < STORE_PAGE ? (uint32_t)left : STORE_PAGE;
+        const uint32_t page = tmail_store_at_service(s) ? STORE_PAGE_AT_SERVICE : STORE_PAGE;
+        ask->most = left < page ? (uint32_t)left : page;
         ask->after = buf_str(&after);
         struct tmail_rec_find_answer got = {};
         st = store_ask(s, &q, &tmail_rec_find_call, ask, &got, err);
@@ -633,6 +635,37 @@ static bool store_next_word(str text, size_t *at, str *word) {
     return end > i;
 }
 
+// A search's words, at most 8, those that are tags apart.
+static void store_words(struct store_asking *q, str query, struct lang_strs *words, struct lang_strs *tags) {
+    enum { STORE_MAX_WORDS = 8 };
+    size_t at = 0;
+    str w;
+    for (size_t taken = 0; taken < STORE_MAX_WORDS && store_next_word(query, &at, &w); taken++) {
+        struct buf tag;
+        buf_init(&tag, q->a);
+        if (tmail_tag_searched(w, &tag)) {
+            lang_strs_push(q->a, tags, buf_str(&tag));
+        } else {
+            lang_strs_push(q->a, words, w);
+        }
+    }
+}
+
+STATUS enum status tmail_store_search_text(struct tmail_store *s, str account, str folder, str query, struct tmail_u32s *out,
+                                           struct allocator *a, struct tmail_err *err) {
+    struct store_asking q;
+    store_begin(&q);
+    struct tmail_rec_search_text_ask ask = {.account = account, .folder = folder};
+    store_words(&q, query, &ask.words, &ask.tags);
+    struct tmail_rec_search_text_answer got = {};
+    const enum status st = ask.words.len == 0 ? status_ok : store_ask(s, &q, &tmail_rec_search_text_call, &ask, &got, err);
+    for (size_t i = 0; st == status_ok && i < got.uids.len; i++) {
+        *DECL_PUSH(*out, a) = got.uids.items[i];
+    }
+    store_end(&q);
+    return st;
+}
+
 STATUS enum status tmail_store_find(struct tmail_store *s, str account, const str *folder, const str *query,
                                     struct tmail_narrow narrow, size_t limit, struct tmail_messages *out,
                                     struct allocator *a, struct tmail_err *err) {
@@ -646,20 +679,10 @@ STATUS enum status tmail_store_find(struct tmail_store *s, str account, const st
                                      .until = narrow.until,
                                      .unread_only = narrow.unread_only,
                                      .starred_only = narrow.starred_only};
-    // At most 8 words.
-    enum { STORE_MAX_WORDS = 8 };
-    size_t at = 0;
-    str w;
-    for (size_t taken = 0; query != nullptr && taken < STORE_MAX_WORDS && store_next_word(*query, &at, &w); taken++) {
-        struct buf tag;
-        buf_init(&tag, q.a);
-        if (tmail_tag_searched(w, &tag)) {
-            lang_strs_push(q.a, &ask.tags, buf_str(&tag));
-        } else {
-            lang_strs_push(q.a, &ask.words, w);
-        }
+    if (query != nullptr) {
+        store_words(&q, *query, &ask.words, &ask.tags);
     }
-    bool some = query == nullptr || ask.words.len > 0 || ask.tags.len > 0;
+    const bool some = query == nullptr || ask.words.len > 0 || ask.tags.len > 0;
     enum status st = some ? store_find(s, &ask, limit, out, a, err) : status_ok;
     store_end(&q);
     return st;

@@ -4,6 +4,9 @@
 // Not as the Rust (ORD-362): a send refused for a password asks for none (passwords aren't
 // ported: accounts sign in), and Ctrl-e's editor is dropped.
 #include "app.h"
+#include "tuimail/calls.h"
+#include "store.h"
+#include "split.h"
 
 #include "decl.h"
 #include "platform/core.h"
@@ -112,6 +115,7 @@ struct compose_job {
     struct buf raw;
     struct tmail_kept kept;
     bool archived; // the archive's copy: in no folder here, so a reply to it marks nothing answered
+    struct lang_line line; // to ask for a letter that is being written
 };
 
 static void compose_job_free(struct compose_job *j) {
@@ -128,6 +132,23 @@ static void compose_kept_copy(struct tmail_kept *to, const struct tmail_kept *fr
     }
 }
 
+// The open letter that Drafts lists under uid, as it is now, and its key: only that and its version are written over.
+static void compose_open_letter(struct compose_job *j, struct tmail_app_event *e) {
+    struct alloc_arena arena;
+    alloc_arena_init(&arena, alloc_heap());
+    struct tmail_rec_draft_answer got = {};
+    struct error err;
+    const struct tmail_rec_draft_ask ask = {.account = buf_str(&j->account_id), .uid = j->kept.uid};
+    buf_clear(&j->raw);
+    if (tmail_line_ask(&j->line, &tmail_rec_draft_call, &arena.allocator, &ask, &got, &err) == status_ok && got.drafts.len == 1 &&
+        tmail_letter_key(e->letter, got.drafts.items[0].key)) {
+        const struct tmail_rec_open_draft *d = &got.drafts.items[0];
+        buf_put(&j->raw, d->raw);
+        e->letter_version = d->version;
+    }
+    alloc_arena_finish(&arena);
+}
+
 static void compose_draft_run(void *arg) {
     struct compose_job *j = arg;
     struct allocator *a = alloc_heap();
@@ -135,6 +156,10 @@ static void compose_draft_run(void *arg) {
     tmail_app_event_init(e, tmail_app_drafted);
     e->job = j->job;
     buf_put(&e->account, buf_str(&j->account_id));
+    const bool open = j->kind == tmail_pending_edit_draft && j->kept.has && j->kept.uid >= TMAIL_LETTER_FIRST;
+    if (open) {
+        compose_open_letter(j, e);
+    }
     str raw = buf_str(&j->raw);
     struct tmail_parsed parsed;
     if (tmail_parse(raw, &parsed, a)) {
@@ -155,7 +180,9 @@ static void compose_draft_run(void *arg) {
         case tmail_pending_edit_draft:
             tmail_from_saved(&parsed, raw, &e->draft, a);
             e->compose_kind = tmail_compose_draft;
-            compose_kept_copy(&e->draft_of, &j->kept);
+            if (!open) {
+                compose_kept_copy(&e->draft_of, &j->kept);
+            }
             break;
         }
     }
@@ -184,6 +211,7 @@ void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t 
     buf_put(&j->account_id, buf_str(&app->accounts.items[i].id));
     j->account = &app->accounts.items[i].account;
     j->kind = kind;
+    j->line = app->store.line;
     buf_init(&j->raw, a);
     buf_put(&j->raw, raw);
     if (known) {
@@ -199,6 +227,10 @@ void tmail_app_start_with(struct tmail_app *app, size_t i, str folder, uint32_t 
 }
 
 void tmail_app_start_from(struct tmail_app *app, size_t i, str folder, uint32_t uid, enum tmail_pending_kind kind) {
+    if (kind == tmail_pending_edit_draft && uid >= TMAIL_LETTER_FIRST && tmail_store_at_service(&app->store)) {
+        tmail_app_start_with(app, i, folder, uid, STR(""), kind); // asked for as it is now, not as the reader had it
+        return;
+    }
     struct buf raw;
     buf_init(&raw, app->a);
     enum tmail_body_at at = tmail_body_here;
@@ -265,6 +297,9 @@ void tmail_app_on_drafted(struct tmail_app *app, struct tmail_app_event *e) {
         e->replying = (struct tmail_kept){0};
         e->draft_of = (struct tmail_kept){0};
         struct tmail_composer *c = app->composer;
+        if (e->letter[0] != '\0') {
+            tmail_app_writing_open(app, str_from(e->letter), e->letter_version);
+        }
         if (c->draft_of.has && str_eq(buf_str(&c->draft_of.folder), STR(TMAIL_ASKED_FOLDER))) {
             tmail_app_not_done_of(app, i, c->draft_of.uid, c); // not a draft: something that wasn't done
         }
@@ -296,6 +331,7 @@ void tmail_app_on_composer_key(struct tmail_app *app, struct tui_key_event key) 
             buf_init(&q.folder, app->a);
             tmail_app_ask(app, &q);
         } else {
+            tmail_app_writing_leave(app);
             tmail_app_composer_close(app);
         }
         break;

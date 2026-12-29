@@ -432,10 +432,13 @@ struct tmail_agent_spent {
     size_t trash;
 };
 // The letters the cluster's tuimail has as they are written, in a window whose mail is there (writing.c).
-enum : size_t { TMAIL_LETTERS = 8 };
+enum : size_t { TMAIL_LETTERS = 8, TMAIL_LETTER_KEY = 33 };
+#define TMAIL_LETTER_FIRST 4'000'000'000U // the UID from which Drafts there lists such letters, no matter whose
 struct tmail_app_letter {
     uint32_t id; // here: a composer's letter
-    char key[33];
+    char key[TMAIL_LETTER_KEY];
+    char takes[TMAIL_LETTER_KEY]; // the key it has there still: begun elsewhere, and not written on here yet; else empty
+    bool elsewhere;               // begun in another window: closed as it was opened, it stays
     struct buf account; // its id
     uint32_t version;   // the last it has; 0: none yet
     uint64_t print;     // of that one (tmail_draft_print); 0: not known here
@@ -686,6 +689,8 @@ struct tmail_app_event {
     struct tmail_app_putting *put; // when kind is tmail_app_put
     struct tmail_app_dealing *deal; // when kind is tmail_app_dealt
     struct tmail_app_give *give; // when kind is tmail_app_given
+    char letter[TMAIL_LETTER_KEY]; // tmail_app_drafted: the open letter's key, and its version; empty: a message of a folder's
+    uint32_t letter_version;
     struct tmail_home_ask *home; // the event's
     struct tmail_app_reading *reading; // when kind is tmail_app_body_read; the event's
 };
@@ -782,6 +787,10 @@ struct tmail_app {
     struct buf list_why;    // when list_failed: why the database couldn't be asked for the list
     uint64_t list_tried;    // when it was asked last
     struct retry_stop *dealing;    // ends what is being done about one of E's list; nullptr: nothing is
+    // The first rows of a long folder are read at once where the mail is at the service, the rest on a job (app_home.c).
+    bool list_part;        // the rest is still to come
+    bool list_part_failed; // it couldn't be read: asked again a little later
+    uint64_t list_turn;    // how often the list was read: the rest is of that reading
     struct retry_stop *home_asked; // ends the ask for it under way, made again by itself (app_home.c); nullptr: none is
     struct tmail_app_readings readings;
     // Of a start whose database couldn't be asked (away), once it can: what else it reads first, on the asking job, then
@@ -1127,7 +1136,7 @@ void tmail_app_reload(struct tmail_app *app);
 // The list read again when older mail has come and the cursor is near what it ends with.
 void tmail_app_older_shown(struct tmail_app *app);
 // The messages of the folder, or of the search in it or in them all (folder nullptr), from any thread.
-STATUS enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search,
+STATUS enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search, size_t most,
                                        struct tmail_messages *found, struct allocator *a, struct tmail_err *err);
 // Which place or search the list is to be of.
 void tmail_app_list_name(const struct tmail_app *app, struct buf *out);
@@ -1313,7 +1322,13 @@ void tmail_ui_reader(struct tmail_ui *u, struct tui_rect area);
 void tmail_app_writing_turn(struct tmail_app *app);
 uint64_t tmail_app_writing_due(const struct tmail_app *app);
 void tmail_app_on_given(struct tmail_app *app, const struct tmail_app_event *e);
-uint32_t tmail_app_writing_add(struct tmail_app *app, str account, str key, uint32_t version, bool over);
+// key put in out; false: it is longer than a letter's.
+bool tmail_letter_key(char out[static TMAIL_LETTER_KEY], str key);
+// 0: no room, or no such key.
+uint32_t tmail_app_writing_add(struct tmail_app *app, str account, const struct tmail_app_letter *is);
+// The letter under key at version is written on in the composer that opened it; closed again unchanged, it is let be.
+void tmail_app_writing_open(struct tmail_app *app, str key, uint32_t version);
+void tmail_app_writing_leave(struct tmail_app *app);
 void tmail_app_writing_drop(struct tmail_app *app);
 
 // Listens for agents while the agents setting is on and there's a data folder, else stops.
