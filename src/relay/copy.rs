@@ -20,7 +20,7 @@ use super::vault::{Key, LIVES, Vault};
 const FIRST: &[u8] = b"tuimail copy 1\n";
 const LAST: &[u8] = b"whole\n";
 const PIECE: usize = 1 << 20;
-const MOST: usize = 64 << 20;
+const MOST: usize = 64 << 20; // the first copies had whole rows in a piece
 const ID: usize = 16;
 const TABLE: u8 = b'T';
 const ROWS: u8 = b'R';
@@ -99,12 +99,18 @@ pub(super) async fn give(
         };
         send(pieces.close(TABLE, &serde_json::to_vec(&table)?)?).await?;
         let mut all = std::pin::pin!(tx.copy_out(&copy).await?);
-        let mut held = Vec::with_capacity(PIECE * 2);
+        let mut held = Vec::with_capacity(PIECE);
         while let Some(some) = all.next().await {
-            held.extend_from_slice(&some?);
-            if held.len() >= PIECE {
-                send(pieces.close(ROWS, &held)?).await?;
-                held.clear();
+            // A row can be a letter of 30 MB: never more than a piece of it is held besides.
+            let mut some = &some?[..];
+            while !some.is_empty() {
+                let (now, rest) = some.split_at(some.len().min(PIECE - held.len()));
+                held.extend_from_slice(now);
+                some = rest;
+                if held.len() == PIECE {
+                    send(pieces.close(ROWS, &held)?).await?;
+                    held.clear();
+                }
             }
         }
         if !held.is_empty() {
