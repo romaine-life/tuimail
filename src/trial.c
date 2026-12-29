@@ -603,6 +603,7 @@ static void trial_once(struct trial *t, uint64_t until) {
         }
         trial_say("tuimail: whether the letter of the trial's refused star has one", STR("both"), &said);
         buf_drop(&said);
+        trial_differ(t, app);
     } else {
         // The search as he makes it: what is kept, then the server's own answer, by ix.
         const size_t rows = app->items.len;
