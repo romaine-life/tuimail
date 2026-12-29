@@ -143,6 +143,8 @@ static struct tmail_app *trial_opens(const struct lang_line *line, bool made_up,
     if (made_up) {
         struct tmail_account *me = DECL_PUSH(accounts, a);
         tmail_account_init(me, a);
+        buf_drop(&me->email);
+        buf_init(&me->email, a);
         buf_put(&me->email, STR(TRIAL_ACCOUNT));
     } else {
         struct tmail_bufs warnings = {};
@@ -462,7 +464,9 @@ static void trial_star(struct trial *t, struct tmail_app *app, uint64_t until) {
         s.uid = app->items.items[at].message.uid;
         buf_put(&s.folder, buf_str(&app->items.items[at].message.folder));
     }
-    if (at != SIZE_MAX && trial_star_keep(&s, &err) == status_ok) {
+    if (at != SIZE_MAX && trial_star_keep(&s, &err) != status_ok) { // it could be asked for again after a restart
+        buf_format(&said, "none, as that can't be kept: %s", err.text);
+    } else if (at != SIZE_MAX) {
         app->selected = at;
         app->focus = tmail_focus_list;
         app->has_status = false;
