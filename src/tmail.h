@@ -846,6 +846,8 @@ struct tmail_store {
 // Opens s over the line tmail_line_set gave, its stop and its limit the caller's: changes past TMAIL_KEEP_CHANGES_FOR
 // dropped.
 STATUS enum status tmail_store_open(struct tmail_store *s, struct tmail_err *err);
+// The same over line, for a trial (trial.c).
+STATUS enum status tmail_store_open_on(struct tmail_store *s, struct lang_line line, struct tmail_err *err);
 // The cache tuimail kept before the records (tuimail.db, SQLite's file), at path: while it's there it
 // is imported (tmail_store_import), then renamed tuimail.db.imported, with its log beside it. Nothing
 // when it isn't there. On failure it's left as it is, for the next start to import again.

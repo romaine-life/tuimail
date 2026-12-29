@@ -616,6 +616,9 @@ STATUS enum status tmail_job_here(struct error *err);
 // Holds the mail as ix has it against what the cluster's tuimail, at the end of cluster, answers to the same calls: each
 // hour, on the PC that fetches the mail alone. It only reads, and says counts in ix.log (src/compare.c).
 void tmail_compare_start(struct lang_line cluster);
+// A trial of the mail window with nobody at the PC (src/trial.c), while until, in seconds since 1970, isn't past: over his, the cluster's tuimail,
+// where it reads, or over made_up, one with a made-up mailbox, where it changes mail too. ix.log gets counts and times. Once, as ix starts.
+void tmail_trial_start(struct lang_line his, struct lang_line made_up, uint32_t (*until)(bool *made_up));
 // What lies on the house's log from before the database, put in it once for all PCs, and left where it is: on every PC,
 // once its member has what the PCs share. One that fails is run again later. Not on the member's thread.
 STATUS enum status tmail_bring_before(struct error *err);

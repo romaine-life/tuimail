@@ -320,3 +320,5 @@ struct lang_line tmail_split_line(struct lang_line service, struct lang_line ix)
     *s = (struct split){.service = service, .ix = ix};
     return (struct lang_line){.here = split_here, .follow_here = split_follow, .backend = s};
 }
+
+bool tmail_split_is(const struct lang_line *line) { return line->here == split_here; }

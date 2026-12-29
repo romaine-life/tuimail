@@ -229,12 +229,7 @@ static struct lang_line store_window_line(void) {
     return on != nullptr && on() ? line : tmail_line();
 }
 
-bool tmail_store_at_service(const struct tmail_store *s) {
-    platform_mutex_lock(&store_window.lock);
-    const bool at = store_window.line.backend != nullptr && s->line.backend == store_window.line.backend;
-    platform_mutex_unlock(&store_window.lock);
-    return at;
-}
+bool tmail_store_at_service(const struct tmail_store *s) { return tmail_split_is(&s->line); }
 
 // How often a change that another got to first is asked again before it fails.
 #define STORE_TRIES 50U
@@ -329,7 +324,11 @@ static int64_t store_now(void) {
 }
 
 STATUS enum status tmail_store_open(struct tmail_store *s, struct tmail_err *err) {
-    s->line = store_window_line();
+    return tmail_store_open_on(s, store_window_line(), err);
+}
+
+enum status tmail_store_open_on(struct tmail_store *s, struct lang_line line, struct tmail_err *err) {
+    s->line = line;
     // Changes past their time are never shown.
     const struct tmail_rec_edit_changes_ask old = {.edit = tmail_rec_changes_edit_old,
                                                    .since = store_now() - TMAIL_KEEP_CHANGES_FOR};
