@@ -28,9 +28,11 @@ enum : uint32_t {
 
 // What differs of a message; one is told by the bits of its place's hash.
 enum compare_kind : uint8_t {
-    compare_not_there, compare_not_here, compare_flags, compare_header, compare_body, compare_search, compare_kinds
+    compare_not_there, compare_not_here, compare_flags, compare_header, compare_body, compare_search,
+    compare_preview, // counted and never warned of: the two make text of HTML each in its own way, so 1 in 130 reads otherwise
+    compare_kinds
 };
-static const char *const compare_names[compare_kinds] = {"not_at_the_cluster", "not_in_ix", "flags", "headers", "bodies", "searches"};
+static const char *const compare_names[compare_kinds] = {"not_at_the_cluster", "not_in_ix", "flags", "headers", "bodies", "searches", "previews"};
 
 struct compare_marks {
     uint64_t *items; // sorted once a look is over
@@ -156,8 +158,7 @@ STATUS static enum status compare_folder(struct compare *c, struct allocator *a,
 static bool compare_same_header(const struct tmail_rec_message *x, const struct tmail_rec_message *y) {
     return str_eq(x->message_id, y->message_id) && str_eq(x->in_reply_to, y->in_reply_to) && str_eq(x->refs, y->refs) && x->date == y->date &&
            str_eq(x->from_name, y->from_name) && str_eq(x->from_addr, y->from_addr) && str_eq(x->to_list, y->to_list) &&
-           str_eq(x->cc_list, y->cc_list) && str_eq(x->subject, y->subject) && x->attachments == y->attachments && x->size == y->size &&
-           (x->preview.len == 0 || str_eq(x->preview, y->preview)); // ix has it of those that were opened or archived
+           str_eq(x->cc_list, y->cc_list) && str_eq(x->subject, y->subject) && x->attachments == y->attachments && x->size == y->size;
 }
 
 // The archive's copy of one message on both sides, by its number there, which is the same for what the cluster kept first.
@@ -242,6 +243,9 @@ STATUS static enum status compare_whole(struct compare *c, const uint32_t *uids,
         if (!compare_same_header(m, &there.messages.items[at])) {
             compare_differs(c, compare_header, m->uid);
         }
+        if (m->preview.len > 0 && !str_eq(m->preview, there.messages.items[at].preview)) { // ix has it of those that were opened or archived
+            compare_differs(c, compare_preview, m->uid);
+        }
         if (*bodies < compare_bodies && m->kept_as != 0 && m->kept_as < TMAIL_ARCHIVE_FIRST && !retry_stopped(c->stop)) {
             ++*bodies;
             st = compare_kept(c, m->uid, m->kept_as, err);
@@ -312,7 +316,7 @@ static void compare_say(const struct compare *c) {
     for (size_t i = 0; i < compare_kinds; i++) {
         buf_format(&now, "%s%s %zu", i > 0 ? ", " : "", compare_names[i], c->differ[i]);
         buf_format(&stays, "%s%s %zu", i > 0 ? ", " : "", compare_names[i], c->stays[i]);
-        stay += c->stays[i];
+        stay += i == compare_preview ? 0 : c->stays[i];
     }
     buf_format(&held, "%zu messages, %zu of them whole, %zu bodies, %zu searches", c->messages, c->headers, c->bodies, c->searches);
     const struct platform_log_field fields[] = {{STR("held"), buf_str(&held), true},
