@@ -142,7 +142,7 @@ enum Notifications {
 message Settings {
   string theme = 1 [(default) = "terminal"];
   Icons icons = 2 [(default) = ICONS_AUTO];
-  Notifications notifications = 3 [(default) = NOTIFICATIONS_AUTO];
+  Notifications notifications = 3 [(default) = NOTIFICATIONS_OFF];
   bool preview = 4 [(default) = true];
   bool prefer_plain = 5 [(default) = false];
   bool mark_read = 6 [(default) = true];

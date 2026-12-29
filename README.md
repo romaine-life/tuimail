@@ -148,7 +148,7 @@ The settings are declared in tuimail's source with their defaults (`gen/save/sav
 ```toml
 theme = "terminal"       # your terminal's own colors, or latte, frappe, macchiato, mocha, tokyonight, dracula, gruvbox, nord, rose-pine
 icons = "plain"          # plain, or nerd (Nerd Font icons); auto is plain, since tuimail doesn't guess the terminal
-notifications = "auto"   # auto (OSC 99 where TERM is kitty's or foot's, else the bell), off, bell, osc9, osc777 or osc99
+notifications = "off"    # off, auto (OSC 99 where TERM is kitty's or foot's, else the bell), bell, osc9, osc777 or osc99
 preview = true           # the open message beside the list, when the window is wide enough
 prefer_plain = false     # a message's plain-text part rather than its HTML, when it has both
 mark_read = true         # mark a message read once it's shown

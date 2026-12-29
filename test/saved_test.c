@@ -390,7 +390,7 @@ static void a_setting_changed_is_kept(void) {
     CHECK(defaults.agents && defaults.threads && defaults.confirm_send && !defaults.confirm_delete);
     CHECK(defaults.sidebar_width == 28);
     CHECK(str_eq(buf_str(&defaults.theme), STR(TMAIL_THEME_DEFAULT)));
-    CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_auto);
+    CHECK(!defaults.downloads.some && defaults.notifications == tmail_notifications_off);
     decl_drop(&tmail_settings_decl, &defaults);
 
     struct buf path;
@@ -402,13 +402,13 @@ static void a_setting_changed_is_kept(void) {
     app.settings.threads = false;
     tmail_saved_set_bool(&app, STR("threads"), false);
     tmail_saved_set_text(&app, STR("theme"), STR("dracula"));
-    tmail_saved_set_notifications(&app, tmail_notifications_off);
+    tmail_saved_set_notifications(&app, tmail_notifications_auto);
     tmail_app_drop(&app);
 
     app_new(&app);
-    CHECK(app.settings.threads && app.settings.notifications == tmail_notifications_auto);
+    CHECK(app.settings.threads && app.settings.notifications == tmail_notifications_off);
     CHECK(tmail_saved_open(&app, buf_str(&path), &err) == status_ok);
-    CHECK(!app.settings.threads && app.settings.notifications == tmail_notifications_off);
+    CHECK(!app.settings.threads && app.settings.notifications == tmail_notifications_auto);
     CHECK(str_eq(buf_str(&app.settings.theme), STR("dracula")) && str_eq(buf_str(&app.colors.name), STR("Dracula")));
     CHECK(app.settings.agents && app.settings.confirm_send); // the rest as declared
     CHECK(app.settings_kept != nullptr && app.settings_kept->has_threads && !app.settings_kept->has_agents);
