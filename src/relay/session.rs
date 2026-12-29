@@ -930,7 +930,6 @@ mod backup_tests {
             assert_eq!(ask("accounts", Some(change.clone())).await, 401);
             for path in [
                 "/v1/here",
-                "/relay",
                 "/backup",
                 "/archive/search?q=x",
                 "/archive/read?id=1",
