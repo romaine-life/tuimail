@@ -6,12 +6,14 @@
 //
 // A letter has a key of its own from its first word until it is sent, put in Drafts by him or given up: the composer that
 // had it is gone then, and the service is told it is over, so its own copy goes to Trash. A window that ends with a letter
-// open says nothing of the kind, as the next one goes on with it. Each version says which one it was made from: one that
-// the service won't take gets another key, so what stands there stays, beside this one.
+// open says nothing of the kind, as the next one goes on with it. Each version says which one it was made from. Nobody
+// else has the key, so one there that is newer is this window's own, whose answer was lost: it goes on from that. A letter
+// that the service takes no more gets another key, so what stands there stays, beside this one.
 //
 // One job at a time asks. The next version waits two seconds, and longer the bigger the letter is.
 #include "app.h"
 #include "split.h"
+#include "store.h"
 
 #include <platform/core.h>
 #include <platform/system.h>
@@ -69,8 +71,11 @@ STATUS static enum status writing_ask(struct tmail_app_give *g, struct allocator
     const str account = buf_str(&g->account_id), key = str_from(g->key);
     if (g->end) {
         struct tmail_rec_end_draft_answer got = {};
-        return tmail_line_ask(&g->line, &tmail_rec_end_draft_call, a,
+        const enum status st = tmail_line_ask(&g->line, &tmail_rec_end_draft_call, a,
                               &(struct tmail_rec_end_draft_ask){.account = account, .key = key, .over = g->over}, &got, err);
+        g->version = got.version;
+        g->refused = got.refused.len > 0;
+        return st;
     }
     writing_addresses(&g->draft.to);
     writing_addresses(&g->draft.cc);
@@ -229,6 +234,11 @@ void tmail_app_on_given(struct tmail_app *app, const struct tmail_app_event *e) 
     w->at = platform_timer_ms() + (e->ok ? WRITING_PAUSE_MS + g->size / WRITING_BYTES_A_MS : WRITING_AGAIN_MS);
     struct tmail_app_letter *l = writing_letter(w, g->id);
     if (!e->ok || l == nullptr) {
+        return;
+    }
+    if (g->refused && g->version > l->version) {
+        l->version = g->version;
+        w->at = platform_timer_ms();
         return;
     }
     if (g->end || g->refused) {
