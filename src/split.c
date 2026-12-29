@@ -9,7 +9,7 @@
 //   neither       a delete for good. The service makes none, and ix has no list any more to take the message off
 //
 // What waits is numbered by each from 1: the service's have SPLIT_FIRST more here, and lose it on their way back. Nothing is
-// kept in between. tmail_window_line_set gives it to the windows; until somebody does, they ask ix as they always have.
+// kept in between. tmail_window_service_set (store.c) gives it to the windows, where `settings reads mail` says so.
 #include "bring.h"
 #include "keys.h"
 #include "split.h"

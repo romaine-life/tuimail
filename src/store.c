@@ -209,23 +209,24 @@ struct lang_line tmail_line(void) {
 
 static struct {
     struct platform_mutex lock;
-    bool set;
+    bool (*on)(void); // nullptr: never
     struct lang_line line;
 } store_window = {.lock = PLATFORM_MUTEX_INIT};
 
-void tmail_window_line_set(struct lang_line line) {
+void tmail_window_service_set(struct lang_line service, bool (*on)(void)) {
+    const struct lang_line line = tmail_split_line(service, tmail_line());
     platform_mutex_lock(&store_window.lock);
-    store_window.set = line.here != nullptr || line.carrier.carry != nullptr;
+    store_window.on = on;
     store_window.line = line;
     platform_mutex_unlock(&store_window.lock);
 }
 
 static struct lang_line store_window_line(void) {
     platform_mutex_lock(&store_window.lock);
-    const bool set = store_window.set;
+    bool (*on)(void) = store_window.on;
     const struct lang_line line = store_window.line;
     platform_mutex_unlock(&store_window.lock);
-    return set ? line : tmail_line();
+    return on != nullptr && on() ? line : tmail_line();
 }
 
 // How often a change that another got to first is asked again before it fails.
