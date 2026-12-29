@@ -395,6 +395,16 @@ impl Place {
     ) -> Result<(Client, tokio::sync::mpsc::UnboundedReceiver<Notification>)> {
         connect(&self.with(SETTINGS).0).await
     }
+
+    /// The same for what takes minutes, whose taker may be slow: only a computer that is gone ends it.
+    pub(super) async fn long(
+        &self,
+    ) -> Result<(Client, tokio::sync::mpsc::UnboundedReceiver<Notification>)> {
+        let own = self.with(SETTINGS).with(
+            "-c statement_timeout=0 -c idle_in_transaction_session_timeout=0 -c tcp_user_timeout=0",
+        );
+        connect(&own.0).await
+    }
 }
 
 /// A connection that is gone without a word lets go of what it holds within half a minute.
@@ -793,7 +803,7 @@ impl Seal {
         Ok(out)
     }
 
-    fn open(&self, bytes: &[u8]) -> Any<Vec<u8>> {
+    pub(super) fn open(&self, bytes: &[u8]) -> Any<Vec<u8>> {
         let Some((how, rest)) = bytes.split_first() else {
             return Ok(Vec::new());
         };

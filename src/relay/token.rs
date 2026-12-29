@@ -19,6 +19,9 @@ pub const ISSUER: &str = "https://bao.home.romaine.life/v1/identity/oidc";
 const KEYS_HOST: &str = "bao.home.romaine.life";
 const KEYS_PATH: &str = "/v1/identity/oidc/.well-known/keys";
 pub const AUDIENCE: &str = "tuimail";
+/// The audience of the token the NAS's nightly job brings for the sealed copy (`copy.rs`): OpenBao gives it to the NAS's
+/// device alone.
+pub const BACKUP_AUDIENCE: &str = "tuimail-backup";
 /// The audience of the token the house's search brings to read the archive (`ask.rs`): OpenBao
 /// gives it to that service's account alone.
 pub const SEARCH_AUDIENCE: &str = "tuimail-search";

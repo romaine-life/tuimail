@@ -14,6 +14,7 @@ pub mod archive;
 pub mod ask;
 pub mod calls;
 pub mod client;
+mod copy;
 pub mod db;
 pub mod drafts;
 mod import;
@@ -44,6 +45,9 @@ pub const PATH: &str = "/relay";
 pub const HEALTH: &str = "/health";
 /// Where a copy of it says whether it can answer: else it is given no questions.
 pub const READY: &str = "/ready";
+/// Where the NAS's nightly job gets the store's sealed copy, and the one device whose token gets it.
+pub const BACKUP: &str = "/backup";
+pub const BACKUP_DEVICE: &str = "nas";
 /// How often a PC sends its token again. `romaine-auth home-token` gives back the token it
 /// holds while more than a minute of it is left, so a renewal can bring the same token with
 /// barely a minute to go: renewing more often than that minute means a fresh one always arrives

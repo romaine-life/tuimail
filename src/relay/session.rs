@@ -27,11 +27,13 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
 use super::calls::{No, Reader};
-use super::db::Place;
+use super::db::{Place, Seal};
 use super::one::{self, Work};
 use super::token::{Checked, TokenChecker};
 use super::vault::{Key, Vault};
-use super::{FromSession, HEALTH, MAX_MESSAGE, PATH, READY, ToSession, decode, encode};
+use super::{
+    BACKUP, BACKUP_DEVICE, FromSession, HEALTH, MAX_MESSAGE, PATH, READY, ToSession, decode, encode,
+};
 use crate::account::{self, Account};
 use crate::oauth::Tokens;
 use crate::secrets::{Credentials, Secret};
@@ -163,6 +165,9 @@ pub struct Shared {
     watching: Option<Vec<usize>>,
     /// Cancelled as this copy is to end: it answers what it was asked, and takes nothing new.
     pub ending: CancellationToken,
+    /// Where the sealed copy is made from, one at a time.
+    copied: Option<(Place, Seal)>,
+    copying: Arc<tokio::sync::Semaphore>,
     /// Their ids, in `accounts.toml`'s order.
     order: Vec<String>,
     checker: TokenChecker,
@@ -219,6 +224,8 @@ impl Shared {
             sends: false,
             watching: None,
             ending: CancellationToken::new(),
+            copied: None,
+            copying: Arc::new(tokio::sync::Semaphore::new(1)),
             vault,
             order,
             checker,
@@ -255,6 +262,19 @@ pub async fn main(args: impl Iterator<Item = String>) -> Result<()> {
     {
         return super::import::main(&args);
     }
+    if let [take, file, option, key] = args.as_slice()
+        && (take.as_str(), option.as_str()) == ("--take-copy", "--key-file")
+    {
+        let from: Box<dyn std::io::Read> = match file.as_str() {
+            "-" => Box::new(std::io::stdin()),
+            file => Box::new(std::fs::File::open(file).context("no such copy")?),
+        };
+        let from = std::io::BufReader::new(from);
+        let (place, key) = (Place::from_env()?, Key::read(&PathBuf::from(key))?);
+        let took = super::copy::take(&place, &key, from).await?;
+        println!("took {}", took.join(", "));
+        return Ok(());
+    }
     if args == ["--self-test"] {
         return super::selftest::run().await;
     }
@@ -282,6 +302,7 @@ pub async fn run(options: Options) -> Result<()> {
     let place = Place::from_env()?;
     let vault = Arc::new(Vault::open(&place, &key)?);
     let mut shared = Shared::new(accounts, Some(vault.clone()), TokenChecker::openbao()).await?;
+    shared.copied = Some((place.clone(), Seal::of(&key)));
     shared.reader = Some(Reader::new(
         (0..READERS)
             .map(|_| Vault::read_alone(&place, &key))
@@ -399,6 +420,7 @@ pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
     let app = Router::new()
         .route(HEALTH, get(|| async { "ok" }))
         .route(READY, get(ready))
+        .route(BACKUP, get(backup))
         .route("/watching", get(watching))
         .route(PATH, get(upgrade))
         .route("/archive/search", get(archive_search))
@@ -481,6 +503,42 @@ async fn upgrade(
             (StatusCode::UNAUTHORIZED, "token refused").into_response()
         }
     }
+}
+
+/// The store's sealed copy (`copy.rs`), for the NAS alone. One that fails is cut off, which its taker sees.
+async fn backup(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let good = match bearer(&headers) {
+        Some(token) => (shared.checker)
+            .check_for(token, super::token::BACKUP_AUDIENCE)
+            .await
+            .is_ok_and(|checked| checked.device == BACKUP_DEVICE),
+        None => false,
+    };
+    if !good {
+        logfile::warning("refused a backup: its token isn't the NAS's", None);
+        return (StatusCode::UNAUTHORIZED, "token refused").into_response();
+    }
+    let Some((place, seal)) = shared.copied.clone() else {
+        return (StatusCode::NOT_FOUND, "no store").into_response();
+    };
+    let Ok(turn) = shared.copying.clone().try_acquire_owned() else {
+        return (StatusCode::CONFLICT, "one is being made").into_response();
+    };
+    let (to, from) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        let _turn = turn;
+        match super::copy::give(&place, &seal, &to).await {
+            Ok(()) => logfile::note("gave the NAS a copy", None),
+            Err(e) => {
+                logfile::failed("giving the NAS a copy", None, &e);
+                let _ = to.send(Err(std::io::Error::other("cut off"))).await;
+            }
+        }
+    });
+    let body = futures::stream::unfold(from, |mut from| async {
+        from.recv().await.map(|some| (some, from))
+    });
+    axum::body::Body::from_stream(body).into_response()
 }
 
 /// The archive, when the token is the house's search's; else the refusal.
@@ -946,7 +1004,7 @@ mod door_tests {
     /// none while they are off.
     #[tokio::test(flavor = "multi_thread")]
     async fn only_its_own_token_changes_mail_and_opens_nothing_else() {
-        use crate::relay::token::{AUDIENCE, CHANGE_AUDIENCE, WINDOW_AUDIENCE};
+        use crate::relay::token::{AUDIENCE, BACKUP_AUDIENCE, CHANGE_AUDIENCE, WINDOW_AUDIENCE};
         for on in [false, true] {
             let key = Key::from_hex(&"9a".repeat(32)).unwrap();
             let place = db::scratch();
@@ -984,6 +1042,20 @@ mod door_tests {
             }
             let change = of(CHANGE_AUDIENCE);
             assert_eq!(ask("accounts", Some(change.clone())).await, 401);
+            for other in [
+                AUDIENCE,
+                WINDOW_AUDIENCE,
+                SEARCH_AUDIENCE,
+                CHANGE_AUDIENCE,
+                BACKUP_AUDIENCE,
+            ] {
+                // The last by a PC's own device.
+                assert_eq!(
+                    get_path(port, "/backup", &of(other)).await.0,
+                    401,
+                    "{other}"
+                );
+            }
             for path in ["/v1/here", "/archive/search?q=x", "/archive/read?id=1"] {
                 assert_eq!(get_path(port, path, &change).await.0, 401, "{path}");
             }

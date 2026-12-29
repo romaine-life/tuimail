@@ -48,7 +48,7 @@ const SEALED: [(&str, &str); 3] = [
     ("letters", "raw"),
 ];
 /// Their columns whose next number the database gives.
-const COUNTED: [(&str, &str); 4] = [
+pub(super) const COUNTED: [(&str, &str); 4] = [
     ("archive_messages", "id"),
     ("wishes", "id"),
     ("changes", "id"),
