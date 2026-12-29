@@ -107,6 +107,9 @@ fn today() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
+/// About what a server sends for one message's number.
+const NUMBER_BYTES: usize = 8;
+
 impl Vault {
     /// The archive's message with this Message-ID and size, if it holds one.
     fn archived_as(&self, message_id: &str, size: u32) -> Result<Option<i64>> {
@@ -333,7 +336,7 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
     for f in folders.iter().filter(|f| f.selectable) {
         // Never while a wish is made (`wishes.rs`), which would then be shown as it was before.
         let _turn = turns.turn.lock().await;
-        folder(vault, &mut session, caps, creds, &f.name, &mut done).await?;
+        folder(vault, &mut session, caps, creds, &f.name, false, &mut done).await?;
         if done.out_of_budget {
             break;
         }
@@ -343,25 +346,38 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
 }
 
 /// One folder's new messages archived, what left noted, and its list made as it is: in the account's turn.
+/// `quick`: the server is asked for all its numbers only when the count of those known and the new ones isn't its.
 pub(super) async fn folder(
     vault: &Vault,
     session: &mut imap::Session,
     caps: imap::Caps,
     creds: &Credentials,
     name: &str,
+    quick: bool,
     done: &mut Pass,
 ) -> Result<()> {
     let id = creds.account().id();
     let (uidvalidity, exists, modseq) = imap::select_with_modseq(session, caps, name).await?;
-    let present: HashSet<u32> = if exists == 0 {
-        HashSet::new()
-    } else {
-        imap::search(session, "ALL").await?.into_iter().collect()
-    };
+    let mut present: HashSet<u32> = HashSet::new();
+    if quick && exists > 0 {
+        present = vault.placed(&id, name, uidvalidity)?;
+        if let Some(top) = present.iter().max().copied().filter(|top| *top < u32::MAX) {
+            let behind = imap::search(session, &format!("UID {}:*", top + 1)).await?;
+            // `n:*` is the last one too, when none is behind.
+            present.extend(behind.into_iter().filter(|uid| *uid > top));
+        }
+    }
+    if exists > 0 && u32::try_from(present.len()) != Ok(exists) {
+        present = imap::search(session, "ALL").await?.into_iter().collect();
+        if quick {
+            vault.spend(&id, present.len() * NUMBER_BYTES)?;
+        }
+    }
     done.gone += vault.mark_gone(&id, name, uidvalidity, &present)?;
     let placed = vault.placed(&id, name, uidvalidity)?;
     let mut new: Vec<u32> = present.difference(&placed).copied().collect();
     new.sort_unstable();
+    let kept = done.kept;
     for batch in new.chunks(BATCH) {
         for header in imap::headers(session, batch).await? {
             // A letter being written is kept by itself (`drafts.rs`), not each version of it for good.
@@ -398,6 +414,12 @@ pub(super) async fn folder(
             vault.place(&id, name, uidvalidity, header.uid, message)?;
             done.placed += 1;
         }
+    }
+    if quick && done.kept > kept && lists::describe_some(vault).await.is_err() {
+        logfile::warning(
+            "a new message couldn't be described yet",
+            creds.number().into(),
+        );
     }
     let selected = (uidvalidity, modseq);
     // A list that can't be made keeps nothing from the archive.

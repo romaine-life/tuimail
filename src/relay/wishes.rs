@@ -327,10 +327,23 @@ fn refused(why: &str) -> Value {
     json!({ "id": 0, "refused": why })
 }
 
-/// `ask`: a wish kept and shown.
+/// `ask`: a wish kept and shown. Kind "look" is none: the folder is only looked at now, as ix itself put a
+/// letter in it.
 fn ask(db: &Connection, asked: &Value) -> Result<Value, No> {
     let mut a: Asked = serde_json::from_value(asked["asked"].clone())
         .map_err(|_| No::Asked("what is asked isn't given right"))?;
+    if a.kind == "look" {
+        let there: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM listed_folders WHERE account = ?1 AND name = ?2 AND selectable = 1)",
+            params![a.account, a.folder],
+            |r| r.get(0),
+        )?;
+        if !there {
+            return Ok(refused("that folder isn't there"));
+        }
+        to_look(db, &a.account, &a.folder)?;
+        return Ok(json!({ "id": 0, "refused": "" }));
+    }
     a.uids.sort_unstable();
     a.uids.dedup();
     let (many, back) = match a.kind.as_str() {
@@ -341,6 +354,11 @@ fn ask(db: &Connection, asked: &Value) -> Result<Value, No> {
     };
     if many == 0 || many > MOST_MESSAGES || a.uids.first() == Some(&0) {
         return Err(No::Asked("one ask is of 1 to 500 messages"));
+    }
+    if a.uids.last() >= Some(&super::drafts::FIRST) {
+        return Ok(refused(
+            "a letter that is still being written is changed in the window that writes it: open it there",
+        ));
     }
     let folder = |name: &str| -> Result<Option<(u32, bool)>> {
         Ok(db
@@ -473,7 +491,7 @@ fn end(db: &Connection, w: &Wish, state: &str, why: &str) -> Result<()> {
 
 /// A folder whose list isn't as the server has it since a move: kept with the move's end, so that a line lost
 /// before it is looked at leaves no list wrong.
-fn to_look(db: &Connection, account: &str, folder: &str) -> Result<()> {
+pub(super) fn to_look(db: &Connection, account: &str, folder: &str) -> Result<()> {
     db.execute(
         "INSERT INTO looks (account, folder) VALUES (?1, ?2) ON CONFLICT DO UPDATE SET tries = 0",
         params![account, folder],
@@ -941,7 +959,7 @@ async fn look_next(
         return Ok(false);
     };
     let mut done = archive::Pass::default();
-    let looked = archive::folder(vault, session, caps, creds, &name, &mut done).await;
+    let looked = archive::folder(vault, session, caps, creds, &name, true, &mut done).await;
     if (looked.is_ok() && !done.unlisted) || tries + 1 >= TRIES {
         vault.looked(&account, &name)?;
     } else {

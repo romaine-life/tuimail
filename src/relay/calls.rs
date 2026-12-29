@@ -7,7 +7,8 @@
 //! them, which the four home PCs may ask for: it opens neither `/relay`, `/backup` nor search's calls.
 //! A question is in the body, never in the address, and neither it nor anything of a mail is logged.
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, TryLockError};
 
 use anyhow::{Result, anyhow};
 use base64::Engine;
@@ -26,10 +27,16 @@ const PAGE: usize = 500;
 const PAGE_BYTES: usize = 400 << 10;
 const UIDS: usize = 20_000;
 const FLAGS: usize = 2_000;
+/// The most a search of a folder's texts finds.
+const TEXTS: usize = 2_000;
 /// A body up to this is given whole; past it in pieces of this.
 const PIECE: usize = 256 << 10;
 
-pub struct Reader(Mutex<Connection>);
+/// Its connections, so that a search of the whole archive holds up no list, and the folders' last answers.
+pub struct Reader {
+    all: Vec<Mutex<Connection>>,
+    folders: Mutex<HashMap<String, (u64, Value)>>,
+}
 
 /// Why there is no answer.
 pub enum No {
@@ -76,8 +83,8 @@ struct Ask {
     id: i64,
 }
 
-#[derive(Serialize)]
-struct Place {
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Place {
     folder: String,
     uidvalidity: u32,
     uid: u32,
@@ -85,34 +92,50 @@ struct Place {
     gone_at: i64,
 }
 
-#[derive(Serialize)]
-struct Message {
-    account: String,
-    folder: String,
-    uid: u32,
-    message_id: String,
-    in_reply_to: String,
-    refs: String,
-    date: i64,
-    from_name: String,
-    from_addr: String,
-    to_list: String,
-    cc_list: String,
-    subject: String,
-    attachments: bool,
-    seen: bool,
-    flagged: bool,
-    answered: bool,
-    draft: bool,
-    size: u32,
-    preview: String,
-    tags: String,
-    archived: Vec<Place>,
-    kept_at: i64,
-    kept_as: i64,
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct Message {
+    pub(super) account: String,
+    pub(super) folder: String,
+    pub(super) uid: u32,
+    pub(super) message_id: String,
+    pub(super) in_reply_to: String,
+    pub(super) refs: String,
+    pub(super) date: i64,
+    pub(super) from_name: String,
+    pub(super) from_addr: String,
+    pub(super) to_list: String,
+    pub(super) cc_list: String,
+    pub(super) subject: String,
+    pub(super) attachments: bool,
+    pub(super) seen: bool,
+    pub(super) flagged: bool,
+    pub(super) answered: bool,
+    pub(super) draft: bool,
+    pub(super) size: u32,
+    pub(super) preview: String,
+    pub(super) tags: String,
+    pub(super) archived: Vec<Place>,
+    pub(super) kept_at: i64,
+    pub(super) kept_as: i64,
 }
 
 impl Message {
+    /// Whether a word is in what a list is searched by, as LIKE finds it there.
+    fn has(&self, word: &str) -> bool {
+        let word = word.to_ascii_lowercase();
+        [
+            &self.subject,
+            &self.from_name,
+            &self.from_addr,
+            &self.to_list,
+            &self.cc_list,
+            &self.preview,
+        ]
+        .iter()
+        .any(|field| field.to_ascii_lowercase().contains(&word))
+    }
+
     fn bytes(&self) -> usize {
         300 + self.refs.len()
             + self.to_list.len()
@@ -235,8 +258,51 @@ fn next(m: &Message) -> String {
 }
 
 impl Reader {
-    pub fn new(db: Connection) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(db)))
+    /// Each of `all` reads alone (`Vault::read_alone`).
+    pub fn new(all: Vec<Connection>) -> Arc<Self> {
+        Arc::new(Self {
+            all: all.into_iter().map(Mutex::new).collect(),
+            folders: Mutex::default(),
+        })
+    }
+
+    /// One that nobody asks by now, or else the first once it is free.
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        for one in &self.all {
+            match one.try_lock() {
+                Ok(db) => return db,
+                Err(TryLockError::Poisoned(db)) => return db.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+        }
+        self.all[0].lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The account's folders with their counts, which take a tenth of a second to make, and are the same as
+    /// long as the store's number is.
+    fn folders(&self, db: &Connection, ask: &Ask) -> Result<Value, No> {
+        if ask.one {
+            return folders(db, ask);
+        }
+        let as_of = db.unchecked_transaction()?; // the number and the counts are of one moment
+        let number: i64 = as_of
+            .prepare_cached("SELECT number FROM last_change")?
+            .query_row([], |r| r.get(0))?;
+        let number = u64::try_from(number)?;
+        let kept = |all: &HashMap<String, (u64, Value)>| {
+            (all.get(&ask.account).filter(|(of, _)| *of == number))
+                .map(|(_, answer)| answer.clone())
+        };
+        if let Some(answer) = kept(&self.folders.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Ok(answer);
+        }
+        let answer = folders(&as_of, ask)?;
+        let empty = answer["folders"].as_array().is_none_or(Vec::is_empty);
+        if !empty {
+            let mut all = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+            all.insert(ask.account.clone(), (number, answer.clone()));
+        }
+        Ok(answer)
     }
 
     /// The answer to call `name` (as `search-archive`) with the question in `body`.
@@ -246,10 +312,10 @@ impl Reader {
         } else {
             serde_json::from_slice(body).map_err(|_| No::Asked("not a question of this call"))?
         };
-        let db = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let db = self.db();
         match name {
             "accounts" => accounts(&db),
-            "folders" => folders(&db, &ask),
+            "folders" => self.folders(&db, &ask),
             "count" => count(&db, &ask),
             "find" => find(&db, &ask),
             "header" => header(&db, &ask),
@@ -257,12 +323,13 @@ impl Reader {
             "tags" => tags(&db, &ask),
             "checked" => checked(&db, &ask),
             "body-read" => body_read(&db, &ask),
+            "search-text" => search_text(&db, &ask),
             "search-archive" => search_archive(&db, &ask),
             "complete" => complete(&db, &ask),
             "asks" => super::wishes::asks(&db, &ask.account, ask.to_make),
             "changes" => super::wishes::changes(&db, ask.most, ask.since, ask.id),
             "drafts" => super::drafts::read(&db, &ask.account, None),
-            "draft" => super::drafts::read(&db, &ask.account, Some(&ask.key)),
+            "draft" => super::drafts::read(&db, &ask.account, Some((&ask.key, ask.uid))),
             "deletes" => Ok(json!({ "deletes": [] })), // none is ever for good here
             _ => Err(No::Asked("there is no such call")),
         }
@@ -283,6 +350,7 @@ fn accounts(db: &Connection) -> Result<Value, No> {
 }
 
 fn folders(db: &Connection, ask: &Ask) -> Result<Value, No> {
+    let open = super::drafts::listed(db, &ask.account)?;
     let rows = db
         .prepare(
             "SELECT f.name, f.shown, f.delimiter, f.role, f.selectable, f.uidvalidity,
@@ -292,10 +360,12 @@ fn folders(db: &Connection, ask: &Ask) -> Result<Value, No> {
         )?
         .query_map(params![ask.account, ask.one, ask.folder], |r| {
             let delimiter: Option<String> = r.get(2)?;
-            Ok(json!({"account": ask.account, "name": r.get::<_, String>(0)?, "shown": r.get::<_, String>(1)?,
+            let name: String = r.get(0)?;
+            let total = r.get::<_, u32>(6)? + open.iter().filter(|m| m.folder == name).count() as u32;
+            Ok(json!({"account": ask.account, "name": name, "shown": r.get::<_, String>(1)?,
                 "has_delimiter": delimiter.is_some(), "delimiter": delimiter.unwrap_or_default(),
                 "role": r.get::<_, String>(3)?, "selectable": r.get::<_, bool>(4)?,
-                "uidvalidity": r.get::<_, u32>(5)?, "total": r.get::<_, u32>(6)?, "unread": r.get::<_, u32>(7)?}))
+                "uidvalidity": r.get::<_, u32>(5)?, "total": total, "unread": r.get::<_, u32>(7)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({ "folders": rows }))
@@ -307,7 +377,9 @@ fn count(db: &Connection, ask: &Ask) -> Result<Value, No> {
         params![ask.account, ask.folder],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    Ok(json!({"total": total, "unread": unread}))
+    let open = super::drafts::listed(db, &ask.account)?;
+    let open = open.iter().filter(|m| m.folder == ask.folder).count() as u32;
+    Ok(json!({"total": total + open, "unread": unread}))
 }
 
 fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
@@ -321,6 +393,10 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
                     .optional()?,
             );
         }
+        found.extend(
+            (super::drafts::listed(db, &ask.account)?.into_iter())
+                .filter(|m| m.folder == ask.folder && ask.uids.contains(&m.uid)),
+        );
         let (messages, cut) = page(found);
         let more = if cut || ask.uids.len() > PAGE {
             "more"
@@ -371,6 +447,7 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
             vec![one; 6],
         );
     }
+    let mut from = None;
     if !ask.after.is_empty() {
         let mut parts = ask.after.splitn(3, '/');
         let mut number = || parts.next().and_then(|p| p.parse::<i64>().ok());
@@ -378,6 +455,7 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
             return Err(No::Asked("after isn't an answer's next"));
         };
         let folder = parts.next().unwrap_or_default().to_string();
+        from = Some((date, uid, folder.clone()));
         add(
             " AND (l.date, l.uid, l.folder) < (?, ?, ?)",
             vec![Sql::Integer(date), Sql::Integer(uid), Sql::Text(folder)],
@@ -387,10 +465,24 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
         " ORDER BY l.date DESC, l.uid DESC, l.folder DESC LIMIT ?",
         vec![Sql::Integer(most as i64)],
     );
-    let found = db
+    let mut found = db
         .prepare(&sql)?
         .query_map(params_from_iter(with), message)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let place = |m: &Message| (m.date, i64::from(m.uid), m.folder.clone());
+    let open = found.len();
+    found.extend(
+        (super::drafts::listed(db, &ask.account)?.into_iter())
+            .filter(|m| !ask.in_folder || m.folder == ask.folder)
+            .filter(|m| !ask.has_until || m.date <= ask.until)
+            .filter(|_| !ask.unread_only && !ask.starred_only && ask.tags.is_empty())
+            .filter(|m| words.iter().all(|w| m.has(w)))
+            .filter(|m| from.as_ref().is_none_or(|from| place(m) < *from)),
+    );
+    if found.len() > open {
+        found.sort_by_cached_key(|m| std::cmp::Reverse(place(m)));
+        found.truncate(most);
+    }
     let full = found.len() == most;
     let (messages, cut) = page(found);
     let next = messages
@@ -463,6 +555,20 @@ fn header(db: &Connection, ask: &Ask) -> Result<Value, No> {
         db.query_row(&sql, params![ask.account, ask.folder, uid], message)
             .optional()?
     };
+    let found =
+        match found {
+            None if ask.folder != ARCHIVE => super::drafts::listed(db, &ask.account)?
+                .into_iter()
+                .find(|m| {
+                    m.folder == ask.folder
+                        && if ask.message_id.is_empty() {
+                            m.uid == ask.uid
+                        } else {
+                            m.message_id == ask.message_id
+                        }
+                }),
+            found => found,
+        };
     Ok(match found {
         Some(m) => json!({"found": true, "message": m}),
         None => json!({"found": false}),
@@ -480,6 +586,12 @@ fn uids(db: &Connection, ask: &Ask) -> Result<Value, No> {
             |r| r.get(0),
         )?
         .collect::<rusqlite::Result<_>>()?;
+    let open = super::drafts::listed(db, &ask.account)?;
+    found.extend(
+        (open.iter())
+            .filter(|m| m.folder == ask.folder && (ask.low..=ask.high).contains(&m.uid))
+            .map(|m| m.uid),
+    );
     let more = found.len() > UIDS;
     found.truncate(UIDS);
     Ok(json!({"uids": found, "more": more}))
@@ -502,7 +614,7 @@ fn tags(db: &Connection, ask: &Ask) -> Result<Value, No> {
     Ok(json!({"tags": tags, "next": next}))
 }
 
-/// A folder's messages as a check compares them, from UID `low` up.
+/// A folder's messages as a check compares them, from UID `low` up: those the mailbox has, so no open draft.
 fn checked(db: &Connection, ask: &Ask) -> Result<Value, No> {
     if ask.to_archive_below != 0 {
         return Err(No::Asked("what isn't archived is known here alone"));
@@ -543,14 +655,20 @@ fn body_read(db: &Connection, ask: &Ask) -> Result<Value, No> {
         )
         .optional()?
     };
-    let Some(id) = id else {
+    let raw: Option<Vec<u8>> = match id {
+        Some(id) => Some(db.query_row(
+            "SELECT raw FROM archive_messages WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?),
+        None if folder != ARCHIVE && uid >= super::drafts::FIRST => {
+            super::drafts::raw_of(db, account, uid)?
+        }
+        None => None,
+    };
+    let Some(raw) = raw else {
         return Ok(json!({"found": false}));
     };
-    let raw: Vec<u8> = db.query_row(
-        "SELECT raw FROM archive_messages WHERE id = ?1",
-        params![id],
-        |r| r.get(0),
-    )?;
     let parts = if raw.len() <= PIECE {
         0
     } else {
@@ -566,6 +684,38 @@ fn body_read(db: &Connection, ask: &Ask) -> Result<Value, No> {
             "size": raw.len(), "hash": hash(&raw)}),
         None => json!({"found": false, "parts": parts}),
     })
+}
+
+/// The folder's messages whose whole text has every word, the newest first: what the mail server would find.
+fn search_text(db: &Connection, ask: &Ask) -> Result<Value, No> {
+    let words: Vec<String> = match &ask.words {
+        Value::Null => Vec::new(),
+        words => {
+            serde_json::from_value(words.clone()).map_err(|_| No::Asked("words are a list"))?
+        }
+    };
+    let query = every_word(&words.join(" "));
+    if query.is_empty() {
+        return Ok(json!({ "uids": [] }));
+    }
+    let mut with: Vec<Sql> = [&ask.account, &ask.folder, &query]
+        .map(|text| Sql::Text(text.clone()))
+        .into();
+    let mut sql = String::from(
+        "SELECT uid FROM listed WHERE account = ? AND folder = ?
+             AND message IN (SELECT rowid FROM archive_text WHERE archive_text MATCH ?)",
+    );
+    for tag in ask.tags.iter().take(20) {
+        sql.push_str(" AND instr(' ' || tags || ' ', ?) > 0");
+        with.push(Sql::Text(format!(" {tag} ")));
+    }
+    sql.push_str(" ORDER BY date DESC, uid DESC LIMIT ?");
+    with.push(Sql::Integer(TEXTS as i64));
+    let uids: Vec<u32> = db
+        .prepare(&sql)?
+        .query_map(params_from_iter(with), |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({ "uids": uids }))
 }
 
 fn search_archive(db: &Connection, ask: &Ask) -> Result<Value, No> {
@@ -685,7 +835,7 @@ mod tests {
         let (dir, key) = store();
         let path = dir.join("session.db");
         let _vault = Vault::open(&path, &key).unwrap();
-        let reader = Reader::new(Vault::read_alone(&path, &key).unwrap());
+        let reader = Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]);
         for (name, body) in [
             ("find", r#"{"most": 5, "after": "x"}"#),
             ("find", r#"{"most": 5, "words": 3}"#),

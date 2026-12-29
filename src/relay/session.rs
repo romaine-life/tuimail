@@ -45,15 +45,22 @@ pub struct Options {
     pub accounts: PathBuf,
     /// Mail is changed by the calls too (`wishes.rs`): not without `--changes on`.
     pub changes: bool,
+    /// The mail servers are watched, so that what changes there is listed at once (`watch.rs`): not without `--watch on`.
+    pub watch: bool,
 }
 
 impl Options {
     pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --state FOLDER \
-                             --key-file FILE --accounts FILE [--changes on|off] (or --self-test)";
+                             --key-file FILE --accounts FILE [--changes on|off] [--watch on|off] (or --self-test)";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let (mut listen, mut state, mut key_file, mut accounts) = (None, None, None, None);
-        let mut changes = false;
+        let (mut changes, mut watch) = (false, false);
+        let on = |name: &str, value: &str| match value {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => bail!("{name} takes on or off"),
+        };
         while let Some(arg) = args.next() {
             let value = args.next().with_context(|| {
                 format!(
@@ -71,13 +78,8 @@ impl Options {
                 "--state" => state = Some(PathBuf::from(value)),
                 "--key-file" => key_file = Some(PathBuf::from(value)),
                 "--accounts" => accounts = Some(PathBuf::from(value)),
-                "--changes" => {
-                    changes = match value.as_str() {
-                        "on" => true,
-                        "off" => false,
-                        _ => bail!("--changes takes on or off"),
-                    }
-                }
+                "--changes" => changes = on("--changes", &value)?,
+                "--watch" => watch = on("--watch", &value)?,
                 other => bail!(
                     "unknown argument {:?}; usage: {}",
                     text::clean(other),
@@ -92,6 +94,7 @@ impl Options {
             key_file: key_file.with_context(|| missing("--key-file"))?,
             accounts: accounts.with_context(|| missing("--accounts"))?,
             changes,
+            watch,
         })
     }
 }
@@ -108,6 +111,8 @@ pub(super) struct Served {
 /// otherwise stay until its last token ran out, minutes, its workers holding the account's
 /// connections open for nobody.
 pub const QUIET_FOR: Duration = Duration::from_secs(75);
+/// Connections to the store that answer the reading calls.
+const READERS: usize = 3;
 
 pub struct Shared {
     /// How long a PC may say nothing ([`QUIET_FOR`]; shorter in tests).
@@ -237,10 +242,10 @@ pub async fn run(options: Options) -> Result<()> {
     let vault = Arc::new(Vault::open(&state.join(vault::FILE), &key)?);
     let mut shared = Shared::new(accounts, Some(vault.clone()), TokenChecker::openbao()).await?;
     shared.snapshots = Some(state.clone());
-    shared.reader = Some(Reader::new(Vault::read_alone(
-        &state.join(vault::FILE),
-        &key,
-    )?));
+    let readers: Result<Vec<_>> = (0..READERS)
+        .map(|_| Vault::read_alone(&state.join(vault::FILE), &key))
+        .collect();
+    shared.reader = Some(Reader::new(readers?));
     let numbers = super::number::Numbers::new(Vault::read_alone(&state.join(vault::FILE), &key)?)?;
     let _numbering = super::number::keep(numbers.clone());
     shared.numbers = Some(numbers);
@@ -252,6 +257,19 @@ pub async fn run(options: Options) -> Result<()> {
         .values()
         .map(|served| {
             super::archive::keep(
+                vault.clone(),
+                served.creds.clone(),
+                served.endpoints.clone(),
+            )
+        })
+        .collect();
+    // And looked at as soon as something changes there (`watch.rs`).
+    let _watching: Vec<_> = shared
+        .accounts
+        .values()
+        .filter(|_| options.watch)
+        .map(|served| {
+            super::watch::keep(
                 vault.clone(),
                 served.creds.clone(),
                 served.endpoints.clone(),
@@ -898,7 +916,7 @@ mod backup_tests {
             let (checker, _) = checker("k1");
             let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
             shared.snapshots = Some(dir.clone());
-            shared.reader = Some(Reader::new(Vault::read_alone(&path, &key).unwrap()));
+            shared.reader = Some(Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]));
             shared.changes = on;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -953,7 +971,7 @@ mod backup_tests {
         let (checker, _) = checker("k1");
         let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
         shared.snapshots = Some(dir.clone());
-        shared.reader = Some(Reader::new(Vault::read_alone(&path, &key).unwrap()));
+        shared.reader = Some(Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(serve(listener, Arc::new(shared)));

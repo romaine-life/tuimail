@@ -986,7 +986,7 @@ async fn live_the_lists_follow_the_server() {
     let path = dir.join(vault::FILE);
     let vault = Arc::new(vault::Vault::open(&path, &key).unwrap());
     let describing = tokio::spawn(lists::describe(vault.clone()));
-    let reader = calls::Reader::new(vault::Vault::read_alone(&path, &key).unwrap());
+    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key).unwrap()]);
     let alice = account("alice", Protocol::Imap);
     let id = alice.id();
     let tls = net::tls_config(alice.certificate.as_deref()).unwrap();
@@ -1092,7 +1092,7 @@ async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
     let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
     let path = dir.join(vault::FILE);
     let vault = vault::Vault::open(&path, &key).unwrap();
-    let reader = calls::Reader::new(vault::Vault::read_alone(&path, &key).unwrap());
+    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key).unwrap()]);
     let direct = account("bob", Protocol::Imap);
     let tls = || net::tls_config(direct.certificate.as_deref()).unwrap();
     let straight = Endpoints::of(&direct, tls());

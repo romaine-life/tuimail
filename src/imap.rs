@@ -413,6 +413,33 @@ pub async fn uid_next(session: &mut Session, folder: &str) -> Result<(u32, u32)>
     ))
 }
 
+/// What tells that a folder changed without opening it, from STATUS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Numbers {
+    pub uidvalidity: u32,
+    pub uid_next: u32,
+    pub messages: u32,
+    pub unseen: u32,
+    /// Its HIGHESTMODSEQ, 0 where the server keeps none.
+    pub modseq: u64,
+}
+
+pub async fn numbers(session: &mut Session, caps: Caps, folder: &str) -> Result<Numbers> {
+    let asked = if caps.condstore {
+        "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ)"
+    } else {
+        "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN)"
+    };
+    let mailbox = timed(TIMEOUT, "STATUS", session.status(folder, asked)).await?;
+    Ok(Numbers {
+        uidvalidity: mailbox.uid_validity.unwrap_or(0),
+        uid_next: mailbox.uid_next.unwrap_or(0),
+        messages: mailbox.exists,
+        unseen: mailbox.unseen.unwrap_or(0),
+        modseq: mailbox.highest_modseq.unwrap_or(0),
+    })
+}
+
 /// What SELECT says about a folder.
 #[derive(Clone, Debug)]
 pub struct Selected {

@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
 
 use super::vault::Vault;
@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS listed (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS listed_by_date ON listed (account, folder, date, uid);
 CREATE INDEX IF NOT EXISTS listed_by_account ON listed (account, date, uid, folder);
+CREATE INDEX IF NOT EXISTS listed_to_count ON listed (account, folder);
+CREATE INDEX IF NOT EXISTS listed_unread ON listed (account, folder) WHERE NOT seen;
 CREATE TABLE IF NOT EXISTS listed_accounts (
     account TEXT PRIMARY KEY,
     state TEXT NOT NULL,
@@ -156,6 +158,36 @@ impl Vault {
             .optional()?;
         let (uidvalidity, modseq) = row.unwrap_or_default();
         Ok((uidvalidity, u64::try_from(modseq).unwrap_or(0)))
+    }
+
+    /// The folders that are watched for a change (`watch.rs`).
+    pub(super) fn watched(&self, account: &str) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut names = db.prepare(
+            "SELECT name FROM listed_folders WHERE account = ?1 AND selectable = 1 ORDER BY name != 'INBOX', name",
+        )?;
+        let names = names
+            .query_map(params![account], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// Whether the folder's list is of these numbers already.
+    pub(super) fn listed_so(
+        &self,
+        account: &str,
+        folder: &str,
+        now: imap::Numbers,
+    ) -> Result<bool> {
+        if now.modseq == 0 || self.listed_as_of(account, folder)? != (now.uidvalidity, now.modseq) {
+            return Ok(false);
+        }
+        let listed: u32 = self.db().query_row(
+            "SELECT count(*) FROM listed WHERE account = ?1 AND folder = ?2",
+            params![account, folder],
+            |row| row.get(0),
+        )?;
+        Ok(listed == now.messages)
     }
 
     fn listed_uids(&self, account: &str, folder: &str) -> Result<HashSet<u32>> {
@@ -381,29 +413,27 @@ pub(super) async fn look(
 }
 
 /// The next messages described, and how many: on a big stack, as HTML can nest deeply.
-async fn describe_some(vault: &Arc<Vault>) -> Option<usize> {
+pub(super) async fn describe_some(vault: &Vault) -> Result<usize> {
+    let next = vault.undescribed()?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let vault = vault.clone();
     mail::in_background(
-        move || -> Result<usize> {
-            let all: Vec<_> = vault
-                .undescribed()?
-                .into_iter()
+        move || -> Vec<_> {
+            (next.into_iter())
                 .map(|(id, raw)| {
                     // One that can't be read is listed without its details.
                     let read = mail::contained(|| (mail::summarize(&raw), mail::preview_of(&raw)));
                     let (summary, preview) = read.unwrap_or_default();
                     (id, summary, preview)
                 })
-                .collect();
-            vault.described(&all)?;
-            Ok(all.len())
+                .collect()
         },
-        move |done| {
-            let _ = tx.send(done);
+        move |all| {
+            let _ = tx.send(all);
         },
     );
-    rx.await.ok()??.ok()
+    let all = (rx.await.ok().flatten()).context("a thread to describe them on")?;
+    vault.described(&all)?;
+    Ok(all.len())
 }
 
 /// Describes the archive's messages for the lists, those there are and those that come, from now on.
@@ -411,12 +441,12 @@ pub async fn describe(vault: Arc<Vault>) {
     let mut failing = false;
     loop {
         match describe_some(&vault).await {
-            Some(0) => tokio::time::sleep(LOOK_EVERY).await,
-            Some(_) => {
+            Ok(0) => tokio::time::sleep(LOOK_EVERY).await,
+            Ok(_) => {
                 failing = false;
                 tokio::time::sleep(PAUSE).await;
             }
-            None => {
+            Err(_) => {
                 if !failing {
                     logfile::warning("the archive's messages couldn't be described", None);
                 }

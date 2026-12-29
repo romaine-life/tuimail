@@ -22,6 +22,7 @@ mod selftest;
 pub mod session;
 pub mod token;
 pub mod vault;
+pub mod watch;
 pub mod wishes;
 
 use std::time::Duration;
