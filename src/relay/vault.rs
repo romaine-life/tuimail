@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS credentials (
 /// The fact that a session has lived on this store.
 pub(super) const LIVES: &str = "lives";
 /// Which tables this program needs: raised with each change of them.
-const TABLES: i64 = 1;
+const TABLES: i64 = 2;
 
 /// A 256-bit key, used as is (no passphrase to stretch).
 #[derive(Clone)]

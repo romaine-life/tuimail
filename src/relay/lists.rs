@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS archive_details (
     attachments BIGINT NOT NULL,
     preview TEXT NOT NULL
 );
+-- Since version 2: what a search of the lists looks in, at once and not one after another.
+ALTER TABLE archive_details ADD COLUMN IF NOT EXISTS lowered TEXT GENERATED ALWAYS AS
+    (lower(subject || chr(1) || from_name || chr(1) || from_addr || chr(1) || to_list || chr(1) || cc_list || chr(1) || preview)) STORED;
 CREATE TABLE IF NOT EXISTS known_addresses (
     addr TEXT PRIMARY KEY,
     name TEXT NOT NULL,

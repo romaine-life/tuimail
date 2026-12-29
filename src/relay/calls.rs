@@ -435,11 +435,9 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
         }
     };
     for word in words.iter().take(64) {
-        let one = like(word, "%");
         add(
-            " AND (d.subject ILIKE ? ESCAPE '\\' OR d.from_name ILIKE ? ESCAPE '\\' OR d.from_addr ILIKE ? ESCAPE '\\'
-               OR d.to_list ILIKE ? ESCAPE '\\' OR d.cc_list ILIKE ? ESCAPE '\\' OR d.preview ILIKE ? ESCAPE '\\')",
-            vec![one; 6],
+            " AND d.lowered LIKE lower(?) ESCAPE '\\'",
+            vec![like(word, "%")],
         );
     }
     let mut from = None;
