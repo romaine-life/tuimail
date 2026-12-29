@@ -554,20 +554,23 @@ static void trial_star(struct trial *t, struct tmail_app *app, uint64_t until) {
         app->selected = at;
         app->focus = tmail_focus_list;
         app->has_status = false;
-        const uint32_t before = atomic_load(&t->his.changes);
-        trial_press(app, 's');
-        const str status = app->has_status ? buf_str(&app->status.text) : (str){};
-        // What it says begins so when it is no: nothing of a letter is in that.
-        buf_format(&said, "it says \"%.*s\", asked at once %u", str_starts_with(status, STR("Not")) ? (int)status.len : 0, status.ptr,
-                   atomic_load(&t->his.changes) - before);
-        (void)trial_turns(t, app, trial_no, nullptr, trial_quiet_ms);
-        buf_format(&said, ", asked in all %u", atomic_load(&t->his.changes) - before);
         size_t account = (size_t)s.account;
-        tmail_app_check(app, account, buf_str(&s.folder)); // ix asks the mail server, so what ix has then is the server's
-        const uint64_t ms = trial_turns(t, app, trial_checked, &account, trial_wait_ms);
         const str id = buf_str(&app->accounts.items[account].id);
-        buf_format(&said, "; a star at the service: %s, in ix: %s, which had %s the mail server", trial_starred(t->his.to, id, buf_str(&s.folder), (uint32_t)s.uid),
-                   trial_starred(tmail_line(), id, buf_str(&s.folder), (uint32_t)s.uid), ms == UINT64_MAX ? "not yet asked" : "asked");
+        for (size_t on = 0; on < 2; on++) { // set, then taken off
+            const uint32_t before = atomic_load(&t->his.changes);
+            trial_press(app, 's');
+            const str status = app->has_status ? buf_str(&app->status.text) : (str){};
+            // What it says begins so when it is no: nothing of a letter is in that.
+            buf_format(&said, "%s: it says \"%.*s\"", on == 0 ? "on" : "; off", str_starts_with(status, STR("Not")) ? (int)status.len : 0, status.ptr);
+            (void)trial_turns(t, app, trial_no, nullptr, trial_quiet_ms);
+            buf_format(&said, ", asked %u", atomic_load(&t->his.changes) - before);
+            tmail_app_check(app, account, buf_str(&s.folder)); // ix asks the mail server, so what ix has then is the server's
+            const uint64_t ms = trial_turns(t, app, trial_checked, &account, trial_wait_ms);
+            (void)trial_turns(t, app, trial_no, nullptr, trial_quiet_ms);
+            buf_format(&said, ", waiting %zu; a star at the service: %s, in ix: %s, which had %s the mail server", (size_t)app->accounts.items[account].waiting,
+                       trial_starred(t->his.to, id, buf_str(&s.folder), (uint32_t)s.uid), trial_starred(tmail_line(), id, buf_str(&s.folder), (uint32_t)s.uid),
+                       ms == UINT64_MAX ? "not yet asked" : "asked");
+        }
     }
     trial_say("tuimail: the trial's window asked for a star", STR("the cluster's tuimail"), &said);
     buf_drop(&said);
@@ -601,7 +604,7 @@ static void trial_once(struct trial *t, uint64_t until) {
             buf_format(&said, "at the service: %s, in ix: %s", trial_starred(t->his.to, id, buf_str(&was.folder), (uint32_t)was.uid),
                        trial_starred(tmail_line(), id, buf_str(&was.folder), (uint32_t)was.uid));
         }
-        trial_say("tuimail: whether the letter of the trial's refused star has one", STR("both"), &said);
+        trial_say("tuimail: whether the letter of the trial's star has one", STR("both"), &said);
         buf_drop(&said);
         trial_differ(t, app);
     } else {
