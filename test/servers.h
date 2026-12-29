@@ -691,17 +691,6 @@ static uint32_t servers_deliver(struct servers *s, const char *folder, str raw) 
     return uid;
 }
 
-// The message under uid in folder as it is there now; its uid is 0 when it isn't. Its bytes are the server's.
-static struct servers_mail servers_look(struct servers *s, const char *folder, uint32_t uid) {
-    struct servers_mail found = {};
-    platform_mutex_lock(&s->mu);
-    const struct servers_folder *f = servers_folder(s, str_from(folder));
-    for (size_t i = 0; i < f->len; i++) {
-        found = f->mail[i].uid == uid ? f->mail[i] : found;
-    }
-    platform_mutex_unlock(&s->mu);
-    return found;
-}
 
 static size_t servers_count(struct servers *s, const char *folder) {
     platform_mutex_lock(&s->mu);
