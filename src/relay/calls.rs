@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, TryLockError};
 
-use super::db::{self, Connection, OptionalExtension, Row, Val as Sql, params};
+use super::db::{self, Connection, OptionalExtension, Row, Val as Sql, held, params};
 use super::terms;
 use anyhow::{Result, anyhow};
 use base64::Engine;
@@ -257,7 +257,7 @@ impl Reader {
                 Err(TryLockError::WouldBlock) => {}
             }
         }
-        self.all[0].lock().unwrap_or_else(|e| e.into_inner())
+        held(&self.all[0])
     }
 
     /// The account's folders with their counts, which take a tenth of a second to make, and are the same as

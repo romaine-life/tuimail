@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::db::{self, Connection, params};
+use super::db::{self, Connection, held, params};
 use anyhow::Result;
 use tokio::sync::watch;
 
@@ -97,7 +97,7 @@ impl Numbers {
 
     /// As the store has it now.
     pub fn now(&self) -> Result<u64> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let db = held(&self.db);
         let number: i64 = db
             .prepare_cached("SELECT number FROM last_change")?
             .query_row(params![], |r| r.get(0))?;

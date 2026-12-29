@@ -310,6 +310,22 @@ fn block<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// The lock on what is asked of the store. Whoever waits for it says so to the runtime, as `block` does: a worker that stood
+/// still unsaid could be the one that hears the network, and the holder would never have its answer.
+pub fn held<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    use std::sync::TryLockError;
+    match lock.try_lock() {
+        Ok(got) => return got,
+        Err(TryLockError::Poisoned(e)) => return e.into_inner(),
+        Err(TryLockError::WouldBlock) => {}
+    }
+    let wait = || lock.lock().unwrap_or_else(|e| e.into_inner());
+    match Handle::try_current() {
+        Ok(_) => tokio::task::block_in_place(wait),
+        Err(_) => wait(),
+    }
+}
+
 fn runtime() -> &'static Runtime {
     static OWN: OnceLock<Runtime> = OnceLock::new();
     OWN.get_or_init(|| {

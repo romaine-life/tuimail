@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
-use super::db::{Connection, OptionalExtension, Place, Seal, TOLD, params};
+use super::db::{Connection, OptionalExtension, Place, Seal, TOLD, held, params};
 use crate::config;
 use crate::secrets::Secret;
 
@@ -113,7 +113,7 @@ impl Vault {
     }
 
     pub(super) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        held(&self.db)
     }
 
     pub(super) fn turns(&self, account: &str) -> Arc<Turns> {
@@ -280,5 +280,39 @@ mod tests {
         assert!(!kept.windows(9).any(|w| w == b"refresh-2"));
         let other = Key::from_hex(&KEY.replace('0', "1")).unwrap();
         assert!(Vault::open(&place, &other).is_err());
+    }
+
+    /// Tasks that wait for the store's one connection never keep the runtime from bringing its answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn many_at_once_never_hang() {
+        let vault = Arc::new(Vault::open(&db::scratch(), &Key::from_hex(KEY).unwrap()).unwrap());
+        let all = (0..16).map(|_| {
+            let vault = vault.clone();
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    let one = vault
+                        .db()
+                        .query_row("SELECT 1::bigint", params![], |r| r.get::<_, i64>(0));
+                    assert_eq!(one.unwrap(), 1);
+                    tokio::task::yield_now().await;
+                }
+            })
+        });
+        let all: Vec<_> = all.collect();
+        // Hung, the runtime's own clock stands too: a thread has it.
+        let (done, ends) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if ends
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .is_err()
+            {
+                eprintln!("it hangs");
+                std::process::abort();
+            }
+        });
+        for one in all {
+            one.await.unwrap();
+        }
+        let _ = done.send(());
     }
 }
