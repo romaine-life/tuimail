@@ -158,6 +158,14 @@ message Settings {
   uint64 agent_changes_per_hour = 16 [(default) = 300, (on_this_pc) = true]; // 1 to 100,000
 }
 
+// A letter the cluster's tuimail has as it is written (src/writing.c): the composer's, or one it isn't told yet is over.
+message Letter {
+  string account = 1;
+  string key = 2;
+  uint32 version = 3; // the last it has
+  bool over = 4;
+}
+
 message Save {
   Place place = 1;
   Focus focus = 2;
@@ -174,4 +182,5 @@ message Save {
   SignIn sign_in = 13;
   Settings settings = 14;
   reserved 15; // the accounts whose sign-in was carried from Windows' Credential Manager
+  repeated Letter letters = 16;
 }

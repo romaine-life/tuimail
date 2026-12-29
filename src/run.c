@@ -126,6 +126,7 @@ STATUS static enum status run_loop(struct tmail_app *app, struct tui_terminal *t
         run_say_close(app);
         // Written only when where the person is changed (saved.c), before the wait, which is a move's stopping spot.
         tmail_saved_checkpoint(app);
+        tmail_app_writing_turn(app);
         // Every event comes back through here, so the first safe moment after release-ready is
         // seen as it comes.
         tmail_app_restart_if_due(app);

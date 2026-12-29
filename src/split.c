@@ -2,7 +2,7 @@
 // (ix/outside's outside_line_mail) and ix's own. Each call goes to the one that has what it is about.
 //
 //   the service   the lists, the messages, the archive, the tags, the changes to undo; and what is asked of mail there is:
-//                 read, star, answered, a tag, a move, a move back
+//                 read, star, answered, a tag, a move, a move back; and the letter being written
 //   ix            what is sent, put in a folder or unsubscribed from, with its text (the folder TMAIL_ASKED_FOLDER), the
 //                 words looked for at a server, a look asked for, and whatever else changes ix's own records
 //   both          what waits (Asks) and how the accounts are found (Accounts): one answer made of the two
@@ -87,7 +87,8 @@ static enum split_to split_where(const struct lang_call *call, const void *in) {
     } else {
         const struct lang_call *const at_service[] = {&tmail_rec_folders_call, &tmail_rec_count_call, &tmail_rec_tags_call,
                                                       &tmail_rec_search_archive_call, &tmail_rec_complete_call, &tmail_rec_changes_call,
-                                                      &tmail_rec_deletes_call, &tmail_rec_add_change_call};
+                                                      &tmail_rec_deletes_call, &tmail_rec_add_change_call, &tmail_rec_put_draft_call,
+                                                      &tmail_rec_end_draft_call};
         waiting = true;
         for (size_t i = 0; i < sizeof at_service / sizeof at_service[0]; i++) {
             waiting = waiting && !str_eq(name, at_service[i]->name);
