@@ -566,7 +566,9 @@ static uint32_t trial_total(struct tmail_app *app, enum tmail_folder_role role) 
 static bool trial_made(struct tmail_app *app, void *ctx) {
     const struct trial_step *s = ctx;
     if (s->what == trial_drafts || s->what == trial_no_drafts) {
-        return trial_total(app, tmail_folder_drafts) == (s->what == trial_drafts ? 1 : 0);
+        // The service has it as it is now, or knows that it is over. It lists none that is still written in Drafts: that is looked at in the mailbox.
+        const struct tmail_app_writing *w = &app->writing;
+        return !w->busy && (s->what == trial_no_drafts ? w->len == 0 : w->len == 1 && w->letters[0].version > s->uid);
     }
     if (app->accounts.items[0].waiting > 0) { // not yet made at the mail server
         return false;
@@ -630,7 +632,6 @@ static void trial_changes(struct trial *t, struct tmail_app *app, struct buf *sa
     size_t made = 0;
     for (; made < sizeof names / sizeof names[0]; made++) {
         struct trial_step s = {.t = t, .folder = buf_str(&folder), .uid = uid, .trash = trash};
-        uint64_t wait = trial_wait_ms;
         switch (made) {
         case 0: trial_press(app, 's'); s.what = trial_is_starred; break;
         case 1: trial_press(app, 'z'); s.what = trial_is_not_starred; break;
@@ -645,22 +646,26 @@ static void trial_changes(struct trial *t, struct tmail_app *app, struct buf *sa
             app->composer->field = tmail_field_body;
             tmail_composer_paste(app->composer, STR("The boat is at pier 1."), nullptr);
             s.what = trial_drafts;
-            wait = trial_draft_ms;
+            s.uid = 0;
             break;
         case 9:
+            (void)trial_turns(t, app, trial_no, nullptr, trial_draft_ms / 2); // the service waits a minute before it puts it in Drafts
+            s.uid = app->writing.len == 1 ? app->writing.letters[0].version : UINT32_MAX;
             tmail_composer_paste(app->composer, STR(" And then at pier 2."), nullptr);
-            (void)trial_turns(t, app, trial_no, nullptr, 2 * trial_wait_ms + trial_quiet_ms); // the minute in which it is put in the place of the first
             s.what = trial_drafts;
-            wait = trial_draft_ms;
             break;
-        default: tmail_app_composer_close(app); s.what = trial_no_drafts; wait = trial_draft_ms; break;
+        default:
+            (void)trial_turns(t, app, trial_no, nullptr, trial_draft_ms / 2); // and this one in the first's place
+            tmail_app_composer_close(app);
+            s.what = trial_no_drafts;
+            break;
         }
         struct buf no; // what it says at once: gone from its status line before the wait is over
         buf_init(&no, alloc_heap());
         if (app->has_status && app->status.error) {
             buf_put(&no, buf_str(&app->status.text));
         }
-        const uint64_t ms = trial_turns(t, app, trial_made, &s, wait);
+        const uint64_t ms = trial_turns(t, app, trial_made, &s, trial_wait_ms);
         if (ms == UINT64_MAX) {
             buf_format(said, "it said \"%.*s\"; ", (int)no.len, no.ptr); // the mailbox is made up, and so is what is said of it
         }
