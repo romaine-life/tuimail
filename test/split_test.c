@@ -5,9 +5,8 @@
 #include <platform/core.h>
 #include <platform/thread.h>
 #include <retry.h>
-#include <string.h>
+#include <test_harness.h>
 
-#include "check.h"
 #include "tuimail/calls.h"
 
 // A place that is asked: what waits there is one row, numbered 1 at both.
