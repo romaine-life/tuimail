@@ -472,6 +472,17 @@ impl Vault {
             )?)
     }
 
+    /// Whether the folder may have messages that [`Self::is_draft_version`] leaves out.
+    pub(super) fn leaves_versions_out(&self, account: &str, folder: &str) -> Result<bool> {
+        Ok(self
+            .db()
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM listed_folders WHERE account = ?1 AND name = ?2 AND role IN ('drafts', 'trash'))
+                     AND EXISTS (SELECT 1 FROM draft_versions v JOIN drafts d ON d.draft = v.draft WHERE d.account = ?1)",
+            )?
+            .query_row(params![account, folder], |r| r.get(0))?)
+    }
+
     /// Whether it is in Drafts, or was a draft put from here.
     pub(super) fn is_draft(&self, account: &str, folder: &str, message_id: &str) -> Result<bool> {
         Ok(self

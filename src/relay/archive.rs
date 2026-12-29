@@ -347,6 +347,7 @@ pub async fn pass(vault: &Vault, creds: &Credentials, endpoints: &Endpoints) -> 
 
 /// One folder's new messages archived, what left noted, and its list made as it is: in the account's turn.
 /// `quick`: the server is asked for all its numbers only when the count of those known and the new ones isn't its.
+/// In a folder with drafts' versions, which aren't known here, the count may come out by chance: there it always is.
 pub(super) async fn folder(
     vault: &Vault,
     session: &mut imap::Session,
@@ -359,7 +360,7 @@ pub(super) async fn folder(
     let id = creds.account().id();
     let (uidvalidity, exists, modseq) = imap::select_with_modseq(session, caps, name).await?;
     let mut present: HashSet<u32> = HashSet::new();
-    if quick && exists > 0 {
+    if quick && exists > 0 && !vault.leaves_versions_out(&id, name)? {
         present = vault.placed(&id, name, uidvalidity)?;
         if let Some(top) = present.iter().max().copied().filter(|top| *top < u32::MAX) {
             let behind = imap::search(session, &format!("UID {}:*", top + 1)).await?;
