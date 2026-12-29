@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures::{SinkExt, StreamExt};
@@ -221,6 +221,8 @@ pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
         .route(HEALTH, get(|| async { "ok" }))
         .route(PATH, get(upgrade))
         .route(BACKUP, get(backup))
+        .route("/archive/search", get(archive_search))
+        .route("/archive/read", get(archive_read))
         .with_state(shared);
     axum::serve(listener, app).await?;
     Ok(())
@@ -252,6 +254,77 @@ async fn upgrade(
         Err(_) => {
             logfile::warning("refused a PC: its token isn't good", None);
             (StatusCode::UNAUTHORIZED, "token refused").into_response()
+        }
+    }
+}
+
+/// The archive, when the token is the house's search's; else the refusal.
+async fn asked(shared: &Shared, headers: &HeaderMap) -> Result<Arc<Vault>, Response> {
+    let good = match bearer(headers) {
+        Some(token) => shared
+            .checker
+            .check_for(token, super::token::SEARCH_AUDIENCE)
+            .await
+            .is_ok(),
+        None => false,
+    };
+    if !good {
+        logfile::warning(
+            "refused a search: its token isn't the house's search's",
+            None,
+        );
+        return Err((StatusCode::UNAUTHORIZED, "token refused").into_response());
+    }
+    shared
+        .vault
+        .clone()
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "no store").into_response())
+}
+
+async fn archive_search(
+    State(shared): State<Arc<Shared>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let vault = match asked(&shared, &headers).await {
+        Ok(vault) => vault,
+        Err(refusal) => return refusal,
+    };
+    let query = uri.query().unwrap_or_default();
+    let typed = super::ask::value(query, "q").unwrap_or_default();
+    let most = super::ask::value(query, "n")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(5);
+    match super::ask::search(vault, &typed, most)
+        .await
+        .map(|told| serde_json::to_string(&told))
+    {
+        Ok(Ok(json)) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
+        _ => {
+            logfile::warning("a search of the archive failed", None); // never with what was asked
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the archive can't be searched",
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn archive_read(State(shared): State<Arc<Shared>>, uri: Uri, headers: HeaderMap) -> Response {
+    let vault = match asked(&shared, &headers).await {
+        Ok(vault) => vault,
+        Err(refusal) => return refusal,
+    };
+    let id = super::ask::value(uri.query().unwrap_or_default(), "id")
+        .and_then(|id| id.parse().ok())
+        .unwrap_or(-1);
+    match super::ask::read(vault, id).await {
+        Ok(Some(text)) => text.into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no such message").into_response(),
+        Err(_) => {
+            logfile::warning("reading from the archive failed", None);
+            (StatusCode::INTERNAL_SERVER_ERROR, "it can't be read").into_response()
         }
     }
 }
@@ -525,16 +598,20 @@ mod tests {
 mod backup_tests {
     use super::*;
     use crate::relay::token::tests::{checker, claims, good, token};
-    use crate::relay::token::{BACKUP_AUDIENCE, ISSUER};
+    use crate::relay::token::{BACKUP_AUDIENCE, ISSUER, SEARCH_AUDIENCE};
     use crate::relay::vault::{Key, Vault};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn get(port: u16, token: &str) -> (u16, Vec<u8>) {
+        get_path(port, "/backup", token).await
+    }
+
+    async fn get_path(port: u16, path: &str, token: &str) -> (u16, Vec<u8>) {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
         let request = format!(
-            "GET /backup HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
@@ -583,6 +660,48 @@ mod backup_tests {
         let other = claims(BACKUP_AUDIENCE, ISSUER, 300);
         assert_eq!(get(port, &token("k1", other)).await.0, 401);
         assert_eq!(get(port, "").await.0, 401);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_the_houses_search_reads_the_archive() {
+        const RAW: &[u8] = b"From: Ann <ann@example.com>\r\nTo: bob@example.com\r\nSubject: Quarterly figures\r\nMessage-ID: <q1@example.com>\r\nDate: Thu, 19 Nov 2026 10:00:00 +0000\r\n\r\nThe numbers are in the spreadsheet.\r\n";
+        let dir = std::env::temp_dir().join(format!("tuimail-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = Key::from_hex(&"9a".repeat(32)).unwrap();
+        let vault = Arc::new(Vault::open(&dir.join("session.db"), &key).unwrap());
+        let id = vault
+            .archive(RAW, "The numbers are in the spreadsheet.")
+            .unwrap();
+        let (checker, _) = checker("k1");
+        let shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve(listener, Arc::new(shared)));
+
+        let search = token("k1", claims(SEARCH_AUDIENCE, ISSUER, 300));
+        for path in [
+            "/archive/search?q=NUMBERS+%22the%20spreadsheet%22",
+            "/archive/search?q=%22-*+numbers+OR+%ZZ%",
+        ] {
+            let (status, body) = get_path(port, path, &search).await;
+            assert_eq!(status, 200);
+            assert!(String::from_utf8_lossy(&body).contains("The numbers are"));
+        }
+        let (status, _) = get_path(port, &format!("/archive/read?id={id}"), &search).await;
+        assert_eq!(status, 200);
+        assert_eq!(get_path(port, "/archive/read?id=-5", &search).await.0, 404);
+        // A PC's token, the backup's, and none: refused. And search's opens nothing else.
+        let backup = claims(BACKUP_AUDIENCE, ISSUER, 300);
+        for other in [good(300), token("k1", backup), String::new()] {
+            assert_eq!(
+                get_path(port, "/archive/search?q=numbers", &other).await.0,
+                401
+            );
+            assert_eq!(get_path(port, "/archive/read?id=1", &other).await.0, 401);
+        }
+        assert_eq!(get(port, &search).await.0, 401);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

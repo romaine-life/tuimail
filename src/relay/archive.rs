@@ -302,7 +302,7 @@ impl Vault {
 }
 
 /// A message's text for the index, laid out on a big-stack thread (HTML can nest deeply).
-async fn words(raw: Vec<u8>) -> String {
+pub(super) async fn words(raw: Vec<u8>) -> String {
     let (tx, rx) = tokio::sync::oneshot::channel();
     mail::in_background(
         move || {

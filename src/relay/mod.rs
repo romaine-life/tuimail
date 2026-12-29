@@ -11,6 +11,7 @@
 //! encoded [`ToSession`] or [`FromSession`] each.
 
 pub mod archive;
+pub mod ask;
 pub mod client;
 pub mod pc;
 mod selftest;
