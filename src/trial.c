@@ -603,6 +603,9 @@ static void trial_tags(struct tmail_app *app, bool on) {
     tmail_app_targets(app, &targets);
     struct tmail_groups groups = {};
     tmail_app_grouped(targets.items, targets.len, &groups, app->a);
+    for (size_t g = 0; g < groups.len; g++) { // as tmail_app_pick_tag has it
+        (void)tmail_app_uidvalidity_read(app, groups.items[g].account, buf_str(&groups.items[g].folder), &groups.items[g].uidvalidity);
+    }
     tmail_app_tag(app, &groups, STR("trial"), on);
     tmail_groups_drop(&groups);
     tmail_keys_drop(&targets);
@@ -652,7 +655,16 @@ static void trial_changes(struct trial *t, struct tmail_app *app, struct buf *sa
             break;
         default: tmail_app_composer_close(app); s.what = trial_no_drafts; wait = trial_draft_ms; break;
         }
+        struct buf no; // what it says at once: gone from its status line before the wait is over
+        buf_init(&no, alloc_heap());
+        if (app->has_status && app->status.error) {
+            buf_put(&no, buf_str(&app->status.text));
+        }
         const uint64_t ms = trial_turns(t, app, trial_made, &s, wait);
+        if (ms == UINT64_MAX) {
+            buf_format(said, "it said \"%.*s\"; ", (int)no.len, no.ptr); // the mailbox is made up, and so is what is said of it
+        }
+        buf_drop(&no);
         if (ms == UINT64_MAX) {
             break;
         }
@@ -663,9 +675,6 @@ static void trial_changes(struct trial *t, struct tmail_app *app, struct buf *sa
     const size_t all = sizeof names / sizeof names[0];
     buf_format(said, "round %u, steps made %zu of %zu%s%s, a change within %llu ms", t->round, made, all, made < all ? ", not made: " : "", made < all ? names[made] : "",
                (unsigned long long)most);
-    if (made < all && app->has_status) { // the mailbox is made up, and so is what is said of it
-        buf_format(said, ", it says \"%.*s\"", (int)app->status.text.len, app->status.text.ptr);
-    }
     if (app->composer != nullptr) {
         tmail_app_composer_close(app);
         (void)trial_turns(t, app, trial_no, nullptr, trial_quiet_ms);
