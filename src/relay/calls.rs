@@ -2,7 +2,7 @@
 //! answer JSON, with the names and the fields of ix/tuimail's own calls (its `gen/tuimail/calls.proto`),
 //! so that its window can ask here as it asks ix's backend. What it changes is in `wishes.rs`.
 //!
-//! They only read. The store is open for them a second time, for reading alone, so SQLite refuses a change;
+//! They only read. The store is open for them a second time, for reading alone, so the database refuses a change;
 //! none of them reaches a mail server. Only a token OpenBao signed for audience `tuimail-window` opens
 //! them, which the four home PCs may ask for: it opens neither `/relay`, `/backup` nor search's calls.
 //! A question is in the body, never in the address, and neither it nor anything of a mail is logged.
@@ -10,11 +10,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, TryLockError};
 
+use super::db::{self, Connection, OptionalExtension, Row, Val as Sql, params};
+use super::terms;
 use anyhow::{Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rusqlite::types::Value as Sql;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -155,13 +155,13 @@ const LISTED: &str = "SELECT l.account, l.folder, l.uid, coalesce(d.message_id, 
      l.draft, coalesce(d.size, (SELECT size FROM archive_messages WHERE id = l.message), 0), coalesce(d.preview, ''), l.tags, 0, l.message
      FROM listed l LEFT JOIN archive_details d ON d.message = l.message";
 /// And as the archive has it, in an account it was in.
-const KEPT: &str = "SELECT ?1, ?2, m.id, m.message_id, coalesce(d.in_reply_to, ''),
+const KEPT: &str = "SELECT ?1::text, ?2::text, m.id, m.message_id, coalesce(d.in_reply_to, ''),
      coalesce(d.refs, ''), m.date, coalesce(d.from_name, ''), coalesce(d.from_addr, ''), coalesce(d.to_list, ''),
      coalesce(d.cc_list, ''), coalesce(d.subject, m.subject), coalesce(d.attachments, 0), 0, 0, 0, 0,
      m.size, coalesce(d.preview, ''), '', m.kept_at, 0
      FROM archive_messages m LEFT JOIN archive_details d ON d.message = m.id WHERE m.id = ?3";
 
-fn message(r: &Row) -> rusqlite::Result<Message> {
+fn message(r: &Row) -> db::Result<Message> {
     Ok(Message {
         account: r.get(0)?,
         folder: r.get(1)?,
@@ -196,26 +196,6 @@ fn like(text: &str, before: &str) -> Sql {
         .replace('%', "\\%")
         .replace('_', "\\_");
     Sql::Text(format!("{before}{clean}%"))
-}
-
-/// A question of the archive in FTS5's syntax: every word, `word*` for what a word begins with. A word is
-/// a run of letters and digits, as the index has them; nothing else typed means anything.
-fn every_word(typed: &str) -> String {
-    let mut out = Vec::new();
-    for piece in typed.split_whitespace() {
-        let begins = piece.ends_with('*');
-        let mut words: Vec<String> = piece
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(|w| format!("\"{w}\""))
-            .collect();
-        if begins && let Some(last) = words.last_mut() {
-            last.push('*');
-        }
-        out.extend(words);
-    }
-    out.truncate(64);
-    out.join(" ")
 }
 
 /// The account, the folder and the UID a body's key names, as ix writes it: the account and the folder each
@@ -286,10 +266,10 @@ impl Reader {
         if ask.one {
             return folders(db, ask);
         }
-        let as_of = db.unchecked_transaction()?; // the number and the counts are of one moment
+        let as_of = db.moment()?; // the number and the counts are of one moment
         let number: i64 = as_of
             .prepare_cached("SELECT number FROM last_change")?
-            .query_row([], |r| r.get(0))?;
+            .query_row(params![], |r| r.get(0))?;
         let number = u64::try_from(number)?;
         let kept = |all: &HashMap<String, (u64, Value)>| {
             (all.get(&ask.account).filter(|(of, _)| *of == number))
@@ -305,6 +285,14 @@ impl Reader {
             all.insert(ask.account.clone(), (number, answer.clone()));
         }
         Ok(answer)
+    }
+
+    /// Whether the store answers.
+    pub fn answers(&self) -> bool {
+        (self
+            .db()
+            .query_row("SELECT 1::bigint", params![], |r| r.get::<_, i64>(0)))
+        .is_ok()
     }
 
     /// The answer to call `name` (as `search-archive`) with the question in `body`.
@@ -341,13 +329,13 @@ impl Reader {
 fn accounts(db: &Connection) -> Result<Value, No> {
     let rows = db
         .prepare("SELECT account, state, since, looked FROM listed_accounts ORDER BY account")?
-        .query_map([], |r| {
+        .query_map(params![], |r| {
             let state: String = r.get(1)?;
             let why = if state == "online" { "" } else { "its mail server can't be asked now" };
             Ok(json!({"account": r.get::<_, String>(0)?, "state": state, "why": why,
                 "since": r.get::<_, i64>(2)?, "looked": r.get::<_, i64>(3)?, "pc": "the home cluster"}))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<db::Result<Vec<_>>>()?;
     Ok(json!({ "accounts": rows }))
 }
 
@@ -358,7 +346,7 @@ fn folders(db: &Connection, ask: &Ask) -> Result<Value, No> {
             "SELECT f.name, f.shown, f.delimiter, f.role, f.selectable, f.uidvalidity,
                  (SELECT count(*) FROM listed l WHERE l.account = f.account AND l.folder = f.name),
                  (SELECT count(*) FROM listed l WHERE l.account = f.account AND l.folder = f.name AND NOT l.seen)
-             FROM listed_folders f WHERE f.account = ?1 AND (NOT ?2 OR f.name = ?3) ORDER BY f.name",
+             FROM listed_folders f WHERE f.account = ?1 AND (NOT ?2::bool OR f.name = ?3) ORDER BY f.name",
         )?
         .query_map(params![ask.account, ask.one, ask.folder], |r| {
             let delimiter: Option<String> = r.get(2)?;
@@ -369,13 +357,13 @@ fn folders(db: &Connection, ask: &Ask) -> Result<Value, No> {
                 "role": r.get::<_, String>(3)?, "selectable": r.get::<_, bool>(4)?,
                 "uidvalidity": r.get::<_, u32>(5)?, "total": total, "unread": r.get::<_, u32>(7)?}))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<db::Result<Vec<_>>>()?;
     Ok(json!({ "folders": rows }))
 }
 
 fn count(db: &Connection, ask: &Ask) -> Result<Value, No> {
     let (total, unread): (u32, u32) = db.query_row(
-        "SELECT count(*), coalesce(sum(NOT seen), 0) FROM listed WHERE account = ?1 AND folder = ?2",
+        "SELECT count(*), count(*) FILTER (WHERE NOT seen) FROM listed WHERE account = ?1 AND folder = ?2",
         params![ask.account, ask.folder],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -386,15 +374,20 @@ fn count(db: &Connection, ask: &Ask) -> Result<Value, No> {
 
 fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
     if !ask.uids.is_empty() {
-        let one = format!("{LISTED} WHERE l.account = ?1 AND l.folder = ?2 AND l.uid = ?3");
-        let mut one = db.prepare(&one)?;
-        let mut found = Vec::new();
-        for uid in ask.uids.iter().take(PAGE) {
-            found.extend(
-                one.query_row(params![ask.account, ask.folder, uid], message)
-                    .optional()?,
-            );
-        }
+        let one = format!(
+            "{LISTED} WHERE l.account = ?1 AND l.folder = ?2
+                 AND l.uid IN (SELECT value::bigint FROM json_array_elements_text(?3::text::json))"
+        );
+        let some = &ask.uids[..ask.uids.len().min(PAGE)];
+        let mut found = db
+            .prepare(&one)?
+            .query_map(
+                params![ask.account, ask.folder, serde_json::to_string(some)?],
+                message,
+            )?
+            .collect::<db::Result<Vec<_>>>()?;
+        // As they were asked.
+        found.sort_by_cached_key(|m| some.iter().position(|uid| *uid == m.uid));
         found.extend(
             (super::drafts::listed(db, &ask.account)?.into_iter())
                 .filter(|m| m.folder == ask.folder && ask.uids.contains(&m.uid)),
@@ -421,7 +414,7 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
         add(" AND l.folder = ?", vec![Sql::Text(ask.folder.clone())]);
     }
     if ask.has_until {
-        add(" AND l.date <= ?", vec![Sql::Integer(ask.until)]);
+        add(" AND l.date <= ?", vec![Sql::Int(ask.until)]);
     }
     if ask.unread_only {
         add(" AND NOT l.seen", vec![]);
@@ -431,7 +424,7 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
     }
     for tag in ask.tags.iter().take(20) {
         add(
-            " AND instr(' ' || l.tags || ' ', ?) > 0",
+            " AND strpos(' ' || l.tags || ' ', ?) > 0",
             vec![Sql::Text(format!(" {tag} "))],
         );
     }
@@ -444,8 +437,8 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
     for word in words.iter().take(64) {
         let one = like(word, "%");
         add(
-            " AND (d.subject LIKE ? ESCAPE '\\' OR d.from_name LIKE ? ESCAPE '\\' OR d.from_addr LIKE ? ESCAPE '\\'
-               OR d.to_list LIKE ? ESCAPE '\\' OR d.cc_list LIKE ? ESCAPE '\\' OR d.preview LIKE ? ESCAPE '\\')",
+            " AND (d.subject ILIKE ? ESCAPE '\\' OR d.from_name ILIKE ? ESCAPE '\\' OR d.from_addr ILIKE ? ESCAPE '\\'
+               OR d.to_list ILIKE ? ESCAPE '\\' OR d.cc_list ILIKE ? ESCAPE '\\' OR d.preview ILIKE ? ESCAPE '\\')",
             vec![one; 6],
         );
     }
@@ -460,17 +453,17 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
         from = Some((date, uid, folder.clone()));
         add(
             " AND (l.date, l.uid, l.folder) < (?, ?, ?)",
-            vec![Sql::Integer(date), Sql::Integer(uid), Sql::Text(folder)],
+            vec![Sql::Int(date), Sql::Int(uid), Sql::Text(folder)],
         );
     }
     add(
         " ORDER BY l.date DESC, l.uid DESC, l.folder DESC LIMIT ?",
-        vec![Sql::Integer(most as i64)],
+        vec![Sql::Int(most as i64)],
     );
     let mut found = db
         .prepare(&sql)?
-        .query_map(params_from_iter(with), message)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .query_map(&with, message)?
+        .collect::<db::Result<Vec<_>>>()?;
     let place = |m: &Message| (m.date, i64::from(m.uid), m.folder.clone());
     let open = found.len();
     found.extend(
@@ -496,7 +489,7 @@ fn find(db: &Connection, ask: &Ask) -> Result<Value, No> {
 }
 
 /// Where the archive saw a message in the account, first seen first.
-fn places(db: &Connection, account: &str, id: i64) -> rusqlite::Result<Vec<Place>> {
+fn places(db: &Connection, account: &str, id: i64) -> db::Result<Vec<Place>> {
     db.prepare(
         "SELECT folder, uidvalidity, uid, seen_at, coalesce(gone_at, 0) FROM archive_places
          WHERE message = ?1 AND account = ?2 ORDER BY seen_at, folder, uid",
@@ -514,7 +507,7 @@ fn places(db: &Connection, account: &str, id: i64) -> rusqlite::Result<Vec<Place
 }
 
 /// The archive's message `id` as the account's archive has it; none where the account never had it.
-fn kept(db: &Connection, account: &str, id: i64) -> rusqlite::Result<Option<Message>> {
+fn kept(db: &Connection, account: &str, id: i64) -> db::Result<Option<Message>> {
     let archived = places(db, account, id)?;
     if archived.is_empty() {
         return Ok(None);
@@ -587,7 +580,7 @@ fn uids(db: &Connection, ask: &Ask) -> Result<Value, No> {
             params![ask.account, ask.folder, ask.low, ask.high, UIDS as i64 + 1],
             |r| r.get(0),
         )?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<db::Result<_>>()?;
     let open = super::drafts::listed(db, &ask.account)?;
     found.extend(
         (open.iter())
@@ -603,11 +596,11 @@ fn tags(db: &Connection, ask: &Ask) -> Result<Value, No> {
     let accounts = serde_json::to_string(&ask.accounts)?;
     let tags: Vec<String> = db
         .prepare(
-            "SELECT DISTINCT tags FROM listed WHERE tags > ?1 AND account IN (SELECT value FROM json_each(?2))
+            "SELECT DISTINCT tags FROM listed WHERE tags > ?1 AND account IN (SELECT json_array_elements_text(?2::text::json))
              ORDER BY tags LIMIT 200",
         )?
         .query_map(params![ask.after, accounts], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<db::Result<_>>()?;
     let next = if tags.len() == 200 {
         tags[199].clone()
     } else {
@@ -634,7 +627,7 @@ fn checked(db: &Connection, ask: &Ask) -> Result<Value, No> {
                     "answered": r.get::<_, bool>(3)?, "draft": r.get::<_, bool>(4)?, "tags": r.get::<_, String>(5)?})))
             },
         )?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<db::Result<_>>()?;
     let next = if flags.len() > FLAGS {
         flags[FLAGS].0
     } else {
@@ -660,11 +653,7 @@ fn body_read(db: &Connection, ask: &Ask) -> Result<Value, No> {
         .optional()?
     };
     let raw: Option<Vec<u8>> = match id {
-        Some(id) => Some(db.query_row(
-            "SELECT raw FROM archive_messages WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )?),
+        Some(id) => super::archive::raw_of(db, id)?,
         None if folder == ASKED => super::letters::raw_of(db, account, uid)?,
         None if folder != ARCHIVE && uid >= super::drafts::FIRST => {
             super::drafts::raw_of(db, account, uid)?
@@ -699,42 +688,38 @@ fn search_text(db: &Connection, ask: &Ask) -> Result<Value, No> {
             serde_json::from_value(words.clone()).map_err(|_| No::Asked("words are a list"))?
         }
     };
-    let query = every_word(&words.join(" "));
-    if query.is_empty() {
+    let Some(query) = terms::every(&words.join(" ")) else {
         return Ok(json!({ "uids": [] }));
-    }
+    };
     let mut with: Vec<Sql> = [&ask.account, &ask.folder, &query]
         .map(|text| Sql::Text(text.clone()))
         .into();
     let mut sql = String::from(
         "SELECT uid FROM listed WHERE account = ? AND folder = ?
-             AND message IN (SELECT rowid FROM archive_text WHERE archive_text MATCH ?)",
+             AND message IN (SELECT message FROM archive_text WHERE words @@ ?::text::tsquery)",
     );
     for tag in ask.tags.iter().take(20) {
-        sql.push_str(" AND instr(' ' || tags || ' ', ?) > 0");
+        sql.push_str(" AND strpos(' ' || tags || ' ', ?) > 0");
         with.push(Sql::Text(format!(" {tag} ")));
     }
     sql.push_str(" ORDER BY date DESC, uid DESC LIMIT ?");
-    with.push(Sql::Integer(TEXTS as i64));
+    with.push(Sql::Int(TEXTS as i64));
     let uids: Vec<u32> = db
         .prepare(&sql)?
-        .query_map(params_from_iter(with), |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .query_map(&with, |r| r.get(0))?
+        .collect::<db::Result<_>>()?;
     Ok(json!({ "uids": uids }))
 }
 
 fn search_archive(db: &Connection, ask: &Ask) -> Result<Value, No> {
     let typed = ask.words.as_str().unwrap_or_default();
-    let query = every_word(typed);
-    if query.is_empty() || ask.most == 0 {
+    let Some(query) = terms::every(typed).filter(|_| ask.most > 0) else {
         return Ok(json!({ "messages": [] }));
-    }
+    };
     let ids: Vec<i64> = db
-        .prepare(
-            "SELECT rowid FROM archive_text WHERE archive_text MATCH ?1 ORDER BY rank LIMIT ?2",
-        )?
+        .prepare(super::archive::BEST)?
         .query_map(params![query, ask.most.min(PAGE) as i64], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<db::Result<_>>()?;
     let mut found = Vec::new();
     for id in ids {
         // In the account that saw it first, once.
@@ -757,8 +742,8 @@ fn complete(db: &Connection, ask: &Ask) -> Result<Value, No> {
     }
     let rows = db
         .prepare(
-            "SELECT addr, name, used, last FROM known_addresses WHERE addr LIKE ?1 ESCAPE '\\'
-             OR name LIKE ?1 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\' ORDER BY used DESC, last DESC, addr LIMIT ?3",
+            "SELECT addr, name, used, last FROM known_addresses WHERE addr ILIKE ?1 ESCAPE '\\'
+             OR name ILIKE ?1 ESCAPE '\\' OR name ILIKE ?2 ESCAPE '\\' ORDER BY used DESC, last DESC, addr LIMIT ?3",
         )?
         .query_map(
             params![like(&ask.begins, ""), like(&ask.begins, "% "), ask.most.min(PAGE) as i64],
@@ -767,7 +752,7 @@ fn complete(db: &Connection, ask: &Ask) -> Result<Value, No> {
                     "used": r.get::<_, i64>(2)?, "last": r.get::<_, i64>(3)?}))
             },
         )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<db::Result<Vec<_>>>()?;
     Ok(json!({ "addresses": rows }))
 }
 
@@ -789,8 +774,8 @@ pub fn take_addresses(db: &mut Connection, lines: &str) -> Result<usize> {
             .map_err(|_| anyhow!("line {} isn't an address", taken + 1))?;
         tx.execute(
             "INSERT INTO known_addresses (addr, name, used, last) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(addr) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END,
-                 used = max(used, excluded.used), last = max(last, excluded.last)",
+             ON CONFLICT (addr) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN known_addresses.name ELSE excluded.name END,
+                 used = greatest(known_addresses.used, excluded.used), last = greatest(known_addresses.last, excluded.last)",
             params![k.addr.to_lowercase(), k.name, k.used, k.last],
         )?;
         taken += 1;
@@ -799,48 +784,43 @@ pub fn take_addresses(db: &mut Connection, lines: &str) -> Result<usize> {
     Ok(taken)
 }
 
+/// Whom he wrote to is offered as he types, the most written to first.
+pub(super) fn wrote_to(db: &Connection, addr: &str, name: &str, at: i64) -> db::Result<()> {
+    db.execute(
+        "INSERT INTO known_addresses (addr, name, used, last) VALUES (?1, ?2, 1, ?3)
+         ON CONFLICT (addr) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN known_addresses.name ELSE excluded.name END,
+             used = known_addresses.used + 1, last = greatest(known_addresses.last, excluded.last)",
+        params![addr.to_lowercase(), name, at],
+    )?;
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::relay::vault::{Key, Vault};
 
-    fn store() -> (std::path::PathBuf, Key) {
-        let dir = std::env::temp_dir().join(format!(
-            "tuimail-calls-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        (dir, Key::from_hex(&"cd".repeat(32)).unwrap())
-    }
-
     #[test]
     fn the_calls_store_cannot_be_written_through() {
-        let (dir, key) = store();
-        let path = dir.join("session.db");
-        let vault = Vault::open(&path, &key).unwrap();
-        let db = Vault::read_alone(&path, &key).unwrap();
+        let place = db::scratch();
+        let key = Key::from_hex(&"cd".repeat(32)).unwrap();
+        let _vault = Vault::open(&place, &key).unwrap();
+        let db = Vault::read_alone(&place, &key);
         for change in [
             "DELETE FROM archive_messages",
             "UPDATE credentials SET secret = ''",
-            "CREATE TABLE x (y)",
+            "CREATE TABLE x (y BIGINT)",
         ] {
-            assert!(db.execute(change, []).is_err());
+            assert!(db.execute(change, params![]).is_err());
         }
-        assert!(
-            db.execute_batch("PRAGMA query_only = OFF; DELETE FROM listed;")
-                .is_err()
-        );
-        drop(vault);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_question_that_is_broken_is_an_error_not_a_crash() {
-        let (dir, key) = store();
-        let path = dir.join("session.db");
-        let _vault = Vault::open(&path, &key).unwrap();
-        let reader = Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]);
+        let place = db::scratch();
+        let key = Key::from_hex(&"cd".repeat(32)).unwrap();
+        let _vault = Vault::open(&place, &key).unwrap();
+        let reader = Reader::new(vec![Vault::read_alone(&place, &key)]);
         for (name, body) in [
             ("find", r#"{"most": 5, "after": "x"}"#),
             ("find", r#"{"most": 5, "words": 3}"#),
@@ -859,6 +839,5 @@ mod tests {
             let body = json!({"words": typed, "most": 5}).to_string();
             assert!(reader.answer("search-archive", body.as_bytes()).is_ok());
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

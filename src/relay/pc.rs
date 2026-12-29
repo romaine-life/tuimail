@@ -695,12 +695,10 @@ mod archive_tests {
     use crate::relay::token::tests::{checker, good};
     use crate::relay::vault::{Key, Vault};
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_pc_searches_and_reads_the_sessions_archive() {
-        let dir = std::env::temp_dir().join(format!("tuimail-pc-archive-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         let key = Key::from_hex(&"ef".repeat(32)).unwrap();
-        let vault = Arc::new(Vault::open(&dir.join("session.db"), &key).unwrap());
+        let vault = Arc::new(Vault::open(&crate::relay::db::scratch(), &key).unwrap());
         let raw = b"From: ann@example.com\r\nSubject: Boat insurance\r\nMessage-ID: <b@x>\r\n\r\nRenewal attached.\r\n";
         let id = vault.archive(raw, "Renewal attached.").unwrap();
         let (checker, _) = checker("k1");
@@ -726,7 +724,6 @@ mod archive_tests {
         assert_eq!(found[0].id, id);
         assert_eq!(found[0].subject, "Boat insurance");
         assert_eq!(link.read_archived(id).await.unwrap().unwrap(), raw);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

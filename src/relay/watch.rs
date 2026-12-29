@@ -12,14 +12,15 @@
 //! It only looks. Each look has the account's turn, so none falls into the middle of a change (`wishes.rs`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::Notify;
 
 use super::archive::{self, Pass};
-use super::vault::Vault;
+use super::vault::{Vault, fact, state};
 use crate::account::Protocol;
 use crate::imap::{self, Numbers};
 use crate::logfile::{self, Class};
@@ -36,25 +37,61 @@ const WAIT_MOST: Duration = Duration::from_secs(60);
 const NUMBERS_BYTES: usize = 200;
 
 /// So long without one of its connections, and the account isn't watched: the house's alert says so.
-const MISSED_FOR: Duration = Duration::from_secs(60 * 60);
+const MISSED_FOR: i64 = 60 * 60;
 
-/// When each of an account's two connections last did what it is for: the inbox's, and the folders'.
-pub struct Stands([Mutex<Instant>; 2]);
+/// When each of an account's two connections last did what it is for (Unix seconds): the inbox's, and the folders'.
+/// It is kept in the store, so that every copy of the session can say it, and one that begins doesn't make it new.
+pub struct Stands {
+    number: usize,
+    held: [AtomicI64; 2],
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn name(number: usize) -> String {
+    format!("account {number} was watched")
+}
 
 impl Stands {
-    pub fn new() -> Self {
-        Self([Mutex::new(Instant::now()), Mutex::new(Instant::now())])
+    pub fn of(vault: &Vault, number: usize) -> Self {
+        let last = (fact(&vault.db(), &name(number)).ok().flatten()).unwrap_or_else(now);
+        Self {
+            number,
+            held: [AtomicI64::new(last), AtomicI64::new(last)],
+        }
     }
 
     fn held(&self, which: usize) {
-        *self.0[which].lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        self.held[which].store(now(), Ordering::Relaxed);
     }
 
-    pub fn stands(&self) -> bool {
-        self.0
-            .iter()
-            .all(|at| at.lock().unwrap_or_else(PoisonError::into_inner).elapsed() < MISSED_FOR)
+    fn since(&self) -> i64 {
+        (self.held.iter().map(|at| at.load(Ordering::Relaxed)).min()).unwrap_or(0)
     }
+}
+
+/// Keeps in the store how the watching stands, from now on.
+pub fn tell(vault: Arc<Vault>, all: Vec<Arc<Stands>>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            for one in &all {
+                let _ = state(&vault.db(), &name(one.number), one.since());
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    })
+}
+
+/// Whether each of these accounts was watched within the hour, by whichever copy.
+pub fn all_stand(vault: &Vault, numbers: &[usize]) -> bool {
+    let db = vault.db();
+    !numbers.is_empty()
+        && numbers.iter().all(|number| {
+            let last = fact(&db, &name(*number)).ok().flatten();
+            last.is_some_and(|at| now() - at < MISSED_FOR)
+        })
 }
 
 /// Keeps the account's lists as its server has them, from now on. A POP3 account has none.

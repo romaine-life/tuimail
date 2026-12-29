@@ -1,23 +1,23 @@
-//! The session's own store: an SQLCipher file, encrypted with a key the session reads from a
-//! file (on the home cluster, OpenBao's `secret/services/tuimail` through an ExternalSecret).
-//! It holds what each account signs in with (the refresh token, or the password), kept only
-//! once a login with it worked, so the house's one sign-in survives restarts.
+//! The session's own store, in its database (`db.rs`): what each account signs in with (the refresh token, or the
+//! password), kept only once a login with it worked, so the house's one sign-in survives restarts; and beside it the
+//! archive, the lists, what is to be changed or sent. The first of them, the letters and the drafts are sealed with a
+//! key the session reads from a file (on the home cluster, OpenBao's `secret/services/tuimail` through an
+//! ExternalSecret); neither the database nor its copies have it.
 //!
-//! Only a build with SQLCipher opens it (Linux's: Cargo.toml); any other refuses, rather than
-//! write the sign-ins to a plain file.
+//! The tables are made here, by the first copy of a new version that starts, while copies of the version before go on
+//! using them. So a change of them only ever adds: a table, an index, a column that has a default. What nobody uses
+//! any more goes a release later.
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use anyhow::{Context, Result};
 
+use super::db::{Connection, OptionalExtension, Place, Seal, TOLD, params};
+use crate::config;
 use crate::secrets::Secret;
-use crate::{config, store};
-
-/// The store's file, in the session's state folder.
-pub const FILE: &str = "session.db";
 
 /// The key file's most bytes: 64 hex digits and a line end.
 const MAX_KEY_FILE: u64 = 128;
@@ -25,12 +25,16 @@ const MAX_KEY_FILE: u64 = 128;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS credentials (
     account TEXT PRIMARY KEY,
-    secret TEXT NOT NULL,
-    kept_at INTEGER NOT NULL
+    secret BYTEA NOT NULL,
+    kept_at BIGINT NOT NULL
 );
 ";
+/// The fact that a session has lived on this store.
+pub(super) const LIVES: &str = "lives";
+/// Which tables this program needs: raised with each change of them.
+const TABLES: i64 = 1;
 
-/// A 256-bit key, given to SQLCipher as is (no passphrase to stretch).
+/// A 256-bit key, used as is (no passphrase to stretch).
 #[derive(Clone)]
 pub struct Key([u8; 32]);
 
@@ -64,16 +68,19 @@ impl Key {
         Some(Self(key))
     }
 
-    fn hex(&self) -> String {
+    pub(super) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(super) fn hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
 pub struct Vault {
     db: Mutex<Connection>,
-    /// Its key, for snapshots, which are encrypted with it too.
-    key: Key,
     turns: Mutex<HashMap<String, Arc<Turns>>>,
+    ending: AtomicBool,
 }
 
 /// An account's, between what looks at its server and what changes mail there.
@@ -87,68 +94,22 @@ pub(super) struct Turns {
     pub(super) post: tokio::sync::Notify,
 }
 
-/// SQLCipher sets itself up as the first connection is opened, and one opened meanwhile finds it not ready.
-fn first_alone() {
-    static FIRST: std::sync::Once = std::sync::Once::new();
-    FIRST.call_once(|| drop(Connection::open_in_memory()));
-}
-
 impl Vault {
-    /// Opens (or makes) the store at `path` with `key`. A key that isn't the file's is refused,
-    /// as is a build without SQLCipher.
-    pub fn open(path: &Path, key: &Key) -> Result<Self> {
-        let shown = config::shown(path);
-        let flags = rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        first_alone();
-        let db = Connection::open_with_flags(path, flags)
-            .with_context(|| format!("cannot open {shown}"))?;
-        Self::key(&db, key).with_context(|| format!("cannot open {shown}"))?;
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;",
-        )?;
-        db.execute_batch(SCHEMA)
-            .and_then(|()| db.execute_batch(super::archive::SCHEMA))
-            .and_then(|()| db.execute_batch(super::lists::SCHEMA))
-            .and_then(|()| db.execute_batch(super::wishes::SCHEMA))
-            .and_then(|()| db.execute_batch(super::drafts::SCHEMA))
-            .and_then(|()| db.execute_batch(super::letters::SCHEMA))
-            .and_then(|()| super::drafts::begin(&db))
-            .and_then(|()| super::lists::begin(&db))
-            .and_then(|()| super::number::begin(&db))
-            .with_context(|| format!("cannot set up {shown}"))?;
-        store::Store::protect(path).with_context(|| format!("cannot protect {shown}"))?;
+    /// Opens the store at `place` with `key`, and makes its tables where they aren't. A key that isn't the store's is
+    /// refused.
+    pub fn open(place: &Place, key: &Key) -> Result<Self> {
+        let mut db = Connection::new(place, Seal::of(key));
+        tables(&mut db).context("cannot set up the store")?;
         Ok(Self {
             db: Mutex::new(db),
-            key: key.clone(),
             turns: Mutex::default(),
+            ending: AtomicBool::new(false),
         })
     }
 
-    /// The store at `path` opened to be read alone: SQLite itself refuses a change by it. Beside the one that
-    /// writes, so neither waits for the other.
-    pub fn read_alone(path: &Path, key: &Key) -> Result<Connection> {
-        let shown = config::shown(path);
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        first_alone();
-        let db = Connection::open_with_flags(path, flags)
-            .with_context(|| format!("cannot open {shown}"))?;
-        Self::key(&db, key).with_context(|| format!("cannot open {shown}"))?;
-        db.execute_batch("PRAGMA query_only = ON;")?;
-        Ok(db)
-    }
-
-    /// Gives SQLCipher the key, after checking this build has SQLCipher, and checks the key
-    /// opens the file.
-    fn key(db: &Connection, key: &Key) -> Result<()> {
-        if !has_sqlcipher(db) {
-            bail!("this build of tuimail has no SQLCipher, so it can't keep the session's store");
-        }
-        // The key is 64 hex digits, made here: nothing in it can end the statement.
-        db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))?;
-        db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-            .context("the key isn't this store's")
+    /// The store at `place` opened to be read alone: the database itself refuses a change by it.
+    pub fn read_alone(place: &Place, key: &Key) -> Connection {
+        Connection::reading(place, Seal::of(key))
     }
 
     pub(super) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -160,64 +121,132 @@ impl Vault {
         all.entry(account.to_string()).or_default().clone()
     }
 
+    /// Whether what changes mail and sends is to stop before its next piece, as another copy takes over (`one.rs`).
+    pub(super) fn ends(&self) -> bool {
+        self.ending.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn end(&self, ends: bool) {
+        self.ending.store(ends, Ordering::Relaxed);
+        if ends {
+            for turns in (self.turns.lock().unwrap_or_else(|e| e.into_inner())).values() {
+                turns.wake.notify_one();
+                turns.post.notify_one();
+            }
+        }
+    }
+
+    /// Something was asked of the account, through this copy or another: whoever sees to it looks.
+    pub(super) fn wake(&self, account: &str) {
+        let turns = self.turns(account);
+        turns.wake.notify_one();
+        turns.post.notify_one();
+    }
+
     /// What `account` signs in with, if it's kept.
     pub fn credential(&self, account: &str) -> Result<Option<Secret>> {
-        let secret: Option<String> = self
-            .db()
+        let db = self.db();
+        let secret: Option<Vec<u8>> = db
             .query_row(
                 "SELECT secret FROM credentials WHERE account = ?1",
                 params![account],
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(secret.map(Secret::new))
+        let Some(secret) = secret else {
+            return Ok(None);
+        };
+        Ok(Some(Secret::new(String::from_utf8(db.unseal(&secret)?)?)))
     }
 
     /// Keeps what `account` signed in with, replacing what was kept.
     pub fn keep(&self, account: &str, secret: &Secret) -> Result<()> {
+        let was = self.credential(account)?;
+        if was.is_some_and(|was| was.expose() == secret.expose()) {
+            return Ok(());
+        }
         let now = chrono::Utc::now().timestamp();
-        self.db().execute(
+        let db = self.db();
+        db.execute(
             "INSERT INTO credentials (account, secret, kept_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(account) DO UPDATE SET secret = excluded.secret, kept_at = excluded.kept_at
-             WHERE secret != excluded.secret",
-            params![account, secret.expose(), now],
+             ON CONFLICT (account) DO UPDATE SET secret = excluded.secret, kept_at = excluded.kept_at",
+            params![account, db.seal(secret.expose().as_bytes())?, now],
         )?;
         Ok(())
     }
 }
 
-impl Vault {
-    /// A consistent copy of the store at `dest`, encrypted with the same key: SQLite's backup,
-    /// page by page, so nothing is decrypted on the way; checked whole before it's given out.
-    pub fn snapshot(&self, dest: &Path) -> Result<()> {
-        let flags = rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut copy = Connection::open_with_flags(dest, flags)
-            .with_context(|| format!("cannot make {}", config::shown(dest)))?;
-        Self::key(&copy, &self.key)?;
-        {
-            let db = self.db();
-            let backup = rusqlite::backup::Backup::new(&db, &mut copy)?;
-            backup.run_to_completion(1024, std::time::Duration::ZERO, None)?;
-        }
-        let check: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-        anyhow::ensure!(check == "ok", "the snapshot fails its integrity check");
-        drop(copy);
-        store::Store::protect(dest)?;
-        Ok(())
-    }
+/// Tells every copy that something was asked of the account, with the change itself.
+pub(super) fn tell(db: &Connection, account: &str) -> Result<()> {
+    db.query_row(
+        "SELECT pg_notify(?1::text, ?2::text) IS NULL",
+        params![TOLD, account],
+        |_| Ok(()),
+    )?;
+    Ok(())
 }
 
-/// Whether SQLite here is SQLCipher (it answers `cipher_version`).
-fn has_sqlcipher(db: &Connection) -> bool {
-    db.query_row("PRAGMA cipher_version", [], |row| row.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .is_some_and(|v| !v.is_empty())
+/// A number the store knows by a name.
+pub(super) fn fact(db: &Connection, name: &str) -> super::db::Result<Option<i64>> {
+    db.query_row(
+        "SELECT number FROM facts WHERE name = ?1",
+        params![name],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub(super) fn state(db: &Connection, name: &str, number: i64) -> super::db::Result<()> {
+    db.execute(
+        "INSERT INTO facts (name, number) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET number = excluded.number",
+        params![name, number],
+    )?;
+    Ok(())
+}
+
+fn tables(db: &mut Connection) -> Result<()> {
+    let seal = b"tuimail";
+    let there: bool = db.query_row("SELECT to_regclass('facts') IS NOT NULL", params![], |r| {
+        r.get(0)
+    })?;
+    if !there || fact(db, "tables")?.is_none_or(|made| made < TABLES) {
+        let sealed = db.seal(seal)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, number BIGINT NOT NULL);
+             CREATE TABLE IF NOT EXISTS seals (one BIGINT PRIMARY KEY CHECK (one = 1), sealed BYTEA NOT NULL);",
+        )?;
+        // Another copy may have been here first.
+        if fact(&tx, "tables")?.is_none_or(|made| made < TABLES) {
+            for schema in [
+                SCHEMA,
+                super::archive::SCHEMA,
+                super::lists::SCHEMA,
+                super::wishes::SCHEMA,
+                super::drafts::SCHEMA,
+                super::letters::SCHEMA,
+            ] {
+                tx.execute_batch(schema)?;
+            }
+            super::number::begin(&tx)?;
+            tx.execute(
+                "INSERT INTO seals VALUES (1, ?1) ON CONFLICT DO NOTHING",
+                params![sealed],
+            )?;
+            state(&tx, "tables", TABLES)?;
+        }
+        tx.commit()?;
+    }
+    let sealed: Vec<u8> = db.query_row("SELECT sealed FROM seals", params![], |r| r.get(0))?;
+    let opened = db.unseal(&sealed).context("the key isn't this store's")?;
+    anyhow::ensure!(opened == seal, "the key isn't this store's");
+    super::lists::begin(db)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::db;
     use super::*;
 
     const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -228,58 +257,28 @@ mod tests {
         assert!(Key::from_hex(&KEY[1..]).is_none());
         assert!(Key::from_hex(&KEY.replace('0', "g")).is_none());
         assert!(Key::from_hex(&format!("{}é", &KEY[..62])).is_none());
-        assert_eq!(Key::from_hex(KEY).unwrap().hex(), KEY);
         assert_eq!(format!("{:?}", Key::from_hex(KEY).unwrap()), "Key(hidden)");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn keeps_sign_ins_encrypted() {
-        let dir = std::env::temp_dir().join(format!("tuimail-vault-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(FILE);
+    fn keeps_sign_ins_sealed() {
+        let place = db::scratch();
         let key = Key::from_hex(KEY).unwrap();
-        {
-            let vault = Vault::open(&path, &key).unwrap();
-            assert!(vault.credential("a").unwrap().is_none());
-            vault.keep("a", &Secret::new("refresh-1")).unwrap();
-            vault.keep("a", &Secret::new("refresh-2")).unwrap();
-        }
-        let vault = Vault::open(&path, &key).unwrap();
+        let vault = Vault::open(&place, &key).unwrap();
+        assert!(vault.credential("a").unwrap().is_none());
+        vault.keep("a", &Secret::new("refresh-1")).unwrap();
+        vault.keep("a", &Secret::new("refresh-2")).unwrap();
+        // Another copy of the session, beside it.
+        let vault = Vault::open(&place, &key).unwrap();
         assert_eq!(
             vault.credential("a").unwrap().unwrap().expose(),
             "refresh-2"
         );
-        // A snapshot is the same, under the same key, and as unreadable.
-        let snapshot = dir.join("snapshot.db");
-        vault.snapshot(&snapshot).unwrap();
-        drop(vault);
-        // Nothing kept is readable in the file.
-        let raw = std::fs::read(&path).unwrap();
-        assert!(!raw.windows(9).any(|w| w == b"refresh-2"));
-        assert!(!raw.starts_with(b"SQLite format 3"));
-        let copy = Vault::open(&snapshot, &key).unwrap();
-        assert_eq!(copy.credential("a").unwrap().unwrap().expose(), "refresh-2");
-        let raw = std::fs::read(&snapshot).unwrap();
-        assert!(!raw.windows(9).any(|w| w == b"refresh-2"));
-        assert!(!raw.starts_with(b"SQLite format 3"));
-        // Another key doesn't open it.
+        let kept: Vec<u8> = (vault.db())
+            .query_row("SELECT secret FROM credentials", params![], |r| r.get(0))
+            .unwrap();
+        assert!(!kept.windows(9).any(|w| w == b"refresh-2"));
         let other = Key::from_hex(&KEY.replace('0', "1")).unwrap();
-        assert!(Vault::open(&path, &other).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    #[test]
-    fn refuses_without_sqlcipher() {
-        let dir = std::env::temp_dir().join(format!("tuimail-vault-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let error = Vault::open(&dir.join(FILE), &Key::from_hex(KEY).unwrap())
-            .err()
-            .expect("a plain SQLite build refuses");
-        assert!(format!("{error:#}").contains("no SQLCipher"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(Vault::open(&place, &other).is_err());
     }
 }

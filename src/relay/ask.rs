@@ -51,7 +51,7 @@ pub fn value(query: &str, name: &str) -> Option<String> {
 }
 
 /// The words and "phrases" of what was typed, lowered: letters and digits, whatever else stands
-/// between them is a space, so nothing typed is FTS5's syntax.
+/// between them is a space, so nothing typed is the search's syntax.
 fn parts(typed: &str) -> Vec<String> {
     let clean = |text: &str| {
         text.split(|c: char| !c.is_alphanumeric())

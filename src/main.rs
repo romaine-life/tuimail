@@ -324,7 +324,7 @@ keys or vim keys.
 Usage: tuimail [-h | --help] [-V | --version] [--check] [--demo]
        tuimail mcp [--demo]
        tuimail release-ready
-       tuimail session --listen ADDRESS:PORT --state FOLDER --key-file FILE
+       tuimail session --listen ADDRESS:PORT --key-file FILE
                        --accounts FILE
 
 Inside the app, ? lists the keys and q quits. The first start asks for

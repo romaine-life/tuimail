@@ -255,6 +255,19 @@ fn summary(message: &mail_parser::Message) -> Summary {
     }
 }
 
+/// Whom a letter is to, copies too: each address with its name.
+pub fn recipients(raw: &[u8]) -> Vec<(String, String)> {
+    let Some(message) = MessageParser::default().parse(raw) else {
+        return Vec::new();
+    };
+    [message.to(), message.cc(), message.bcc()]
+        .into_iter()
+        .flat_map(addrs)
+        .filter(|a| !a.addr.is_empty())
+        .map(|a| (a.addr, a.name))
+        .collect()
+}
+
 /// The summary of a message from its headers (or the whole message).
 pub fn summarize(raw: &[u8]) -> Summary {
     MessageParser::default()

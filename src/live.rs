@@ -134,7 +134,7 @@ fn unique(what: &str) -> String {
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_imap_sync_read_flag_move_search_and_idle() {
     let _turn = SERVER.lock().await;
@@ -502,7 +502,7 @@ async fn live_imap_sync_read_flag_move_search_and_idle() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_pop3_downloads_new_mail_once_and_deletes_when_asked() {
     let _turn = SERVER.lock().await;
@@ -573,7 +573,7 @@ async fn live_pop3_downloads_new_mail_once_and_deletes_when_asked() {
     assert!(!third.on_server.contains(&id), "gone from the server");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_a_wrong_password_asks_again() {
     let _turn = SERVER.lock().await;
@@ -644,7 +644,7 @@ impl Proxy {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_a_change_made_offline_reaches_the_server_once_back() {
     let _turn = SERVER.lock().await;
@@ -726,10 +726,10 @@ async fn live_a_change_made_offline_reaches_the_server_once_back() {
 
 /// The session (`tuimail session`) on this computer, serving alice and bob with what they sign
 /// in with kept in its encrypted store in `dir`, and tokens checked against the test key.
-async fn session_at(dir: &std::path::Path) -> crate::relay::client::Address {
+async fn session_at(place: &crate::relay::db::Place) -> crate::relay::client::Address {
     use crate::relay::{session, token, vault};
     let key = vault::Key::from_hex(&"ab".repeat(32)).unwrap();
-    let vault = Arc::new(vault::Vault::open(&dir.join(vault::FILE), &key).unwrap());
+    let vault = Arc::new(vault::Vault::open(place, &key).unwrap());
     let (checker, _) = token::tests::checker("k1");
     let accounts = vec![
         account("alice", Protocol::Imap),
@@ -790,20 +790,18 @@ async fn relayed<T>(
     .expect("no such event in time")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_relay_sends_checks_and_keeps_the_sign_in_across_restarts() {
     use crate::relay::{FromSession, ToSession};
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-session-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let place = crate::relay::db::scratch();
     let alice = account("alice", Protocol::Imap);
     let bob = account("bob", Protocol::Imap);
     let (alice_id, bob_id) = (alice.id(), bob.id());
 
     // A PC gives the session alice's and bob's passwords, as typed there.
-    let address = session_at(&dir).await;
+    let address = session_at(&place).await;
     let mut pc = relay_connect(&address).await;
     match pc.rx.recv().await.unwrap() {
         FromSession::Accounts(ids) => assert_eq!(ids, vec![alice_id.clone(), bob_id.clone()]),
@@ -885,7 +883,7 @@ async fn live_relay_sends_checks_and_keeps_the_sign_in_across_restarts() {
     drop(pc);
 
     // A new session on the same store needs nobody to give it the passwords again.
-    let address = session_at(&dir).await;
+    let address = session_at(&place).await;
     let mut pc = relay_connect(&address).await;
     pc.tx
         .send(ToSession::Open {
@@ -896,19 +894,16 @@ async fn live_relay_sends_checks_and_keeps_the_sign_in_across_restarts() {
         found(&mut pc).await,
         "the restarted session signs in by itself"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_the_archive_keeps_mail_after_it_leaves_the_server() {
     use crate::relay::{archive, vault};
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-archive-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let place = crate::relay::db::scratch();
     let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
-    let vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+    let vault = vault::Vault::open(&place, &key).unwrap();
 
     // bob writes to alice, with a word nothing else has.
     let word = unique("pelican").replace('-', "");
@@ -969,24 +964,20 @@ async fn live_the_archive_keeps_mail_after_it_leaves_the_server() {
             .iter()
             .all(|(_, f, here)| f != "INBOX" || !*here)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The lists the archive's passes keep: what is there, read and starred, and what changed since.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_the_lists_follow_the_server() {
     use crate::relay::{archive, calls, lists, vault};
     use serde_json::{Value, json};
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-lists-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
-    let path = dir.join(vault::FILE);
+    let path = crate::relay::db::scratch();
     let vault = Arc::new(vault::Vault::open(&path, &key).unwrap());
     let describing = tokio::spawn(lists::describe(vault.clone()));
-    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key).unwrap()]);
+    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key)]);
     let alice = account("alice", Protocol::Imap);
     let id = alice.id();
     let tls = net::tls_config(alice.certificate.as_deref()).unwrap();
@@ -995,7 +986,8 @@ async fn live_the_lists_follow_the_server() {
     creds.set(Secret::new("secret")).await;
     let ask = |name: &str, body: Value| match reader.answer(name, body.to_string().as_bytes()) {
         Ok(answer) => answer,
-        Err(_) => panic!("{name} wasn't answered"),
+        Err(calls::No::Asked(why)) => panic!("{name}: {why}"),
+        Err(calls::No::Failed(e)) => panic!("{name}: {e}"),
     };
     let (mut session, caps) = worker::imap_login(&creds, &endpoints.incoming)
         .await
@@ -1073,26 +1065,22 @@ async fn live_the_lists_follow_the_server() {
     );
     describing.abort();
     imap::logout(session).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Letters moved to Trash and back by the window's changing calls (`relay/wishes.rs`), with the program ended
 /// or the line cut at ever another moment: each letter is always in one place, each move is made once, and
 /// each is undone.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
     use crate::relay::{archive, calls, vault, wishes};
     use serde_json::{Value, json};
     const LETTERS: u64 = 20;
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-wishes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let key = vault::Key::from_hex(&"12".repeat(32)).unwrap();
-    let path = dir.join(vault::FILE);
+    let path = crate::relay::db::scratch();
     let vault = vault::Vault::open(&path, &key).unwrap();
-    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key).unwrap()]);
+    let reader = calls::Reader::new(vec![vault::Vault::read_alone(&path, &key)]);
     let direct = account("bob", Protocol::Imap);
     let tls = || net::tls_config(direct.certificate.as_deref()).unwrap();
     let straight = Endpoints::of(&direct, tls());
@@ -1106,7 +1094,8 @@ async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
     let id = direct.id();
     let read = |name: &str, body: Value| match reader.answer(name, body.to_string().as_bytes()) {
         Ok(answer) => answer,
-        Err(_) => panic!("{name} wasn't answered"),
+        Err(calls::No::Asked(why)) => panic!("{name}: {why}"),
+        Err(calls::No::Failed(e)) => panic!("{name}: {e}"),
     };
     let ask = |name: &str, once: String, mut body: Value| {
         body["once"] = json!(once);
@@ -1270,23 +1259,20 @@ async fn live_a_move_that_is_cut_off_loses_nothing_and_is_undone() {
         );
     }
     imap::logout(session).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A letter being written, its line or the program cut at every step: its newest text is always in Drafts or
 /// still to be put there, at the end there is one draft, and one he changed elsewhere is left alone.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_a_draft_is_one_message_however_often_it_is_cut_off() {
     use crate::relay::{archive, vault, wishes};
     use base64::Engine;
     use serde_json::json;
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-drafts-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let place = crate::relay::db::scratch();
     let key = vault::Key::from_hex(&"78".repeat(32)).unwrap();
-    let vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+    let vault = vault::Vault::open(&place, &key).unwrap();
     let direct = account("bob", Protocol::Imap);
     let tls = || net::tls_config(direct.certificate.as_deref()).unwrap();
     let straight = Endpoints::of(&direct, tls());
@@ -1392,7 +1378,6 @@ async fn live_a_draft_is_one_message_however_often_it_is_cut_off() {
     let kept = vault.search_archive(&format!("\"{run}\""), 50).unwrap();
     assert_eq!(kept.len(), 2);
     imap::logout(session).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A sending server that is cut off, or says no, at every step of a letter; what it takes it puts in Sent, as
@@ -1467,7 +1452,7 @@ async fn poor_post(
 
 /// Letters to be sent, their line or the program cut at every step: the server never has two of one, one that is
 /// said to be sent it has, and one that it can't have been given is never said to be.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(greenmail), ignore = "needs GreenMail: GREENMAIL_CERT (live.rs)")]
 async fn live_a_letter_is_sent_once_however_often_it_is_cut_off() {
     use crate::relay::{archive, letters, vault, wishes};
@@ -1475,11 +1460,9 @@ async fn live_a_letter_is_sent_once_however_often_it_is_cut_off() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _turn = SERVER.lock().await;
-    let dir = std::env::temp_dir().join(format!("tuimail-live-letters-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let place = crate::relay::db::scratch();
     let key = vault::Key::from_hex(&"9a".repeat(32)).unwrap();
-    let mut vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+    let mut vault = vault::Vault::open(&place, &key).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut sender = account("bob", Protocol::Imap);
     sender.smtp_host = "127.0.0.1".into();
@@ -1531,7 +1514,7 @@ async fn live_a_letter_is_sent_once_however_often_it_is_cut_off() {
         if i % ways == 8 {
             drop(vault);
             tokio::time::sleep(Duration::from_millis(1000)).await; // what the server was given, it goes on with
-            vault = vault::Vault::open(&dir.join(vault::FILE), &key).unwrap();
+            vault = vault::Vault::open(&place, &key).unwrap();
         }
         ask(&vault); // he heard no answer, and asks again
         way.store(0, Ordering::Relaxed);
@@ -1561,5 +1544,4 @@ async fn live_a_letter_is_sent_once_however_often_it_is_cut_off() {
     assert_eq!(failed, 2 * all / ways);
     assert!(unsure >= all / ways && unsure <= 2 * all / ways);
     imap::logout(session).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }

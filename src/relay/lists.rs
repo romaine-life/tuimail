@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::db::{self, OptionalExtension, params};
 use anyhow::{Context, Result};
-use rusqlite::{OptionalExtension, params};
 
-use super::vault::Vault;
+use super::vault::{Vault, fact, state};
 use crate::store::{Flags, Folder};
 use crate::{imap, logfile, mail};
 
@@ -28,24 +28,24 @@ CREATE TABLE IF NOT EXISTS listed_folders (
     shown TEXT NOT NULL,
     delimiter TEXT,
     role TEXT NOT NULL,
-    selectable INTEGER NOT NULL,
-    uidvalidity INTEGER NOT NULL DEFAULT 0,
-    modseq INTEGER NOT NULL DEFAULT 0,
+    selectable BIGINT NOT NULL,
+    uidvalidity BIGINT NOT NULL DEFAULT 0,
+    modseq BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (account, name)
 );
 CREATE TABLE IF NOT EXISTS listed (
     account TEXT NOT NULL,
     folder TEXT NOT NULL,
-    uid INTEGER NOT NULL,
-    message INTEGER NOT NULL REFERENCES archive_messages (id),
-    date INTEGER NOT NULL,
-    seen INTEGER NOT NULL,
-    flagged INTEGER NOT NULL,
-    answered INTEGER NOT NULL,
-    draft INTEGER NOT NULL,
+    uid BIGINT NOT NULL,
+    message BIGINT NOT NULL REFERENCES archive_messages (id),
+    date BIGINT NOT NULL,
+    seen BOOLEAN NOT NULL,
+    flagged BOOLEAN NOT NULL,
+    answered BOOLEAN NOT NULL,
+    draft BOOLEAN NOT NULL,
     tags TEXT NOT NULL,
     PRIMARY KEY (account, folder, uid)
-) WITHOUT ROWID;
+);
 CREATE INDEX IF NOT EXISTS listed_by_date ON listed (account, folder, date, uid);
 CREATE INDEX IF NOT EXISTS listed_by_account ON listed (account, date, uid, folder);
 CREATE INDEX IF NOT EXISTS listed_to_count ON listed (account, folder);
@@ -53,29 +53,29 @@ CREATE INDEX IF NOT EXISTS listed_unread ON listed (account, folder) WHERE NOT s
 CREATE TABLE IF NOT EXISTS listed_accounts (
     account TEXT PRIMARY KEY,
     state TEXT NOT NULL,
-    since INTEGER NOT NULL,
-    looked INTEGER NOT NULL
+    since BIGINT NOT NULL,
+    looked BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS archive_details (
-    message INTEGER PRIMARY KEY REFERENCES archive_messages (id),
+    message BIGINT PRIMARY KEY REFERENCES archive_messages (id),
     message_id TEXT NOT NULL,
-    size INTEGER NOT NULL,
+    size BIGINT NOT NULL,
     subject TEXT NOT NULL,
-    kept_at INTEGER NOT NULL,
+    kept_at BIGINT NOT NULL,
     from_name TEXT NOT NULL,
     from_addr TEXT NOT NULL,
     to_list TEXT NOT NULL,
     cc_list TEXT NOT NULL,
     in_reply_to TEXT NOT NULL,
     refs TEXT NOT NULL,
-    attachments INTEGER NOT NULL,
+    attachments BIGINT NOT NULL,
     preview TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS known_addresses (
     addr TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    used INTEGER NOT NULL,
-    last INTEGER NOT NULL
+    used BIGINT NOT NULL,
+    last BIGINT NOT NULL
 );
 ";
 
@@ -84,11 +84,10 @@ CREATE TABLE IF NOT EXISTS known_addresses (
 const DESCRIBED_AS: i64 = 1;
 
 /// Forgets how the messages were described when this program does it another way.
-pub(super) fn begin(db: &rusqlite::Connection) -> rusqlite::Result<()> {
-    let as_of: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if as_of < DESCRIBED_AS {
-        db.execute_batch("DELETE FROM archive_details;")?;
-        db.pragma_update(None, "user_version", DESCRIBED_AS)?;
+pub(super) fn begin(db: &db::Connection) -> db::Result<()> {
+    if fact(db, "described as")?.is_none_or(|as_of| as_of < DESCRIBED_AS) {
+        db.execute("DELETE FROM archive_details", params![])?;
+        state(db, "described as", DESCRIBED_AS)?;
     }
     Ok(())
 }
@@ -115,7 +114,7 @@ impl Vault {
         let before: Vec<String> = tx
             .prepare("SELECT name FROM listed_folders WHERE account = ?1")?
             .query_map(params![account], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<db::Result<_>>()?;
         for gone in before.iter().filter(|name| !names.contains(name.as_str())) {
             tx.execute(
                 "DELETE FROM listed WHERE account = ?1 AND folder = ?2",
@@ -130,7 +129,7 @@ impl Vault {
             tx.execute(
                 "INSERT INTO listed_folders (account, name, shown, delimiter, role, selectable)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(account, name) DO UPDATE SET shown = excluded.shown,
+                 ON CONFLICT (account, name) DO UPDATE SET shown = excluded.shown,
                      delimiter = excluded.delimiter, role = excluded.role, selectable = excluded.selectable",
                 params![
                     account,
@@ -168,7 +167,7 @@ impl Vault {
         )?;
         let names = names
             .query_map(params![account], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<db::Result<_>>()?;
         Ok(names)
     }
 
@@ -196,7 +195,7 @@ impl Vault {
             db.prepare("SELECT uid FROM listed WHERE account = ?1 AND folder = ?2")?;
         let uids = statement
             .query_map(params![account, folder], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<db::Result<_>>()?;
         Ok(uids)
     }
 
@@ -214,7 +213,7 @@ impl Vault {
             .query_map(params![account, folder, uidvalidity], |row| {
                 Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<db::Result<_>>()?;
         Ok(placed)
     }
 
@@ -248,8 +247,11 @@ impl Vault {
             let mut away =
                 tx.prepare("DELETE FROM listed WHERE account = ?1 AND folder = ?2 AND uid = ?3")?;
             let mut put = tx.prepare(
-                "INSERT OR REPLACE INTO listed (account, folder, uid, seen, flagged, answered, draft, tags, message, date)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO listed (account, folder, uid, seen, flagged, answered, draft, tags, message, date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (account, folder, uid) DO UPDATE SET seen = excluded.seen, flagged = excluded.flagged,
+                     answered = excluded.answered, draft = excluded.draft, tags = excluded.tags,
+                     message = excluded.message, date = excluded.date",
             )?;
             let mut change = tx.prepare(
                 "UPDATE listed SET seen = ?4, flagged = ?5, answered = ?6, draft = ?7, tags = ?8
@@ -258,7 +260,7 @@ impl Vault {
             let listed: Vec<u32> = tx
                 .prepare("SELECT uid FROM listed WHERE account = ?1 AND folder = ?2")?
                 .query_map(params![account, folder], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+                .collect::<db::Result<_>>()?;
             for uid in listed.iter().filter(|uid| !present.contains(uid)) {
                 away.execute(params![account, folder, uid])?;
             }
@@ -285,7 +287,7 @@ impl Vault {
             }
         }
         tx.execute(
-            "UPDATE listed_folders SET modseq = CASE WHEN ?5 THEN iif(uidvalidity = ?3, modseq, 0) ELSE ?4 END,
+            "UPDATE listed_folders SET modseq = CASE WHEN ?5 THEN CASE WHEN uidvalidity = ?3 THEN modseq ELSE 0 END ELSE ?4 END,
                  uidvalidity = ?3 WHERE account = ?1 AND name = ?2",
             params![
                 account,
@@ -303,8 +305,8 @@ impl Vault {
     pub(super) fn listed_account(&self, account: &str, online: bool) -> Result<()> {
         self.db().execute(
             "INSERT INTO listed_accounts (account, state, since, looked) VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(account) DO UPDATE SET looked = excluded.looked, state = excluded.state,
-                 since = CASE WHEN state = excluded.state THEN since ELSE excluded.since END",
+             ON CONFLICT (account) DO UPDATE SET looked = excluded.looked, state = excluded.state,
+                 since = CASE WHEN listed_accounts.state = excluded.state THEN listed_accounts.since ELSE excluded.since END",
             params![
                 account,
                 if online { "online" } else { "offline" },
@@ -329,7 +331,8 @@ impl Vault {
             if !out.is_empty() && bytes > DESCRIBED_BYTES {
                 break;
             }
-            out.push((id, raw.query_row(params![id], |row| row.get(0))?));
+            let sealed: Vec<u8> = raw.query_row(params![id], |row| row.get(0))?;
+            out.push((id, db.unseal(&sealed)?));
         }
         Ok(out)
     }
@@ -339,11 +342,11 @@ impl Vault {
         let tx = db.transaction()?;
         for (id, s, preview) in all {
             tx.execute(
-                "INSERT OR REPLACE INTO archive_details
+                "INSERT INTO archive_details
                  (message, from_name, from_addr, to_list, cc_list, in_reply_to, refs, attachments, preview,
                   message_id, size, subject, kept_at)
-                 SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, message_id, size, ?10, kept_at
-                 FROM archive_messages WHERE id = ?1",
+                 SELECT id, ?2::text, ?3::text, ?4::text, ?5::text, ?6::text, ?7::text, ?8::bigint, ?9::text, message_id, size, ?10::text, kept_at
+                 FROM archive_messages WHERE id = ?1 ON CONFLICT (message) DO NOTHING",
                 params![
                     id,
                     s.from.name,

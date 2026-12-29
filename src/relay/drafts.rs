@@ -25,10 +25,10 @@
 //!
 //! Off with the other changing calls (`wishes.rs`), in whose turn it is made. Nothing of a draft is logged.
 
+use super::db::{self, Connection, OptionalExtension, Row, params};
 use anyhow::{Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use super::calls::{Message, No};
@@ -42,32 +42,32 @@ pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS drafts (
     draft TEXT PRIMARY KEY,
     account TEXT NOT NULL,
-    version INTEGER NOT NULL,
+    version BIGINT NOT NULL,
     message_id TEXT NOT NULL,
-    raw BLOB NOT NULL,
+    raw BYTEA NOT NULL,
     pc TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    hurry INTEGER NOT NULL DEFAULT 0,
-    ended INTEGER NOT NULL DEFAULT 0,
-    putting INTEGER NOT NULL DEFAULT 0,
-    putting_uidvalidity INTEGER NOT NULL DEFAULT 0,
-    putting_floor INTEGER NOT NULL DEFAULT 0,
-    there INTEGER NOT NULL DEFAULT 0,
-    put_at INTEGER NOT NULL,
-    cleaned INTEGER NOT NULL DEFAULT 0,
-    not_before INTEGER NOT NULL DEFAULT 0,
+    at BIGINT NOT NULL,
+    hurry BIGINT NOT NULL DEFAULT 0,
+    ended BIGINT NOT NULL DEFAULT 0,
+    putting BIGINT NOT NULL DEFAULT 0,
+    putting_uidvalidity BIGINT NOT NULL DEFAULT 0,
+    putting_floor BIGINT NOT NULL DEFAULT 0,
+    there BIGINT NOT NULL DEFAULT 0,
+    put_at BIGINT NOT NULL,
+    cleaned BIGINT NOT NULL DEFAULT 0,
+    not_before BIGINT NOT NULL DEFAULT 0,
     why TEXT NOT NULL DEFAULT '',
-    number INTEGER NOT NULL DEFAULT 0,
+    number BIGINT NOT NULL DEFAULT 0,
     shown TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS draft_versions (
     message_id TEXT PRIMARY KEY,
     draft TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    uidvalidity INTEGER NOT NULL DEFAULT 0,
-    uid INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
+    version BIGINT NOT NULL,
+    size BIGINT NOT NULL,
+    uidvalidity BIGINT NOT NULL DEFAULT 0,
+    uid BIGINT NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS draft_versions_of ON draft_versions (draft, version);
 ";
 
@@ -91,24 +91,6 @@ pub const FIRST: u32 = 4_000_000_000;
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-
-/// The columns a store made before them lacks.
-pub(super) fn begin(db: &Connection) -> rusqlite::Result<()> {
-    for (column, kind) in [
-        ("number", "INTEGER NOT NULL DEFAULT 0"),
-        ("shown", "TEXT NOT NULL DEFAULT '{}'"),
-    ] {
-        let there: bool = db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('drafts') WHERE name = ?1)",
-            params![column],
-            |r| r.get(0),
-        )?;
-        if !there {
-            db.execute_batch(&format!("ALTER TABLE drafts ADD COLUMN {column} {kind}"))?;
-        }
-    }
-    Ok(())
 }
 
 /// What a list shows of a draft, as JSON of a [`Message`]: read on a big stack, as HTML can nest deeply.
@@ -144,11 +126,11 @@ fn shown(raw: &[u8]) -> String {
 }
 
 /// The open drafts of the account as its Drafts folder lists them.
-pub(super) fn listed(db: &Connection, account: &str) -> rusqlite::Result<Vec<Message>> {
+pub(super) fn listed(db: &Connection, account: &str) -> db::Result<Vec<Message>> {
     db.prepare_cached(
-        "SELECT d.number, d.shown, d.at, (SELECT name FROM listed_folders f WHERE f.account = d.account
+        "SELECT number, shown, at, folder FROM (SELECT d.*, (SELECT name FROM listed_folders f WHERE f.account = d.account
              AND f.role = 'drafts' AND f.selectable = 1 ORDER BY name LIMIT 1) AS folder
-         FROM drafts d WHERE d.account = ?1 AND d.ended = 0 AND folder IS NOT NULL",
+         FROM drafts d WHERE d.account = ?1 AND d.ended = 0) open WHERE folder IS NOT NULL",
     )?
     .query_map(params![account], |r| {
         let mut m: Message =
@@ -165,17 +147,15 @@ pub(super) fn listed(db: &Connection, account: &str) -> rusqlite::Result<Vec<Mes
 }
 
 /// An open draft's bytes, by the number it is listed by.
-pub(super) fn raw_of(
-    db: &Connection,
-    account: &str,
-    uid: u32,
-) -> rusqlite::Result<Option<Vec<u8>>> {
-    db.query_row(
-        "SELECT raw FROM drafts WHERE account = ?1 AND number = ?2 AND ended = 0",
-        params![account, uid.wrapping_sub(FIRST)],
-        |r| r.get(0),
-    )
-    .optional()
+pub(super) fn raw_of(db: &Connection, account: &str, uid: u32) -> Result<Option<Vec<u8>>> {
+    let sealed: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT raw FROM drafts WHERE account = ?1 AND number = ?2 AND ended = 0",
+            params![account, uid.wrapping_sub(FIRST)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    sealed.map(|raw| db.unseal(&raw)).transpose()
 }
 
 /// The letter of key `from` goes on under `key`, if `over` is still its last version. What the mailbox has of it
@@ -194,7 +174,7 @@ fn take(db: &Connection, account: &str, (from, key): (&str, &str), over: i64) ->
     )?;
     db.execute(
         "INSERT INTO drafts (draft, account, version, message_id, raw, pc, at, put_at, ended, cleaned)
-         VALUES (?1, ?2, ?3, '', x'', '', ?4, ?4, 1, -1)",
+         VALUES (?1, ?2, ?3, '', ''::bytea, '', ?4, ?4, 1, -1)",
         params![from, account, over, now()],
     )?;
     Ok(true)
@@ -295,7 +275,7 @@ pub(super) fn put(db: &Connection, asked: &Value) -> Result<Value, No> {
             account,
             last + 1,
             message_id,
-            raw,
+            db.seal(&raw)?,
             asked["pc"].as_str().unwrap_or_default(),
             now(),
             hurry,
@@ -313,7 +293,7 @@ pub(super) fn end(db: &Connection, asked: &Value) -> Result<Value, No> {
         Ok(0) => Ok(json!({"version": 0, "refused": "that draft isn't here"})),
         Ok(version) => {
             db.execute(
-                "UPDATE drafts SET ended = 1, raw = x'', shown = '{}', at = ?2, not_before = 0 WHERE draft = ?1",
+                "UPDATE drafts SET ended = 1, raw = ''::bytea, shown = '{}', at = ?2, not_before = 0 WHERE draft = ?1",
                 params![key, now()],
             )?;
             for table in ["draft_versions", "drafts"] {
@@ -339,20 +319,22 @@ pub(super) fn read(db: &Connection, account: &str, one: Option<(&str, u32)>) -> 
     let drafts: Vec<Value> = db
         .prepare(
             "SELECT draft, account, version, pc, at, there = version, why,
-                 CASE WHEN ?2 IS NULL THEN NULL ELSE raw END, number FROM drafts
-             WHERE ended = 0 AND (?1 = '' OR account = ?1) AND (?2 IS NULL OR draft = ?2 OR number = ?3)
+                 CASE WHEN ?2::text IS NULL THEN NULL ELSE raw END, number FROM drafts
+             WHERE ended = 0 AND (?1 = '' OR account = ?1) AND (?2::text IS NULL OR draft = ?2::text OR number = ?3)
              ORDER BY at DESC",
         )?
         .query_map(params![account, key, number], |r| {
             let raw: Option<Vec<u8>> = r.get(7)?;
+            let raw = db.unseal(&raw.unwrap_or_default());
+            let raw = raw.map_err(|_| db::Error::Other("a draft that isn't sealed with this key"))?;
             Ok(json!({
                 "key": r.get::<_, String>(0)?, "account": r.get::<_, String>(1)?,
                 "version": r.get::<_, i64>(2)?, "pc": r.get::<_, String>(3)?,
                 "at": r.get::<_, i64>(4)? / 1000, "in_drafts": r.get::<_, bool>(5)?,
-                "why": r.get::<_, String>(6)?, "uid": FIRST.saturating_add(r.get(8)?), "raw": STANDARD.encode(raw.unwrap_or_default()),
+                "why": r.get::<_, String>(6)?, "uid": FIRST.saturating_add(r.get(8)?), "raw": STANDARD.encode(raw),
             }))
         })?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<db::Result<_>>()?;
     Ok(json!({ "drafts": drafts }))
 }
 
@@ -371,7 +353,7 @@ struct Draft {
     due: i64,
 }
 
-fn draft(r: &Row) -> rusqlite::Result<Draft> {
+fn draft(r: &Row) -> db::Result<Draft> {
     let (at, put_at, size): (i64, i64, i64) = (r.get(9)?, r.get(10)?, r.get(11)?);
     let mut d = Draft {
         key: r.get(0)?,
@@ -506,9 +488,10 @@ impl Vault {
                 |r| r.get(0),
             )
             .optional()?;
+        let raw = raw.map(|raw| tx.unseal(&raw)).transpose()?;
         if let Some(raw) = &raw {
             tx.execute(
-                "INSERT OR IGNORE INTO draft_versions (message_id, draft, version, size) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO draft_versions (message_id, draft, version, size) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
                 params![d.message_id, d.key, d.version, i64::try_from(raw.len())?],
             )?;
         }
@@ -527,8 +510,8 @@ impl Vault {
             )?;
         }
         tx.execute(
-            "UPDATE drafts SET there = CASE WHEN ?2 THEN putting ELSE there END, putting = 0,
-                 put_at = CASE WHEN ?2 THEN ?3 ELSE put_at END, why = '' WHERE draft = ?1",
+            "UPDATE drafts SET there = CASE WHEN ?2::bool THEN putting ELSE there END, putting = 0,
+                 put_at = CASE WHEN ?2::bool THEN ?3 ELSE put_at END, why = '' WHERE draft = ?1",
             params![d.key, there.is_some(), now()],
         )?;
         tx.commit()?;
@@ -539,7 +522,7 @@ impl Vault {
     fn superseded(&self, d: &Draft) -> Result<Vec<(String, There)>> {
         let db = self.db();
         let mut all = db.prepare_cached(
-            "SELECT message_id, size, uidvalidity, uid FROM draft_versions WHERE draft = ?1 AND (?2 OR version != ?3)
+            "SELECT message_id, size, uidvalidity, uid FROM draft_versions WHERE draft = ?1 AND (?2::bool OR version != ?3)
              ORDER BY version DESC LIMIT ?4",
         )?;
         Ok(all
@@ -551,7 +534,7 @@ impl Vault {
                 };
                 Ok((r.get(0)?, there))
             })?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<db::Result<_>>()?)
     }
 
     fn cleaned(&self, account: &str, d: &Draft) -> Result<()> {
@@ -562,7 +545,7 @@ impl Vault {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
-            "UPDATE drafts SET cleaned = CASE WHEN ended = 1 AND ?3 THEN -1 ELSE ?2 END WHERE draft = ?1",
+            "UPDATE drafts SET cleaned = CASE WHEN ended = 1 AND ?3::bool THEN -1 ELSE ?2 END WHERE draft = ?1",
             params![d.key, d.there, d.ended],
         )?;
         if d.ended {
@@ -753,22 +736,18 @@ pub(super) async fn make_next(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::super::vault::{FILE, Key};
+    use super::super::vault::Key;
     use super::super::wishes;
     use super::*;
 
     #[test]
     fn what_another_window_wrote_is_never_overwritten_nor_thrown_away() {
-        let dir = std::env::temp_dir().join(format!("tuimail-drafts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let vault =
-            Vault::open(&dir.join(FILE), &Key::from_hex(&"56".repeat(32)).unwrap()).unwrap();
+        let vault = Vault::open(&db::scratch(), &Key::from_hex(&"56".repeat(32)).unwrap()).unwrap();
         vault
             .db()
             .execute(
                 "INSERT INTO listed_folders (account, name, shown, role, selectable) VALUES ('a', 'Drafts', 'Drafts', 'drafts', 1)",
-                [],
+                params![],
             )
             .unwrap();
         let mut n = 0;
@@ -804,21 +783,16 @@ mod tests {
             read(&vault.db(), "a", None).ok().unwrap(),
             json!({"drafts": []})
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_letter_taken_by_another_window_loses_the_words_of_neither() {
-        let dir = std::env::temp_dir().join(format!("tuimail-taken-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let vault =
-            Vault::open(&dir.join(FILE), &Key::from_hex(&"57".repeat(32)).unwrap()).unwrap();
+        let vault = Vault::open(&db::scratch(), &Key::from_hex(&"57".repeat(32)).unwrap()).unwrap();
         vault
             .db()
             .execute(
                 "INSERT INTO listed_folders (account, name, shown, role, selectable) VALUES ('a', 'Drafts', 'Drafts', 'drafts', 1)",
-                [],
+                params![],
             )
             .unwrap();
         let (first, second, third) = (
@@ -850,6 +824,5 @@ mod tests {
         assert_eq!(open.len(), 1);
         let raw = raw_of(&vault.db(), "a", open[0].uid).unwrap().unwrap();
         assert!(String::from_utf8(raw).unwrap().contains("one two three"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

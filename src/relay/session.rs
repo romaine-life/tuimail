@@ -1,7 +1,8 @@
 //! `tuimail session`: the house's one sign-in to each mail account, serving the PCs' tuimail
 //! over the relay ([`super`]). It runs on the home cluster, its accounts from the same
-//! `accounts.toml` the PCs have (OpenBao's `secret/home/tuimail`), what they sign in with in its
-//! encrypted store ([`super::vault`]), its log on stdout.
+//! `accounts.toml` the PCs have (OpenBao's `secret/home/tuimail`), what they sign in with sealed in its
+//! store ([`super::vault`]), its log on stdout. Several copies of it run at once, on different computers:
+//! each answers, and one of them asks the mail servers ([`super::one`]).
 //!
 //! Each PC that opens an account gets its own worker for it here, with the account's shared
 //! [`Credentials`]: one sign-in, one access token renewed for every PC, each PC's requests and
@@ -23,24 +24,24 @@ use axum::routing::{get, post};
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio_util::sync::CancellationToken;
 
 use super::calls::{No, Reader};
+use super::db::Place;
+use super::one::{self, Work};
 use super::token::{Checked, TokenChecker};
-use super::vault::{self, Key, Vault};
-use super::{
-    BACKUP, BACKUP_DEVICE, FromSession, HEALTH, MAX_MESSAGE, PATH, ToSession, decode, encode,
-};
+use super::vault::{Key, Vault};
+use super::{FromSession, HEALTH, MAX_MESSAGE, PATH, READY, ToSession, decode, encode};
 use crate::account::{self, Account};
 use crate::oauth::Tokens;
 use crate::secrets::{Credentials, Secret};
 use crate::worker::{self, Endpoints, Event, Worker};
-use crate::{config, logfile, net, text};
+use crate::{logfile, net, text};
 
 /// Where it listens, keeps its store, finds its key and its accounts.
 #[derive(Debug, PartialEq)]
 pub struct Options {
     pub listen: SocketAddr,
-    pub state: PathBuf,
     pub key_file: PathBuf,
     pub accounts: PathBuf,
     /// Mail is changed by the calls too (`wishes.rs`): not without `--changes on`.
@@ -49,6 +50,8 @@ pub struct Options {
     pub sends: bool,
     /// The mail servers are watched, so that what changes there is listed at once (`watch.rs`): not without `--watch`.
     pub watch: Watch,
+    /// Without it this copy only answers, and asks no mail server ever: `--fetches off`, to try one beside those that run.
+    pub fetches: bool,
 }
 
 /// Which accounts' servers are watched.
@@ -67,12 +70,11 @@ impl Watch {
 }
 
 impl Options {
-    pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --state FOLDER \
-                             --key-file FILE --accounts FILE [--changes on|off] [--sends on|off] [--watch on|off|NUMBER] (or --self-test)";
+    pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --key-file FILE --accounts FILE [--changes on|off] [--sends on|off] [--watch on|off|NUMBER] [--fetches on|off] (or --self-test); its database is DATABASE_URL";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
-        let (mut listen, mut state, mut key_file, mut accounts) = (None, None, None, None);
-        let (mut changes, mut sends, mut watch) = (false, false, Watch::Off);
+        let (mut listen, mut key_file, mut accounts) = (None, None, None);
+        let (mut changes, mut sends, mut watch, mut fetches) = (false, false, Watch::Off, true);
         let on = |name: &str, value: &str| match value {
             "on" => Ok(true),
             "off" => Ok(false),
@@ -92,11 +94,11 @@ impl Options {
                         format!("--listen takes ADDRESS:PORT, not {:?}", text::clean(&value))
                     })?)
                 }
-                "--state" => state = Some(PathBuf::from(value)),
                 "--key-file" => key_file = Some(PathBuf::from(value)),
                 "--accounts" => accounts = Some(PathBuf::from(value)),
                 "--changes" => changes = on("--changes", &value)?,
                 "--sends" => sends = on("--sends", &value)?,
+                "--fetches" => fetches = on("--fetches", &value)?,
                 "--watch" => {
                     watch = match value.as_str() {
                         "on" => Watch::All,
@@ -118,12 +120,12 @@ impl Options {
         let missing = |name: &str| format!("{name} is needed; usage: {}", Self::USAGE);
         Ok(Self {
             listen: listen.with_context(|| missing("--listen"))?,
-            state: state.with_context(|| missing("--state"))?,
             key_file: key_file.with_context(|| missing("--key-file"))?,
             accounts: accounts.with_context(|| missing("--accounts"))?,
             changes,
             sends,
             watch,
+            fetches,
         })
     }
 }
@@ -157,10 +159,10 @@ pub struct Shared {
     pub changes: bool,
     /// And `send` (`--sends on`).
     pub sends: bool,
-    /// How the watching of each account stands; none where nothing is to be watched.
-    watching: Option<Vec<Arc<super::watch::Stands>>>,
-    /// Where snapshots for the backup are made, a moment each: the state folder.
-    pub snapshots: Option<PathBuf>,
+    /// The accounts that are watched, by their numbers; none where nothing is to be watched.
+    watching: Option<Vec<usize>>,
+    /// Cancelled as this copy is to end: it answers what it was asked, and takes nothing new.
+    pub ending: CancellationToken,
     /// Their ids, in `accounts.toml`'s order.
     order: Vec<String>,
     checker: TokenChecker,
@@ -211,12 +213,12 @@ impl Shared {
         Ok(Self {
             quiet_for: QUIET_FOR,
             accounts: served,
-            snapshots: None,
             reader: None,
             numbers: None,
             changes: false,
             sends: false,
             watching: None,
+            ending: CancellationToken::new(),
             vault,
             order,
             checker,
@@ -247,6 +249,12 @@ pub async fn main(args: impl Iterator<Item = String>) -> Result<()> {
     {
         return take_addresses(Options::parse(rest.iter().cloned())?);
     }
+    if args
+        .iter()
+        .any(|a| a == "--take-store" || a == "--check-store")
+    {
+        return super::import::main(&args);
+    }
     if args == ["--self-test"] {
         return super::selftest::run().await;
     }
@@ -259,10 +267,7 @@ pub async fn main(args: impl Iterator<Item = String>) -> Result<()> {
 fn take_addresses(options: Options) -> Result<()> {
     let mut lines = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut lines)?;
-    let vault = Vault::open(
-        &options.state.join(vault::FILE),
-        &Key::read(&options.key_file)?,
-    )?;
+    let vault = Vault::open(&Place::from_env()?, &Key::read(&options.key_file)?)?;
     let taken = super::calls::take_addresses(&mut vault.db(), &lines)?;
     println!("took {taken} addresses");
     Ok(())
@@ -272,105 +277,171 @@ pub async fn run(options: Options) -> Result<()> {
     panic_hook();
     let (accounts, _warnings) = account::load(&options.accounts)?;
     logfile::to_stdout(accounts.len());
-    let state = config::make_private_dir(&options.state)?;
+    let (listen, fetches) = (options.listen, options.fetches);
     let key = Key::read(&options.key_file)?;
-    let vault = Arc::new(Vault::open(&state.join(vault::FILE), &key)?);
+    let place = Place::from_env()?;
+    let vault = Arc::new(Vault::open(&place, &key)?);
     let mut shared = Shared::new(accounts, Some(vault.clone()), TokenChecker::openbao()).await?;
-    shared.snapshots = Some(state.clone());
-    let readers: Result<Vec<_>> = (0..READERS)
-        .map(|_| Vault::read_alone(&state.join(vault::FILE), &key))
-        .collect();
-    shared.reader = Some(Reader::new(readers?));
-    let numbers = super::number::Numbers::new(Vault::read_alone(&state.join(vault::FILE), &key)?)?;
+    shared.reader = Some(Reader::new(
+        (0..READERS)
+            .map(|_| Vault::read_alone(&place, &key))
+            .collect(),
+    ));
+    let numbers = super::number::Numbers::new(Vault::read_alone(&place, &key))?;
     let _numbering = super::number::keep(numbers.clone());
     shared.numbers = Some(numbers);
     shared.changes = options.changes;
     shared.sends = options.changes && options.sends;
-    // The mail servers looked at as soon as something changes there (`watch.rs`).
-    let mut stand = Vec::new();
-    let _watching: Vec<_> = shared
-        .accounts
-        .values()
-        .filter(|served| options.watch.has(served.creds.number()))
-        .map(|served| {
-            let stands = Arc::new(super::watch::Stands::new());
-            stand.push(stands.clone());
-            super::watch::keep(
-                vault.clone(),
-                served.creds.clone(),
-                served.endpoints.clone(),
-                stands,
-            )
-        })
-        .collect();
-    shared.watching = (options.watch != Watch::Off).then_some(stand);
+    shared.watching = (options.watch != Watch::Off).then(|| {
+        (shared.accounts.values().map(|served| served.creds.number()))
+            .filter(|number| options.watch.has(*number))
+            .collect()
+    });
     let shared = Arc::new(shared);
-    // Every account copied into the archive, for good (`archive.rs`).
-    let _archiving: Vec<_> = shared
-        .accounts
-        .values()
-        .map(|served| {
-            super::archive::keep(
-                vault.clone(),
-                served.creds.clone(),
-                served.endpoints.clone(),
-            )
-        })
-        .collect();
-    let _describing = tokio::spawn(super::lists::describe(vault.clone()));
-    let _changing: Vec<_> = shared
-        .accounts
-        .values()
-        .filter(|_| options.changes)
-        .map(|served| {
-            super::wishes::keep(
-                vault.clone(),
-                served.creds.clone(),
-                served.endpoints.clone(),
-            )
-        })
-        .collect();
-    let _sending: Vec<_> = shared
-        .accounts
-        .values()
-        .filter(|_| shared.sends)
-        .map(|served| {
-            super::letters::keep(
-                vault.clone(),
-                served.creds.clone(),
-                served.endpoints.clone(),
-            )
-        })
-        .collect();
-    let listener = TcpListener::bind(options.listen)
+    let ending = shared.ending.clone();
+    let told = ending.clone();
+    tokio::spawn(async move {
+        told_to_end().await;
+        logfile::note("told to end", None);
+        told.cancel();
+    });
+    let (of, by) = (shared.clone(), vault.clone());
+    let options = Arc::new(options);
+    let start = move || -> futures::future::BoxFuture<'static, Work> {
+        let (shared, vault, options) = (of.clone(), by.clone(), options.clone());
+        Box::pin(async move { work(&shared, &vault, &options).await })
+    };
+    let ends = ending.clone();
+    let fetching = tokio::spawn(async move {
+        if fetches {
+            one::stand(place, vault, ends, Box::new(start)).await;
+        }
+    });
+    let listener = TcpListener::bind(listen)
         .await
-        .with_context(|| format!("cannot listen on {}", options.listen))?;
-    serve(listener, shared).await
+        .with_context(|| format!("cannot listen on {listen}"))?;
+    let serving = serve(listener, shared);
+    tokio::pin!(serving);
+    tokio::select! {
+        ended = &mut serving => ended?,
+        () = ending.cancelled() => {
+            // What was asked is answered, and what is on its way to a mail server ends whole.
+            let _ = tokio::time::timeout(TO_END, async { tokio::join!(&mut serving, fetching) }).await;
+        }
+    }
+    Ok(())
+}
+
+/// How long the end may take: less than Kubernetes gives it.
+const TO_END: Duration = Duration::from_secs(25);
+
+#[cfg(unix)]
+async fn told_to_end() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut told) => {
+            told.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn told_to_end() {
+    std::future::pending().await
+}
+
+/// What the one copy does that asks the mail servers.
+async fn work(shared: &Shared, vault: &Arc<Vault>, options: &Options) -> Work {
+    let _ = super::vault::state(&vault.db(), super::vault::LIVES, 1);
+    let mut work = Work::default();
+    let mut stand = Vec::new();
+    for (id, served) in &shared.accounts {
+        // The copy before may have been given another.
+        if let Ok(Some(secret)) = vault.credential(id) {
+            give(&served.creds, secret).await;
+        }
+        let its = || {
+            (
+                vault.clone(),
+                served.creds.clone(),
+                served.endpoints.clone(),
+            )
+        };
+        // The mail servers looked at as soon as something changes there (`watch.rs`).
+        if options.watch.has(served.creds.number()) {
+            let stands = Arc::new(super::watch::Stands::of(vault, served.creds.number()));
+            stand.push(stands.clone());
+            let (vault, creds, endpoints) = its();
+            work.any
+                .push(super::watch::keep(vault, creds, endpoints, stands));
+        }
+        // Every account copied into the archive, for good (`archive.rs`).
+        let (of, creds, endpoints) = its();
+        work.any.push(super::archive::keep(of, creds, endpoints));
+        if options.changes {
+            let (of, creds, endpoints) = its();
+            work.whole.push(super::wishes::keep(of, creds, endpoints));
+        }
+        if shared.sends {
+            let (of, creds, endpoints) = its();
+            work.whole.push(super::letters::keep(of, creds, endpoints));
+        }
+    }
+    work.any.push(super::watch::tell(vault.clone(), stand));
+    work.any
+        .push(tokio::spawn(super::lists::describe(vault.clone())));
+    work
 }
 
 /// Serves the relay and the health check on `listener` until it fails.
 pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
     let app = Router::new()
         .route(HEALTH, get(|| async { "ok" }))
+        .route(READY, get(ready))
         .route("/watching", get(watching))
         .route(PATH, get(upgrade))
-        .route(BACKUP, get(backup))
         .route("/archive/search", get(archive_search))
         .route("/archive/read", get(archive_read))
         .route("/v1/here", get(here))
         .route("/v1/{call}", post(call))
-        .with_state(shared);
-    axum::serve(listener, app).await?;
+        .with_state(shared.clone());
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shared.ending.clone().cancelled_owned())
+        .await?;
     Ok(())
+}
+
+/// Whether this copy can answer now: its database does, and it isn't about to end.
+async fn ready(State(shared): State<Arc<Shared>>) -> Response {
+    let answers = async {
+        let Some(reader) = shared.reader.clone() else {
+            return false;
+        };
+        let asked = tokio::task::spawn_blocking(move || reader.answers());
+        matches!(
+            tokio::time::timeout(Duration::from_secs(3), asked).await,
+            Ok(Ok(true))
+        )
+    };
+    if !shared.ending.is_cancelled() && answers.await {
+        "ok".into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "it can't answer now").into_response()
+    }
 }
 
 /// Whether new mail is seen at once, for the house's alert: no longer once an account hasn't been watched for an
 /// hour. It says nothing else, and to anybody.
 async fn watching(State(shared): State<Arc<Shared>>) -> Response {
-    let stands = shared
-        .watching
-        .as_ref()
-        .is_none_or(|all| !all.is_empty() && all.iter().all(|one| one.stands()));
+    let stands = match (shared.watching.clone(), shared.vault.clone()) {
+        (Some(numbers), Some(vault)) => {
+            tokio::task::spawn_blocking(move || super::watch::all_stand(&vault, &numbers))
+                .await
+                .unwrap_or(false)
+        }
+        _ => true,
+    };
     if stands {
         "ok".into_response()
     } else {
@@ -483,9 +554,6 @@ async fn archive_read(State(shared): State<Arc<Shared>>, uri: Uri, headers: Head
     }
 }
 
-/// A snapshot of the store for the NAS's backup job: only with a token OpenBao signed for the
-/// NAS's device and audience `tuimail-backup`. Still encrypted with the store's key, which the
-/// NAS never has; made, checked whole, given out and removed.
 /// An answer to a window that isn't what it asked.
 fn say(status: StatusCode, why: &str) -> Response {
     let json = serde_json::json!({ "error": why }).to_string();
@@ -522,7 +590,12 @@ async fn here(State(shared): State<Arc<Shared>>, uri: Uri, headers: HeaderMap) -
         };
         *into = value;
     }
-    match numbers.after(after, Duration::from_secs(wait)).await {
+    // As it ends, whoever waits is told the number as it is, and asks another copy.
+    let found = tokio::select! {
+        found = numbers.after(after, Duration::from_secs(wait)) => found,
+        () = shared.ending.cancelled() => numbers.now(),
+    };
+    match found {
         Ok(number) => (
             [
                 (header::CONTENT_TYPE, "application/json"),
@@ -601,59 +674,6 @@ async fn call(
         }
         Err(_) => say(StatusCode::INTERNAL_SERVER_ERROR, "the store can't be read"),
     }
-}
-
-async fn backup(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Response {
-    let Some(token) = bearer(&headers) else {
-        return (StatusCode::UNAUTHORIZED, "no token").into_response();
-    };
-    match shared
-        .checker
-        .check_for(token, super::token::BACKUP_AUDIENCE)
-        .await
-    {
-        Ok(checked) if checked.device == BACKUP_DEVICE => {}
-        _ => {
-            logfile::warning("refused a backup: its token isn't the NAS's", None);
-            return (StatusCode::UNAUTHORIZED, "token refused").into_response();
-        }
-    }
-    let (Some(vault), Some(dir)) = (shared.vault.clone(), shared.snapshots.clone()) else {
-        return (StatusCode::NOT_FOUND, "no store").into_response();
-    };
-    let name = format!(
-        "snapshot-{}.db",
-        crate::compose::random_hex().unwrap_or_default()
-    );
-    let path = dir.join(name);
-    let made = {
-        let path = path.clone();
-        tokio::task::spawn_blocking(move || vault.snapshot(&path)).await
-    };
-    if !matches!(made, Ok(Ok(()))) {
-        let _ = std::fs::remove_file(&path);
-        if let Ok(Err(e)) = &made {
-            logfile::failed("making a snapshot", None, e);
-        }
-        return (StatusCode::INTERNAL_SERVER_ERROR, "no snapshot").into_response();
-    }
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "no snapshot").into_response(),
-    };
-    let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
-    // Open, it's read to its end; gone from the folder now, it's gone for good once it is.
-    let _ = std::fs::remove_file(&path);
-    logfile::note("gave the NAS a snapshot", None);
-    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
-    (
-        [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_LENGTH, size.to_string()),
-        ],
-        body,
-    )
-        .into_response()
 }
 
 /// When a token that runs out at `expires` (Unix seconds) has run out.
@@ -848,8 +868,6 @@ mod tests {
         let options = Options::parse(args(&[
             "--listen",
             "0.0.0.0:8080",
-            "--state",
-            "/state",
             "--key-file",
             "/keys/key",
             "--accounts",
@@ -866,16 +884,13 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod backup_tests {
+mod door_tests {
     use super::*;
+    use crate::relay::db;
     use crate::relay::token::tests::{checker, claims, good, token};
-    use crate::relay::token::{BACKUP_AUDIENCE, ISSUER, SEARCH_AUDIENCE};
+    use crate::relay::token::{ISSUER, SEARCH_AUDIENCE};
     use crate::relay::vault::{Key, Vault};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn get(port: u16, token: &str) -> (u16, Vec<u8>) {
-        get_path(port, "/backup", token).await
-    }
 
     async fn get_path(port: u16, path: &str, token: &str) -> (u16, Vec<u8>) {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -890,58 +905,11 @@ mod backup_tests {
         crate::http::parse_response(&answer).unwrap()
     }
 
-    #[tokio::test]
-    async fn only_the_nas_gets_a_snapshot_and_it_stays_encrypted() {
-        let dir = std::env::temp_dir().join(format!("tuimail-backup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = Key::from_hex(&"9a".repeat(32)).unwrap();
-        let vault = Arc::new(Vault::open(&dir.join("session.db"), &key).unwrap());
-        vault.keep("a", &Secret::new("refresh-token-a")).unwrap();
-        let (checker, _) = checker("k1");
-        let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
-        shared.snapshots = Some(dir.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve(listener, Arc::new(shared)));
-
-        let mut nas = claims(BACKUP_AUDIENCE, ISSUER, 300);
-        nas["device"] = serde_json::json!("nas");
-        let (status, body) = get(port, &token("k1", nas)).await;
-        assert_eq!(status, 200);
-        assert!(!body.starts_with(b"SQLite format 3"));
-        assert!(!body.windows(15).any(|w| w == b"refresh-token-a"));
-        let copy = dir.join("from-the-nas.db");
-        std::fs::write(&copy, &body).unwrap();
-        let restored = Vault::open(&copy, &key).unwrap();
-        assert_eq!(
-            restored.credential("a").unwrap().unwrap().expose(),
-            "refresh-token-a"
-        );
-        // Nothing of the snapshot stays behind.
-        let left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("snapshot-"))
-            .collect();
-        assert!(left.is_empty());
-
-        // A PC's token, a backup token of another device's, and none: refused.
-        assert_eq!(get(port, &good(300)).await.0, 401);
-        let other = claims(BACKUP_AUDIENCE, ISSUER, 300);
-        assert_eq!(get(port, &token("k1", other)).await.0, 401);
-        assert_eq!(get(port, "").await.0, 401);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn only_the_houses_search_reads_the_archive() {
         const RAW: &[u8] = b"From: Ann <ann@example.com>\r\nTo: bob@example.com\r\nSubject: Quarterly figures\r\nMessage-ID: <q1@example.com>\r\nDate: Thu, 19 Nov 2026 10:00:00 +0000\r\n\r\nThe numbers are in the spreadsheet.\r\n";
-        let dir = std::env::temp_dir().join(format!("tuimail-ask-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let key = Key::from_hex(&"9a".repeat(32)).unwrap();
-        let vault = Arc::new(Vault::open(&dir.join("session.db"), &key).unwrap());
+        let vault = Arc::new(Vault::open(&db::scratch(), &key).unwrap());
         let id = vault
             .archive(RAW, "The numbers are in the spreadsheet.")
             .unwrap();
@@ -963,35 +931,29 @@ mod backup_tests {
         let (status, _) = get_path(port, &format!("/archive/read?id={id}"), &search).await;
         assert_eq!(status, 200);
         assert_eq!(get_path(port, "/archive/read?id=-5", &search).await.0, 404);
-        // A PC's token, the backup's, and none: refused. And search's opens nothing else.
-        let backup = claims(BACKUP_AUDIENCE, ISSUER, 300);
-        for other in [good(300), token("k1", backup), String::new()] {
+        // A PC's token, and none: refused. And search's opens nothing else.
+        for other in [good(300), String::new()] {
             assert_eq!(
                 get_path(port, "/archive/search?q=numbers", &other).await.0,
                 401
             );
             assert_eq!(get_path(port, "/archive/read?id=1", &other).await.0, 401);
         }
-        assert_eq!(get(port, &search).await.0, 401);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(get_path(port, "/v1/here", &search).await.0, 401);
     }
 
     /// Mail is changed by the changing calls' own token alone, which opens nothing else, and by
     /// none while they are off.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn only_its_own_token_changes_mail_and_opens_nothing_else() {
         use crate::relay::token::{AUDIENCE, CHANGE_AUDIENCE, WINDOW_AUDIENCE};
         for on in [false, true] {
-            let dir = std::env::temp_dir().join(format!("tuimail-c-{on}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
             let key = Key::from_hex(&"9a".repeat(32)).unwrap();
-            let path = dir.join("session.db");
-            let vault = Arc::new(Vault::open(&path, &key).unwrap());
+            let place = db::scratch();
+            let vault = Arc::new(Vault::open(&place, &key).unwrap());
             let (checker, _) = checker("k1");
             let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
-            shared.snapshots = Some(dir.clone());
-            shared.reader = Some(Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]));
+            shared.reader = Some(Reader::new(vec![Vault::read_alone(&place, &key)]));
             shared.changes = on;
             shared.sends = on;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1014,7 +976,7 @@ mod backup_tests {
             };
             for call in crate::relay::wishes::CALLS {
                 assert_eq!(ask(call, None).await, 401, "{call}");
-                for other in [AUDIENCE, WINDOW_AUDIENCE, BACKUP_AUDIENCE, SEARCH_AUDIENCE] {
+                for other in [AUDIENCE, WINDOW_AUDIENCE, SEARCH_AUDIENCE] {
                     assert_eq!(ask(call, Some(of(other))).await, 401, "{call} {other}");
                 }
                 let own = ask(call, Some(of(CHANGE_AUDIENCE))).await;
@@ -1022,32 +984,22 @@ mod backup_tests {
             }
             let change = of(CHANGE_AUDIENCE);
             assert_eq!(ask("accounts", Some(change.clone())).await, 401);
-            for path in [
-                "/v1/here",
-                "/backup",
-                "/archive/search?q=x",
-                "/archive/read?id=1",
-            ] {
+            for path in ["/v1/here", "/archive/search?q=x", "/archive/read?id=1"] {
                 assert_eq!(get_path(port, path, &change).await.0, 401, "{path}");
             }
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     /// A window's token reads by the calls alone, and no other token does.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn each_token_opens_its_own_door_alone() {
         use crate::relay::token::{AUDIENCE, WINDOW_AUDIENCE};
-        let dir = std::env::temp_dir().join(format!("tuimail-doors-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let key = Key::from_hex(&"9a".repeat(32)).unwrap();
-        let path = dir.join("session.db");
-        let vault = Arc::new(Vault::open(&path, &key).unwrap());
+        let place = db::scratch();
+        let vault = Arc::new(Vault::open(&place, &key).unwrap());
         let (checker, _) = checker("k1");
         let mut shared = Shared::new(Vec::new(), Some(vault), checker).await.unwrap();
-        shared.snapshots = Some(dir.clone());
-        shared.reader = Some(Reader::new(vec![Vault::read_alone(&path, &key).unwrap()]));
+        shared.reader = Some(Reader::new(vec![Vault::read_alone(&place, &key)]));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(serve(listener, Arc::new(shared)));
@@ -1065,16 +1017,15 @@ mod backup_tests {
             crate::http::parse_response(&answer).unwrap().0
         };
         assert_eq!(ask(&of(WINDOW_AUDIENCE)).await, 200);
-        for other in [AUDIENCE, BACKUP_AUDIENCE, SEARCH_AUDIENCE, "shows"] {
+        for other in [AUDIENCE, SEARCH_AUDIENCE, "shows"] {
             assert_eq!(ask(&of(other)).await, 401, "{other}");
         }
-        for path in ["/backup", "/archive/search?q=x", "/archive/read?id=1"] {
+        for path in ["/archive/search?q=x", "/archive/read?id=1"] {
             assert_eq!(
                 get_path(port, path, &of(WINDOW_AUDIENCE)).await.0,
                 401,
                 "{path}"
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

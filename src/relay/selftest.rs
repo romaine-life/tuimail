@@ -1,12 +1,11 @@
 //! `tuimail session --self-test`: the image's smoke test. pipeline-templates' cluster-service
 //! suite runs the image read-only with it on every PR that changes the image. It proves what the
-//! running session rests on, with nothing from outside: SQLCipher is built in and encrypts the
-//! store, the system's certificates are there for TLS, and the relay lets in a PC with a good
+//! running session rests on, with nothing from outside: the system's certificates are there for TLS, and the relay lets in a PC with a good
 //! token (signed here by a key made for the test, standing in for OpenBao's) and no other.
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use ring::rand::SystemRandom;
@@ -15,66 +14,15 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use super::client::{self, Address, TokenSource};
 use super::session::{self, Shared};
 use super::token::{AUDIENCE, ISSUER, JwkSet, TokenChecker};
-use super::vault::{self, Key, Vault};
 use super::{FromSession, ToSession};
 use crate::net;
-use crate::secrets::Secret;
 use crate::worker::Event;
 
 pub async fn run() -> Result<()> {
-    store()?;
     net::tls_config(None).context("the system's certificates")?;
     relay().await?;
     println!("tuimail session self-test passed");
     Ok(())
-}
-
-/// A folder the read-only image can write: the container's memory-backed /dev/shm.
-fn scratch() -> Result<std::path::PathBuf> {
-    let base = ["/dev/shm", "/tmp"]
-        .into_iter()
-        .map(std::path::PathBuf::from)
-        .find(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("tuimail-self-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).context("cannot make a scratch folder")?;
-    Ok(dir)
-}
-
-/// The store keeps a sign-in under a key, reads it back after reopening, holds it nowhere in
-/// plain text, and refuses another key.
-fn store() -> Result<()> {
-    let dir = scratch()?;
-    let path = dir.join(vault::FILE);
-    let mut raw = [0u8; 32];
-    ring::rand::SecureRandom::fill(&SystemRandom::new(), &mut raw)
-        .map_err(|_| anyhow::anyhow!("no randomness"))?;
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    let key = Key::from_hex(&hex).context("a made key")?;
-    let result = (|| {
-        Vault::open(&path, &key)?.keep("self-test", &Secret::new("self-test-secret"))?;
-        let kept = Vault::open(&path, &key)?.credential("self-test")?;
-        ensure!(
-            kept.as_ref().map(Secret::expose) == Some("self-test-secret"),
-            "the store didn't keep the sign-in"
-        );
-        let bytes = std::fs::read(&path)?;
-        ensure!(
-            !bytes.windows(16).any(|w| w == b"self-test-secret"),
-            "the store holds the sign-in in plain text"
-        );
-        ensure!(
-            !bytes.starts_with(b"SQLite format 3"),
-            "the store isn't encrypted"
-        );
-        let other = Key::from_hex(&"0".repeat(64)).context("a made key")?;
-        if Vault::open(&path, &other).is_ok() {
-            bail!("the store opened with another key");
-        }
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result.context("the session's store")
 }
 
 /// A key pair standing in for OpenBao's, and its published form.
@@ -193,11 +141,5 @@ mod tests {
     #[tokio::test]
     async fn the_relay_passes() {
         super::relay().await.unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn the_whole_self_test_passes_with_sqlcipher() {
-        super::run().await.unwrap();
     }
 }
