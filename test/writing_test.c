@@ -83,6 +83,8 @@ static void window_opens(struct tmail_app *w) {
     tmail_settings_init(&settings, alloc_heap());
     struct tmail_account me;
     tmail_account_init(&me, alloc_heap());
+    buf_drop(&me.email);
+    buf_init(&me.email, alloc_heap());
     buf_put(&me.email, STR("you@example.org"));
     tmail_app_init(w, alloc_heap(), &store, &settings, &me, 1, false, nullptr, false);
     decl_drop(&tmail_account_decl, &me);
