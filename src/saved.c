@@ -382,6 +382,8 @@ void tmail_saved_fill(struct tmail_app *app, struct allocator *a, struct tmail_s
         saved->account = lang_str_copy(a, buf_str(&l->account));
         saved->key = lang_str_copy(a, str_from(l->key));
         saved->version = l->version;
+        saved->takes = lang_str_copy(a, str_from(l->takes));
+        saved->elsewhere = l->elsewhere;
         saved->over = l->over || app->composer == nullptr || app->composer->letter != l->id;
     }
     saved_handles_fill(app, a, out);
@@ -604,7 +606,11 @@ void tmail_saved_restore(struct tmail_app *app, const struct tmail_saved_save *s
     saved_composer_restore(app, s->composer);
     for (size_t i = 0; i < s->letters.len; i++) {
         const struct tmail_saved_letter *l = &s->letters.items[i];
-        const uint32_t id = tmail_app_writing_add(app, l->account, l->key, l->version, l->over);
+        struct tmail_app_letter is = {.version = l->version, .over = l->over, .elsewhere = l->elsewhere};
+        if (!tmail_letter_key(is.key, l->key) || !tmail_letter_key(is.takes, l->takes)) {
+            continue;
+        }
+        const uint32_t id = tmail_app_writing_add(app, l->account, &is);
         if (!l->over && app->composer != nullptr && app->composer->letter == 0) {
             app->composer->letter = id;
         }

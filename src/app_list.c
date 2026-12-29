@@ -1,6 +1,7 @@
 // The list and the reader, and changing mail (app.rs: reload, open_place, open_selected, render,
 // set_flag, tags, the changes kept and undone, moves and deletes).
 #include "app.h"
+#include "split.h"
 
 #include <stdlib.h>
 
@@ -114,12 +115,12 @@ static int newest_first(const void *x, const void *y) {
     return (a < b) - (a > b);
 }
 
-enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search,
+enum status tmail_app_list_read(struct tmail_store *store, str id, const str *folder, const str *search, size_t most,
                                 struct tmail_messages *found, struct allocator *a, struct tmail_err *err) {
     if (search != nullptr) {
-        return tmail_store_search(store, id, folder, *search, TMAIL_MAX_LISTED, found, a, err);
+        return tmail_store_search(store, id, folder, *search, most, found, a, err);
     }
-    return folder == nullptr ? status_ok : tmail_store_messages(store, id, *folder, TMAIL_MAX_LISTED, found, a, err);
+    return folder == nullptr ? status_ok : tmail_store_messages(store, id, *folder, most, found, a, err);
 }
 
 // found's messages, moved to the list.
@@ -133,6 +134,21 @@ static void list_add(struct tmail_app *app, size_t i, struct tmail_messages *fou
     found->len = 0;
 }
 
+// The rows of a long folder that are read before it is shown.
+#define LIST_FIRST ((size_t)500)
+
+// Those of account i that before had past last, moved to the list. before keeps the others.
+static void list_older(struct tmail_app *app, size_t i, const struct tmail_message *last, struct tmail_items *before) {
+    size_t kept = 0;
+    for (size_t k = 0; k < before->len; k++) {
+        struct tmail_item *it = &before->items[k];
+        const int64_t date = it->message.summary.date;
+        const bool older = it->account == i && (date < last->summary.date || (date == last->summary.date && it->message.uid < last->uid));
+        *(older ? DECL_PUSH(app->items, app->a) : &before->items[kept++]) = *it;
+    }
+    before->len = kept;
+}
+
 static void list_not_read(struct tmail_app *app, const struct tmail_err *err) {
     app->list_failed = true;
     buf_clear(&app->list_why);
@@ -140,14 +156,19 @@ static void list_not_read(struct tmail_app *app, const struct tmail_err *err) {
 }
 
 // Adds what one account's search or folder holds to the list, as given has it or as it is asked for now; why it couldn't
-// be asked, in list_why.
-static void reload_from(struct tmail_app *app, size_t i, const str *folder, struct tmail_home_ask *given) {
+// be asked, in list_why. With before, the first rows alone are read: the older ones are those before had, until the rest comes.
+static void reload_from(struct tmail_app *app, size_t i, const str *folder, struct tmail_home_ask *given, struct tmail_items *before) {
     struct tmail_messages asked = {0};
     struct tmail_messages *found = given != nullptr ? tmail_home_found(given, i) : &asked;
     struct tmail_err err;
     str search = buf_str(&app->search);
     if (given != nullptr || tmail_app_list_read(&app->store, buf_str(&app->accounts.items[i].id), folder,
-                                                app->has_search ? &search : nullptr, found, app->a, &err) == status_ok) {
+                                                app->has_search ? &search : nullptr, before != nullptr ? LIST_FIRST : TMAIL_MAX_LISTED,
+                                                found, app->a, &err) == status_ok) {
+        if (before != nullptr && found->len == LIST_FIRST) {
+            app->list_part = true;
+            list_older(app, i, &found->items[found->len - 1], before);
+        }
         list_add(app, i, found);
     } else {
         list_not_read(app, &err);
@@ -285,11 +306,21 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *given) {
     struct tmail_items before = app->items;
     app->items = (struct tmail_items){0};
     app->list_failed = false;
+    app->list_part = false;
+    app->list_part_failed = false;
+    app->list_turn++;
+    struct buf name;
+    buf_init(&name, app->a);
+    tmail_app_list_name(app, &name);
+    const bool same = str_eq(buf_str(&name), buf_str(&app->listed));
+    // In a folder that has more than its first rows, the older ones listed already stay until the rest is read.
+    struct tmail_items none = {0};
+    struct tmail_items *const older = given != nullptr || app->has_search || !tmail_store_at_service(&app->store) ? nullptr : same ? &before : &none;
     app->older_came = false;
     if (app->place.all_inboxes) {
         for (size_t i = 0; i < app->accounts.len; i++) {
             str inbox = tmail_app_inbox(&app->accounts.items[i]);
-            reload_from(app, i, &inbox, given);
+            reload_from(app, i, &inbox, given, older);
         }
         // With no account the list is empty and has no array: qsort's isn't to be null.
         if (app->items.len > 1) {
@@ -297,17 +328,17 @@ void tmail_app_list_show(struct tmail_app *app, struct tmail_home_ask *given) {
         }
     } else if (app->place.account < app->accounts.len) {
         str folder = buf_str(&app->place.folder);
-        reload_from(app, app->place.account, app->has_search ? nullptr : &folder, given);
+        reload_from(app, app->place.account, app->has_search ? nullptr : &folder, given, older);
+        if (app->list_part && app->items.len > 1) {
+            qsort(app->items.items, app->items.len, sizeof app->items.items[0], newest_first);
+        }
     }
     if (app->has_search && !app->list_failed) {
         reload_searched(app);
     }
     app->list_tried = platform_timer_ms();
-    struct buf name;
-    buf_init(&name, app->a);
-    tmail_app_list_name(app, &name);
     // The database couldn't be asked: what is listed of this place stays, rather than an empty list.
-    bool stays = app->list_failed && str_eq(buf_str(&name), buf_str(&app->listed));
+    const bool stays = app->list_failed && same;
     if (stays) {
         tmail_items_drop(&app->items);
         app->items = before;
