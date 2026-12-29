@@ -12,6 +12,9 @@ bool tmail_split_is(const struct lang_line *line);
 
 // Whether s's mail is at the cluster's tuimail (store.c).
 struct tmail_store;
+// What waits is numbered by each place from 1: the service's have so many more here.
+#define TMAIL_SPLIT_FIRST 2'000'000'000U
+
 bool tmail_store_at_service(const struct tmail_store *s);
 
 #endif

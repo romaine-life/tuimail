@@ -18,6 +18,9 @@
 
 // One ask names this many messages at most.
 #define ASKS_ITEMS ((size_t)200)
+// A letter's own number at the service: from the first, any of so many (the service's src/relay/letters.rs).
+#define ASKS_LETTERS 1'000'000'000U
+#define ASKS_LETTER_NUMBERS 500'000'000U
 // The messages of a place that are followed: the newest, or those from the list's on.
 #define ASKS_PAGE 200U
 // The most new messages told of at once, one by one.
@@ -152,6 +155,18 @@ void tmail_app_follow_end(struct tmail_app *app) {
 
 // ---- asking
 
+// A letter with its text, or a list's one click, given to the cluster's tuimail under a number of its own from here: never one
+// that was given before, so what is asked again is known by the numbers in before.
+STATUS static enum status asks_give(const struct lang_line *line, struct allocator *a, struct tmail_rec_asked *r, const struct tmail_rec_asked_before_list *before,
+                                    str raw, struct tmail_rec_ask_answer *got, struct error *err) {
+    uint32_t some = 0;
+    if (platform_random((uint8_t *)&some, sizeof some, err) != status_ok) {
+        return status_failed;
+    }
+    r->id = TMAIL_SPLIT_FIRST + ASKS_LETTERS + some % ASKS_LETTER_NUMBERS;
+    return tmail_line_ask(line, &tmail_rec_send_call, a, &(struct tmail_rec_send_ask){.asked = r, .before = *before, .raw = raw}, got, err);
+}
+
 // Puts r, whose account is i's; its id in *id. Said on the status line when it can't be.
 static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r, uint32_t *id) {
     struct buf pc;
@@ -165,7 +180,9 @@ static bool asks_put(struct tmail_app *app, size_t i, struct tmail_rec_asked *r,
     alloc_arena_init(&arena, alloc_heap());
     struct tmail_rec_ask_answer got = {};
     struct error e;
-    bool ok = tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
+    const bool there = str_eq(r->kind, STR("unsubscribe")) && tmail_store_at_service(&app->store);
+    bool ok = there ? asks_give(&app->store.line, &arena.allocator, r, &(struct tmail_rec_asked_before_list){}, (str){}, &got, &e) == status_ok
+                    : tmail_store_line_ask(&app->store, &tmail_rec_ask_call, &arena.allocator,
                              &(struct tmail_rec_ask_ask){.asked = r}, &got, &e) == status_ok;
     const bool refused = got.refused.len > 0;
     *id = got.id;
@@ -613,13 +630,20 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
         return status_failed;
     }
     struct error e;
+    // Where he asked for it before with no answer, there it is asked again: the other place can't know whether it went.
+    const bool there = tmail_store_at_service(&j->store) && (p->tried.len == 0 || p->tried.items[0].id >= TMAIL_SPLIT_FIRST);
+    if (!there && p->tried.len > 0 && p->tried.items[0].id >= TMAIL_SPLIT_FIRST) {
+        p->refused = true;
+        tmail_fail(err, TMAIL_CLASS(store), "it was given to the cluster's tuimail before, which may have sent it: look in Sent first");
+        return status_failed;
+    }
     struct tmail_rec_next_uid_answer next = {};
     const struct tmail_rec_next_uid_ask ask = {.account = account, .folder = STR(TMAIL_ASKED_FOLDER)};
-    if (tmail_line_ask(&j->store.line, &tmail_rec_next_uid_call, a, &ask, &next, &e) != status_ok) {
+    if (!there && tmail_line_ask(&j->store.line, &tmail_rec_next_uid_call, a, &ask, &next, &e) != status_ok) {
         tmail_fail_from(err, TMAIL_CLASS(store), &e);
         return status_failed;
     }
-    if (tmail_store_keep_body(&j->store, account, STR(TMAIL_ASKED_FOLDER), next.uid, buf_str(&p->raw), err) !=
+    if (!there && tmail_store_keep_body(&j->store, account, STR(TMAIL_ASKED_FOLDER), next.uid, buf_str(&p->raw), err) !=
         status_ok) {
         return status_failed;
     }
@@ -669,8 +693,10 @@ STATUS static enum status asks_put_whole(struct asks_put_job *j, struct allocato
                                             .draft = p->tried.items[k].draft};
     }
     struct tmail_rec_ask_answer got = {};
-    p->id = next.uid;
-    if (tmail_line_ask(&j->store.line, &tmail_rec_ask_call, a, &put, &got, &e) != status_ok) {
+    const enum status asked = there ? asks_give(&j->store.line, a, &r, &put.before, buf_str(&p->raw), &got, &e)
+                                    : tmail_line_ask(&j->store.line, &tmail_rec_ask_call, a, &put, &got, &e);
+    p->id = there ? r.id : next.uid;
+    if (asked != status_ok) {
         tmail_fail_from(err, TMAIL_CLASS(store), &e);
         return status_failed;
     }
