@@ -45,17 +45,32 @@ pub struct Options {
     pub accounts: PathBuf,
     /// Mail is changed by the calls too (`wishes.rs`): not without `--changes on`.
     pub changes: bool,
-    /// The mail servers are watched, so that what changes there is listed at once (`watch.rs`): not without `--watch on`.
-    pub watch: bool,
+    /// The mail servers are watched, so that what changes there is listed at once (`watch.rs`): not without `--watch`.
+    pub watch: Watch,
+}
+
+/// Which accounts' servers are watched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Watch {
+    Off,
+    /// The one of this number, as the log has it.
+    One(usize),
+    All,
+}
+
+impl Watch {
+    fn has(self, number: usize) -> bool {
+        self == Self::All || self == Self::One(number)
+    }
 }
 
 impl Options {
     pub const USAGE: &str = "tuimail session --listen ADDRESS:PORT --state FOLDER \
-                             --key-file FILE --accounts FILE [--changes on|off] [--watch on|off] (or --self-test)";
+                             --key-file FILE --accounts FILE [--changes on|off] [--watch on|off|NUMBER] (or --self-test)";
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let (mut listen, mut state, mut key_file, mut accounts) = (None, None, None, None);
-        let (mut changes, mut watch) = (false, false);
+        let (mut changes, mut watch) = (false, Watch::Off);
         let on = |name: &str, value: &str| match value {
             "on" => Ok(true),
             "off" => Ok(false),
@@ -79,7 +94,17 @@ impl Options {
                 "--key-file" => key_file = Some(PathBuf::from(value)),
                 "--accounts" => accounts = Some(PathBuf::from(value)),
                 "--changes" => changes = on("--changes", &value)?,
-                "--watch" => watch = on("--watch", &value)?,
+                "--watch" => {
+                    watch = match value.as_str() {
+                        "on" => Watch::All,
+                        "off" => Watch::Off,
+                        number => Watch::One(
+                            number
+                                .parse()
+                                .context("--watch takes on, off or an account's number")?,
+                        ),
+                    }
+                }
                 other => bail!(
                     "unknown argument {:?}; usage: {}",
                     text::clean(other),
@@ -126,6 +151,8 @@ pub struct Shared {
     pub numbers: Option<Arc<super::number::Numbers>>,
     /// The changing calls are answered (`--changes on`).
     pub changes: bool,
+    /// How the watching of each account stands; none where nothing is to be watched.
+    watching: Option<Vec<Arc<super::watch::Stands>>>,
     /// Where snapshots for the backup are made, a moment each: the state folder.
     pub snapshots: Option<PathBuf>,
     /// Their ids, in `accounts.toml`'s order.
@@ -182,6 +209,7 @@ impl Shared {
             reader: None,
             numbers: None,
             changes: false,
+            watching: None,
             vault,
             order,
             checker,
@@ -250,6 +278,24 @@ pub async fn run(options: Options) -> Result<()> {
     let _numbering = super::number::keep(numbers.clone());
     shared.numbers = Some(numbers);
     shared.changes = options.changes;
+    // The mail servers looked at as soon as something changes there (`watch.rs`).
+    let mut stand = Vec::new();
+    let _watching: Vec<_> = shared
+        .accounts
+        .values()
+        .filter(|served| options.watch.has(served.creds.number()))
+        .map(|served| {
+            let stands = Arc::new(super::watch::Stands::new());
+            stand.push(stands.clone());
+            super::watch::keep(
+                vault.clone(),
+                served.creds.clone(),
+                served.endpoints.clone(),
+                stands,
+            )
+        })
+        .collect();
+    shared.watching = (options.watch != Watch::Off).then_some(stand);
     let shared = Arc::new(shared);
     // Every account copied into the archive, for good (`archive.rs`).
     let _archiving: Vec<_> = shared
@@ -257,19 +303,6 @@ pub async fn run(options: Options) -> Result<()> {
         .values()
         .map(|served| {
             super::archive::keep(
-                vault.clone(),
-                served.creds.clone(),
-                served.endpoints.clone(),
-            )
-        })
-        .collect();
-    // And looked at as soon as something changes there (`watch.rs`).
-    let _watching: Vec<_> = shared
-        .accounts
-        .values()
-        .filter(|_| options.watch)
-        .map(|served| {
-            super::watch::keep(
                 vault.clone(),
                 served.creds.clone(),
                 served.endpoints.clone(),
@@ -299,6 +332,7 @@ pub async fn run(options: Options) -> Result<()> {
 pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
     let app = Router::new()
         .route(HEALTH, get(|| async { "ok" }))
+        .route("/watching", get(watching))
         .route(PATH, get(upgrade))
         .route(BACKUP, get(backup))
         .route("/archive/search", get(archive_search))
@@ -308,6 +342,24 @@ pub async fn serve(listener: TcpListener, shared: Arc<Shared>) -> Result<()> {
         .with_state(shared);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Whether new mail is seen at once, for the house's alert: no longer once an account hasn't been watched for an
+/// hour. It says nothing else, and to anybody.
+async fn watching(State(shared): State<Arc<Shared>>) -> Response {
+    let stands = shared
+        .watching
+        .as_ref()
+        .is_none_or(|all| !all.is_empty() && all.iter().all(|one| one.stands()));
+    if stands {
+        "ok".into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an account isn't watched for new mail",
+        )
+            .into_response()
+    }
 }
 
 /// The token in `Authorization: Bearer`.

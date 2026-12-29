@@ -12,8 +12,8 @@
 //! It only looks. Each look has the account's turn, so none falls into the middle of a change (`wishes.rs`).
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::Notify;
@@ -35,28 +35,52 @@ const WAIT_MOST: Duration = Duration::from_secs(60);
 /// About what a server says of one folder's numbers, for the day's count.
 const NUMBERS_BYTES: usize = 200;
 
+/// So long without one of its connections, and the account isn't watched: the house's alert says so.
+const MISSED_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// When each of an account's two connections last did what it is for: the inbox's, and the folders'.
+pub struct Stands([Mutex<Instant>; 2]);
+
+impl Stands {
+    pub fn new() -> Self {
+        Self([Mutex::new(Instant::now()), Mutex::new(Instant::now())])
+    }
+
+    fn held(&self, which: usize) {
+        *self.0[which].lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    pub fn stands(&self) -> bool {
+        self.0
+            .iter()
+            .all(|at| at.lock().unwrap_or_else(PoisonError::into_inner).elapsed() < MISSED_FOR)
+    }
+}
+
 /// Keeps the account's lists as its server has them, from now on. A POP3 account has none.
 pub fn keep(
     vault: Arc<Vault>,
     creds: Credentials,
     endpoints: Endpoints,
+    stands: Arc<Stands>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if creds.account().protocol != Protocol::Imap {
             return;
         }
         let changed = Notify::new();
+        let stands = &*stands;
         // Both end with this task.
         tokio::join!(
             async {
-                let mut line = Line::of(&creds);
+                let mut line = Line::of(&creds, stands, 0);
                 loop {
                     let ended = inbox(&creds, &endpoints, &changed, &mut line).await;
                     line.ended("watching the inbox", ended).await;
                 }
             },
             async {
-                let mut line = Line::of(&creds);
+                let mut line = Line::of(&creds, stands, 1);
                 loop {
                     let ended = folders(&vault, &creds, &endpoints, &changed, &mut line).await;
                     line.ended("looking at the folders", ended).await;
@@ -67,16 +91,20 @@ pub fn keep(
 }
 
 /// A connection that is made again as it is lost, later each time.
-struct Line {
+struct Line<'a> {
     link: logfile::Link,
     wait: Duration,
+    stands: &'a Stands,
+    which: usize,
 }
 
-impl Line {
-    fn of(creds: &Credentials) -> Self {
+impl<'a> Line<'a> {
+    fn of(creds: &Credentials, stands: &'a Stands, which: usize) -> Self {
         Self {
             link: logfile::Link::new(creds.number()),
             wait: WAIT,
+            stands,
+            which,
         }
     }
 
@@ -84,6 +112,7 @@ impl Line {
     fn holds(&mut self) {
         self.link.back();
         self.wait = WAIT;
+        self.stands.held(self.which);
     }
 
     async fn ended(&mut self, what: &'static str, ended: Result<()>) {
@@ -100,14 +129,16 @@ async fn inbox(
     creds: &Credentials,
     endpoints: &Endpoints,
     changed: &Notify,
-    line: &mut Line,
+    line: &mut Line<'_>,
 ) -> Result<()> {
     let (mut session, caps) = worker::imap_login(creds, &endpoints.incoming).await?;
     if !caps.idle {
         imap::logout(session).await;
         // The folders' numbers tell it, only later.
-        std::future::pending::<()>().await;
-        return Ok(());
+        loop {
+            line.holds();
+            tokio::time::sleep(IDLE_FOR).await;
+        }
     }
     tokio::time::timeout(imap::TIMEOUT, session.examine("INBOX"))
         .await
@@ -118,6 +149,7 @@ async fn inbox(
     loop {
         let (back, new) = imap::idle(session, IDLE_FOR).await?;
         session = back;
+        line.holds();
         if new {
             changed.notify_one();
         }
@@ -130,7 +162,7 @@ async fn folders(
     creds: &Credentials,
     endpoints: &Endpoints,
     changed: &Notify,
-    line: &mut Line,
+    line: &mut Line<'_>,
 ) -> Result<()> {
     let id = creds.account().id();
     let (mut session, caps) = worker::imap_login(creds, &endpoints.incoming).await?;
