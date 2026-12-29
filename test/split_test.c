@@ -14,6 +14,7 @@ struct place {
     const char *kind;
     uint32_t taken; // the number that was taken back here
     uint32_t asked;
+    uint32_t removed;
     struct platform_mutex lock;
     uint64_t number;
     struct retry_ready *told;
@@ -31,6 +32,8 @@ STATUS static enum status place_here(void *backend, const struct lang_call *call
     } else if (str_eq(call->name, STR("Ask"))) {
         p->asked++;
         ((struct tmail_rec_ask_answer *)out)->id = 1;
+    } else if (str_eq(call->name, STR("Remove"))) {
+        p->removed++;
     } else if (str_eq(call->name, STR("SetAsked"))) {
         p->taken = ((const struct tmail_rec_set_asked_ask *)in)->id;
     }
@@ -109,6 +112,14 @@ TEST(a_letter_to_be_sent_and_a_move_are_never_taken_for_each_other) {
                         &err),
          &err);
     CHECK(service.taken == 1 && ix.taken == 0);
+    // What a window notes as it moves a letter fails at neither, or no letter could be moved; and ix's lists aren't touched.
+    const uint32_t uid = 1;
+    const struct lang_u32s uids = {(uint32_t *)&uid, 1}; // only read
+    struct tmail_rec_set_deletes_answer waited = {};
+    must(lang_line_call(&line, &tmail_rec_set_deletes_call, a, &(struct tmail_rec_set_deletes_ask){.uids = uids, .done = true}, &waited, nullptr, &err), &err);
+    struct tmail_rec_remove_answer removed = {};
+    must(lang_line_call(&line, &tmail_rec_remove_call, a, &(struct tmail_rec_remove_ask){.folder = STR("INBOX"), .uids = uids}, &removed, nullptr, &err), &err);
+    CHECK_EQ(ix.removed, 0U);
     // A delete for good is nobody's.
     struct tmail_rec_set_deletes_answer gone = {};
     CHECK(lang_line_call(&line, &tmail_rec_set_deletes_call, a, &(struct tmail_rec_set_deletes_ask){}, &gone, nullptr, &err) == status_failed);

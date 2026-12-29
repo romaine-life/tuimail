@@ -6,6 +6,8 @@
 //   ix            what is sent, put in a folder or unsubscribed from, with its text (the folder TMAIL_ASKED_FOLDER), the
 //                 words looked for at a server, a look asked for, and whatever else changes ix's own records
 //   both          what waits (Asks) and how the accounts are found (Accounts): one answer made of the two
+//   nobody        what a window notes in ix's own lists as it changes mail: a row gone, a count, a preview. The service does that
+//                 itself, and ix's lists stay as its servers have them, for the way back
 //   neither       a delete for good. The service makes none, and ix has no list any more to take the message off
 //
 // What waits is numbered by each from 1: the service's have SPLIT_FIRST more here, and lose it on their way back. Nothing is
@@ -24,7 +26,7 @@
 
 #define SPLIT_FIRST 2'000'000'000U
 
-enum split_to : uint8_t { split_to_ix, split_to_service, split_to_both, split_to_neither };
+enum split_to : uint8_t { split_to_ix, split_to_service, split_to_both, split_to_nobody, split_to_neither };
 
 struct split {
     struct lang_line service, ix;
@@ -60,7 +62,17 @@ static enum split_to split_where(const struct lang_call *call, const void *in) {
         return ((const struct tmail_rec_edit_changes_ask *)in)->edit == tmail_rec_changes_edit_undone ? split_to_service : split_to_ix;
     }
     if (str_eq(name, tmail_rec_set_deletes_call.name)) {
-        return split_to_neither;
+        return ((const struct tmail_rec_set_deletes_ask *)in)->done ? split_to_nobody : split_to_neither; // done: none waits at the service
+    }
+    if (str_eq(name, tmail_rec_remove_call.name) && !split_waiting_folder(((const struct tmail_rec_remove_ask *)in)->folder)) {
+        return split_to_nobody;
+    }
+    const struct lang_call *const noted[] = {&tmail_rec_set_folder_call, &tmail_rec_set_folders_call, &tmail_rec_set_looked_call,
+                                             &tmail_rec_forget_call, &tmail_rec_put_headers_call, &tmail_rec_set_preview_call};
+    for (size_t i = 0; i < sizeof noted / sizeof noted[0]; i++) {
+        if (str_eq(name, noted[i]->name)) {
+            return split_to_nobody;
+        }
     }
     bool waiting = false;
     if (str_eq(name, tmail_rec_find_call.name)) {
@@ -158,6 +170,9 @@ STATUS static enum status split_here(void *backend, const struct lang_call *call
     if (to == split_to_neither) {
         error_set(err, "mail is deleted for good only at the mail server: in Trash it goes by itself in time");
         return status_failed;
+    }
+    if (to == split_to_nobody) {
+        return status_ok; // out is as it was made: empty
     }
     if (to == split_to_both) {
         return split_both(s, call, a, in, out, how, stale, err);
