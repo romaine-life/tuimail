@@ -895,6 +895,52 @@ static void trial_two(struct trial *t, struct tmail_app *one, struct tmail_app *
     buf_format(said, "both given up: %zu open", open);
 }
 
+// ---- letters sent, by the service of the made-up mailbox: its sending server is made up too
+
+struct trial_sending {
+    uint32_t sent; // how many Sent is to have
+};
+
+static bool trial_sent(struct tmail_app *app, void *ctx) {
+    const struct trial_sending *s = ctx;
+    return app->composer == nullptr && app->accounts.items[0].waiting == 0 && trial_total(app, tmail_folder_sent) >= s->sent;
+}
+
+static void trial_sends(struct trial *t, struct tmail_app *app, struct buf *said) {
+    const uint32_t before = trial_total(app, tmail_folder_sent);
+    size_t sent = 0;
+    uint64_t most = 0;
+    for (; sent < 3; sent++) {
+        tmail_app_compose_new(app);
+        struct tmail_composer *c = app->composer;
+        c->field = tmail_field_to;
+        tmail_composer_paste(c, STR("ann@example.org"), nullptr);
+        c->field = tmail_field_subject;
+        tmail_composer_paste(c, STR("The boat"), nullptr);
+        c->field = tmail_field_body;
+        tmail_composer_paste(c, STR("It is at pier 3."), nullptr);
+        struct tmail_draft draft;
+        tmail_composer_draft(c, &draft);
+        const uint64_t print = tmail_app_send_print(&draft, c->account);
+        tmail_draft_drop(&draft);
+        tmail_app_send_message(app, true, print);
+        struct trial_sending to = {.sent = before + (uint32_t)sent + 1};
+        const uint64_t ms = trial_turns(t, app, trial_sent, &to, 2 * trial_wait_ms);
+        if (ms == UINT64_MAX) {
+            const str status = app->has_status ? buf_str(&app->status.text) : (str){}; // of a made-up letter
+            buf_format(said, "it said \"%.*s\"; ", (int)status.len, status.ptr);
+            break;
+        }
+        trial_most(&most, ms);
+    }
+    if (app->composer != nullptr) {
+        tmail_app_composer_close(app);
+    }
+    (void)trial_turns(t, app, trial_no, nullptr, trial_quiet_ms / 4);
+    buf_format(said, "round %u: %zu of 3 sent, in Sent within %llu ms, Sent has %u more, not done %zu", t->round, sent, (unsigned long long)most,
+               (unsigned)(trial_total(app, tmail_folder_sent) - before), tmail_app_not_done(app));
+}
+
 static void trial_made_up(struct trial *t) {
     struct tmail_limit *limit = tmail_limit_new();
     struct error err;
@@ -906,6 +952,9 @@ static void trial_made_up(struct trial *t) {
         buf_init(&said, alloc_heap());
         trial_changes(t, app, &said);
         trial_say("tuimail: the trial's window changed made-up mail", STR("the made-up service"), &said);
+        buf_clear(&said);
+        trial_sends(t, app, &said);
+        trial_say("tuimail: the trial's window sent made-up letters", STR("the made-up service"), &said);
         buf_clear(&said);
         struct tmail_limit *other = tmail_limit_new();
         struct tmail_app *two = trial_opens(&t->made_up_split, true, other, &err);
