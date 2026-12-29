@@ -1,5 +1,5 @@
 // The mail as ix's own database has it, held against what the cluster's tuimail answers to the same calls (nelsong6/home-cluster, leaving-ix-mail.md):
-// ten minutes after ix starts and each hour then, on the PC that fetches the mail alone. It only reads, on both sides.
+// each hour, also over a restart of ix, on the PC that fetches the mail alone. It only reads, on both sides.
 //
 // Counts go into ix.log, and nothing of a mail: no address, folder, subject or number of one. The cluster looks at the mail servers every quarter of
 // an hour, and ix is told at once, so a message read or moved just now differs for a while: what differed an hour before too is what is said.
@@ -13,12 +13,14 @@
 #include "bring.h"
 #include "keys.h"
 #include "platform/core.h"
+#include "platform/file.h"
 #include "platform/system.h"
 #include "platform/thread.h"
 #include "store.h"
+#include "tuimail.h"
 #include "tuimail/calls.h"
 
-enum : uint64_t { compare_first_ms = 600'000, compare_every_ms = 3'600'000 };
+enum : uint64_t { compare_first_ms = 120'000, compare_every_ms = 3'600'000 };
 enum : uint32_t {
     compare_newest = 100,   // of each folder, held against each other whole
     compare_others = 100,   // and so many of its others, other ones each hour
@@ -330,9 +332,69 @@ static void compare_say(const struct compare *c) {
     buf_drop(&now);
 }
 
+// The last look, kept over a restart of ix in tuimail's own folder: compare_file, when it was (Unix ms), its round, and what differed then, a hash each.
+// Eight bytes a number, as this PC has them. A file that isn't so is as none.
+enum : uint64_t { compare_file = 0x3130'6572'6170'6d63 }; // "cmpare01"
+
+STATUS static enum status compare_path(struct buf *out, struct error *err) {
+    if (tmail_data_dir(out, err) != status_ok) {
+        return status_failed;
+    }
+    buf_put(out, STR("/compare.last"));
+    return status_ok;
+}
+
+static void compare_keep(const struct compare *c) {
+    struct buf path, bytes;
+    buf_init(&path, alloc_heap());
+    buf_init(&bytes, alloc_heap());
+    const uint64_t head[] = {compare_file, (uint64_t)platform_unix_ms(), c->round};
+    buf_put(&bytes, (str){(const char *)head, sizeof head});
+    if (c->last.len > 0) {
+        buf_put(&bytes, (str){(const char *)c->last.items, c->last.len * sizeof *c->last.items});
+    }
+    struct error err;
+    if (compare_path(&path, &err) != status_ok || platform_file_replace_unsynced(buf_str(&path), buf_str(&bytes), &err) != status_ok) {
+        platform_log_fields(logline_level_info, STR("tuimail: what differed at the cluster is forgotten when ix ends"),
+                            &(struct platform_log_field){STR("why"), error_text(&err), true}, 1);
+    }
+    buf_drop(&bytes);
+    buf_drop(&path);
+}
+
+// How long until the next look is due.
+static uint64_t compare_recall(struct compare *c) {
+    struct buf path, bytes;
+    buf_init(&path, alloc_heap());
+    buf_init(&bytes, alloc_heap());
+    uint64_t wait = compare_first_ms, head[3];
+    struct error err;
+    if (compare_path(&path, &err) == status_ok && platform_file_read(buf_str(&path), &bytes, &err) == status_ok && bytes.len >= sizeof head &&
+        bytes.len % sizeof *c->last.items == 0) {
+        const str all = buf_str(&bytes);
+        memcpy(head, all.ptr, sizeof head);
+        const size_t marks = (all.len - sizeof head) / sizeof *c->last.items;
+        if (head[0] == compare_file) {
+            c->round = (uint32_t)head[2];
+            if (marks > 0) {
+                c->last = (struct compare_marks){.items = ALLOC(alloc_heap(), uint64_t, marks), .len = marks, .cap = marks};
+                memcpy(c->last.items, str_slice(all, sizeof head, all.len - sizeof head).ptr, marks * sizeof *c->last.items);
+                qsort(c->last.items, marks, sizeof *c->last.items, compare_order);
+            }
+            const int64_t since = platform_unix_ms() - (int64_t)head[1];
+            if (since >= 0 && (uint64_t)since + compare_first_ms < compare_every_ms) {
+                wait = compare_every_ms - (uint64_t)since;
+            }
+        }
+    }
+    buf_drop(&bytes);
+    buf_drop(&path);
+    return wait;
+}
+
 static void compare_run(void *arg) {
     struct compare *c = arg;
-    for (uint64_t wait = compare_first_ms; retry_pause(c->stop, wait); wait = compare_every_ms) {
+    for (uint64_t wait = compare_recall(c); retry_pause(c->stop, wait); wait = compare_every_ms) {
         c->here = tmail_line();
         if (!compare_fetches(c)) {
             c->last.len = 0;
@@ -358,6 +420,7 @@ static void compare_run(void *arg) {
         const struct compare_marks before = c->last;
         c->last = c->now;
         c->now = before;
+        compare_keep(c);
     }
 }
 
