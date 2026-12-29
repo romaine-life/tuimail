@@ -610,6 +610,9 @@ void tmail_line_set(struct lang_line line);
 // The one job that asks the mail servers for the whole house (src/fetch.h), told to ix/house's backend as ix starts: it
 // runs on one PC at a time, while the backend gives it to that one. IT IS OFF: src/here.c gives it no servers.
 STATUS enum status tmail_job_here(struct error *err);
+// Holds the mail as ix has it against what the cluster's tuimail, at the end of cluster, answers to the same calls: each
+// hour, on the PC that fetches the mail alone. It only reads, and says counts in ix.log (src/compare.c).
+void tmail_compare_start(struct lang_line cluster);
 // What lies on the house's log from before the database, put in it once for all PCs, and left where it is: on every PC,
 // once its member has what the PCs share. One that fails is run again later. Not on the member's thread.
 STATUS enum status tmail_bring_before(struct error *err);
